@@ -79,6 +79,18 @@ FREE DATA SOURCES
   CFB  CollegeFootballData.com              FREE key: collegefootballdata.com/key
   CBB  ESPN box scores                      no key
   ALL  ESPN scoreboard / odds / injuries / schedules, Open-Meteo weather — no key
+  ODDS The Odds API — ~10 US sportsbooks   FREE key (500 credits/month): the-odds-api.com
+       PrizePicks public board             no key (best effort — it often blocks servers)
+
+MARKET CHECK (how outside odds change a pick)
+  * Prop: sportsbook over/under odds have the vig removed and are averaged; they
+    get 50% of the vote on the final chance (30% with just one book). If only
+    PrizePicks has it, its line gets 20%. The "Market check" card shows all three.
+  * Game: the consensus spread / total / win chance of ~10 books replaces ESPN's
+    single book, and the best available line is shown.
+  * Free-plan limits: game lines 3 credits per sport (kept 6 hours); props 1 credit
+    per stat per game, bought only for the strongest Best bets candidates, up to
+    your per-run limit (default 10). Props below that cut are model-only.
 
 RUN IT IN GOOGLE COLAB (free) — one cell, saved once, always the newest version:
   !pip -q install gradio nflreadpy pyarrow
@@ -113,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.1"     # bumped with every update
+VERSION = "2026.12.02.2"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -538,6 +550,13 @@ DEFAULT_SETTINGS = {"bankroll": 0.0, "max_stake_pct": 3.0, "daily_loss_limit": 0
                     "theme": "#7c3aed", "allow_same_game": False}
 
 
+def load_saved_keys():
+    """Keys typed into Settings are kept in settings.json (your Drive / private dataset)."""
+    st = get_settings()
+    if st.get("cfbd_key") and not os.environ.get("CFBD_API_KEY"):
+        os.environ["CFBD_API_KEY"] = st["cfbd_key"]
+
+
 def get_settings():
     st = dict(DEFAULT_SETTINGS)
     st.update(_load_store("settings.json", {}))
@@ -564,6 +583,9 @@ def storage_report():
     files = [os.path.join(cdir, f) for f in os.listdir(cdir)]
     size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
     lines.append(f"  downloaded data: {len(files)} files, {size / 1e6:.1f} MB (box scores, schedules, odds)")
+    if WARM["teams"]:
+        lines.append(f"  warm-up ({', '.join(WARM['sports'])}): {WARM['state']}, "
+                     f"{WARM['teams_done']} of {WARM['teams']} teams/leagues loaded")
     arch = os.path.join(base, ARCHIVE_NAME)
     if os.path.exists(arch):
         lines.append(f"  {ARCHIVE_NAME}: {os.path.getsize(arch) / 1e6:.1f} MB on Drive "
@@ -1552,6 +1574,8 @@ def predict_game(sport, team, opponent=None, date=None, show_backtest=True):
     g, _ = find_game(sport, when, team, opponent)
     if g is None:
         raise ValueError(f"No {sport} game found for {team} on {when.date()}.")
+    if not g["completed"]:
+        g = apply_book_lines(sport, [g])[0]
     results = season_results(sport, when)
     R = fit_ratings(sport, results, g["date"])
     ga = game_analysis(sport, g, results, R, deep=True)
@@ -1599,6 +1623,7 @@ def team_picks(sport, date=None, min_prob=0.55, deep=False):
     sport = sport.upper()
     when = _day(date)
     games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g and not g["completed"]]
+    games = apply_book_lines(sport, games)
     if not games:
         print(f"No upcoming {sport} games on {when.date()}.")
         return pd.DataFrame()
@@ -2822,6 +2847,15 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     o_, u_, push = line_probs(draws, line)
     p_raw = o_ / (o_ + u_) if o_ + u_ > 0 else 0.5
     p_over = _calibrate(p_raw)
+    model_p_over = p_over
+    # outside markets: sportsbooks (odds already bought) and PrizePicks' line
+    try:
+        mkt = market_view(sport, player, stat, line, spread,
+                          team_name=(g[side]["name"] if g is not None else my_team), game_date=when)
+    except Exception:  # noqa: BLE001
+        mkt = None
+    if mkt:
+        p_over = (1 - mkt["w"]) * p_over + mkt["w"] * mkt["p_over"]
     side_pick, prob = ("OVER", p_over) if p_over >= 0.5 else ("UNDER", 1 - p_over)
     raw_prob = p_raw if side_pick == "OVER" else 1 - p_raw
     ladder = []
@@ -2831,6 +2865,8 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             continue
         o2, u2, _ = line_probs(draws, L)
         po = _calibrate(o2 / (o2 + u2)) if o2 + u2 > 0 else 0.5
+        if mkt:
+            po = (1 - mkt["w"]) * po + mkt["w"] * float(1 - norm.cdf((L - mkt["mu"]) / max(spread, 0.5)))
         ladder.append((L, po))
 
     # ------------------------------------------------- the reasoning
@@ -2957,6 +2993,16 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         why("•", f"⚠️ Hasn't played in his team's last {missed} game(s) (last played {last_played.date()}) — "
                  "his numbers are from before that")
     why(ou(mean, abs(line) * 0.02), f"Model projection {mean:.1f} vs line {line}", "model")
+    if mkt:
+        tag = "OVER" if mkt["p_over"] >= 0.53 else "UNDER" if mkt["p_over"] <= 0.47 else "•"
+        if mkt["n_books"]:
+            bl = "/".join(f"{x:g}" for x in mkt["book_lines"][:3])
+            why(tag, f"Sportsbooks ({mkt['source']}, vig removed): {mkt['p_over']:.0%} OVER at {line:g} "
+                     f"— their line {bl}" + (f", PrizePicks {mkt['pp_line']:g}" if mkt["pp_line"] is not None else ""),
+                "market")
+        else:
+            why(tag, f"PrizePicks has {mkt['pp_line']:g} (Underdog {line:g}) → about {mkt['p_over']:.0%} OVER here",
+                "market")
     sanity = ""
     ref = [x for x in (cur_vals.mean(), recent.mean()) if x and not np.isnan(x)]
     if ref and not health and all(abs(model_mean / r_ - 1) > 0.35 for r_ in ref):
@@ -2978,6 +3024,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         verdict = f"Thin lean {side_pick}. Barely clears break-even."
     else:
         verdict = "PASS. Not enough edge to beat the payout."
+    clash = bool(mkt and mkt["n_books"] and abs(model_p_over - mkt["p_over"]) >= 0.25)
+    if clash and not verdict.startswith("SKIP"):
+        verdict = ("PASS — the model and the sportsbooks disagree sharply. That usually means news the "
+                   "model can't see (injury, minutes, role). Only play it if you know why.")
     skip = verdict.startswith("SKIP")
 
     bt_summary = None
@@ -3066,6 +3116,8 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "adj": adj, "raw_adj": raw_f, "total_adj": total_f, "health": health, "sev_notes": sev_notes,
             "role": role, "pos": my_pos,
             "series": {str(pd.Timestamp(d_).date()): float(v_) for d_, v_ in zip(hist["GAME_DATE"], hist["TARGET"])},
+            "market": mkt, "model_p_over": model_p_over, "clash": clash,
+            "team_name": (g[side]["name"] if g is not None else str(my_team)),
             "risky": risky, "push": push, "ladder": ladder, "sanity": sanity, "backtest": bt_summary,
             "season_avg": float(cur_vals.mean()), "l5": float(l5), "l10": float(recent.mean()),
             "hits": hits, "n_recent": len(recent), "recent_games": recent_games, "rest": rest_now,
@@ -4134,6 +4186,20 @@ def run_checks():
     chk("College football key", cfb, optional=True)
     chk("Underdog board", lambda: f"{len(underdog_board(None, today))} lines up today", optional=True)
 
+    def odds():
+        if not odds_key():
+            raise RuntimeError("No key yet — free at the-odds-api.com (Settings → Sportsbook odds)")
+        n = len(odds_events("NBA"))
+        return f"{n} NBA games listed" + (f" · {_MKT['credits_left']} credits left" if _MKT["credits_left"] is not None else "")
+    chk("Sportsbook odds (The Odds API)", odds, optional=True)
+
+    def pp():
+        n = sum(len(prizepicks_board(sp_)) for sp_ in ("NBA", "NFL"))
+        if not n:
+            raise RuntimeError("Couldn't read PrizePicks' board from here (it often blocks servers) — optional")
+        return f"{n} NBA/NFL lines up"
+    chk("PrizePicks board", pp, optional=True)
+
     def wx():
         geo = _get_json("https://geocoding-api.open-meteo.com/v1/search", {"name": "Buffalo", "count": 1}, ttl_hours=24)
         return "forecasts reachable" if geo.get("results") else "reached, but no result"
@@ -4158,6 +4224,61 @@ def run_checks():
     return checks
 
 
+# ----- warm-up: when the app opens, quietly download the games of every team playing
+# today (in the background, gently), so the first Best bets run doesn't start cold.
+
+WARM = {"state": "not started", "teams_done": 0, "teams": 0, "sports": []}
+
+
+def warm_up(sports=("NBA", "NFL"), date=None):
+    when = _day(date)
+    WARM.update(state="running", teams_done=0, teams=0, sports=list(sports))
+    start = _season_start(when)
+    jobs = []
+    for sport in sports:
+        try:
+            games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g and not g["completed"]]
+        except Exception:  # noqa: BLE001
+            continue
+        if not games:
+            continue
+        try:
+            prizepicks_board(sport)
+        except Exception:  # noqa: BLE001
+            pass
+        if sport in ("NBA", "CBB"):
+            seasons = (start - 1, start) if sport == "NBA" else (start,)
+            for g in games:
+                for t in (g["home"], g["away"]):
+                    jobs.append((sport, t["id"], seasons))
+        else:
+            jobs.append((sport, None, ()))
+    WARM["teams"] = len(jobs)
+    for sport, tid, seasons in jobs:
+        try:
+            if tid is None:
+                season_results(sport, when, verbose=False)
+            for ss in seasons:
+                sc = team_schedule(sport, tid, ss)
+                done = sc[sc["completed"] & (sc["date"] < when)]
+                _parallel(lambda gid: espn_box(sport, gid), list(done["id"]), workers=3)
+        except Exception:  # noqa: BLE001
+            pass
+        WARM["teams_done"] += 1
+    WARM["state"] = "done"
+    try:
+        save_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def start_warm_up():
+    sports = get_settings().get("warm_sports") or ["NBA", "NFL"]
+    if WARM["state"] == "running":
+        return
+    threading.Thread(target=warm_up, args=(tuple(sports),), daemon=True).start()
+
+
 # ========================================================== BEST BETS =====
 
 UD_STAT_MAP = {
@@ -4170,6 +4291,373 @@ UD_STAT_MAP = {
     "receptions": "REC", "receiving_tds": "REC_TD", "rush_rec_yds": "RUSH_REC_YDS",
     "pass_rush_yds": "PASS_RUSH_YDS",
 }
+
+
+# =================================================== MARKET CHECK (odds) =====
+# Two free outside opinions on every prop, plus real sportsbook lines for games:
+#
+#  * Sportsbooks via The Odds API (free key, 500 credits a month: the-odds-api.com).
+#    Game lines (spread/total/moneyline from ~10 books) cost 3 credits per sport and
+#    are kept 6 hours. Player props cost 1 credit per stat per game, so Best bets only
+#    buys them for the strongest candidates, up to your per-run budget (Settings).
+#    Book odds have the vig removed and are averaged; the result gets BOOK_WEIGHT of
+#    the vote on a prop's final chance. Sportsbooks are the sharpest free signal there is.
+#  * PrizePicks' public board (no key, may be blocked like Underdog's): if PrizePicks
+#    has a different line for the same prop, that's a strong hint one site is soft.
+#    It gets PP_WEIGHT of the vote (a line with no odds says less than priced odds).
+
+ODDS_API = "https://api.the-odds-api.com/v4"
+ODDS_SPORT = {"NBA": "basketball_nba", "NFL": "americanfootball_nfl",
+              "CFB": "americanfootball_ncaaf", "CBB": "basketball_ncaab"}
+_BB_MARKETS = {"PTS": "player_points", "REB": "player_rebounds", "AST": "player_assists",
+               "3PM": "player_threes", "PRA": "player_points_rebounds_assists",
+               "PR": "player_points_rebounds", "PA": "player_points_assists",
+               "RA": "player_rebounds_assists", "STL": "player_steals", "BLK": "player_blocks",
+               "TOV": "player_turnovers", "STOCKS": "player_blocks_steals"}
+_FB_MARKETS = {"PASS_YDS": "player_pass_yds", "PASS_TD": "player_pass_tds",
+               "PASS_ATT": "player_pass_attempts", "COMP": "player_pass_completions",
+               "INT": "player_pass_interceptions", "RUSH_YDS": "player_rush_yds",
+               "RUSH_ATT": "player_rush_attempts", "REC_YDS": "player_reception_yds",
+               "REC": "player_receptions", "RUSH_REC_YDS": "player_rush_reception_yds",
+               "PASS_RUSH_YDS": "player_pass_rush_yds"}
+ODDS_MARKET = {"NBA": _BB_MARKETS, "CBB": _BB_MARKETS, "NFL": _FB_MARKETS, "CFB": _FB_MARKETS}
+BOOK_WEIGHT = 0.50        # share of a prop's final chance given to the sportsbooks (2+ books)
+BOOK_WEIGHT_ONE = 0.30    # ... when only one book has it
+PP_WEIGHT = 0.20          # share given to a PrizePicks line when no sportsbook has the prop
+ODDS_CREDITS_PER_RUN = 10 # default prop budget per Best bets run (change in Settings)
+
+PP_LEAGUE = {"NBA": 7, "NFL": 9, "CFB": 15, "CBB": 20}
+PP_STAT_MAP = {
+    "points": "PTS", "rebounds": "REB", "assists": "AST", "3-pt made": "3PM", "3-pointers made": "3PM",
+    "pts+rebs+asts": "PRA", "pts+rebs": "PR", "pts+asts": "PA", "rebs+asts": "RA",
+    "steals": "STL", "blocked shots": "BLK", "blocks": "BLK", "turnovers": "TOV", "blks+stls": "STOCKS",
+    "pass yards": "PASS_YDS", "pass tds": "PASS_TD", "pass attempts": "PASS_ATT",
+    "pass completions": "COMP", "interceptions": "INT", "int": "INT", "rush yards": "RUSH_YDS",
+    "rush attempts": "RUSH_ATT", "receiving yards": "REC_YDS", "receptions": "REC",
+    "rush+rec yds": "RUSH_REC_YDS", "pass+rush yds": "PASS_RUSH_YDS",
+}
+
+_MKT = {"props": {}, "pp": {}, "pp_loaded": {}, "games": {}, "events": {},
+        "credits_left": None, "credits_used": None, "spent_run": 0, "errors": []}
+_MKT_LOCK = threading.Lock()
+_PP_LOCK = threading.Lock()
+
+
+def _norm_name(n):
+    import re
+    n = str(n or "").lower().replace(".", "").replace("'", "").replace("’", "")
+    n = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", n)
+    return " ".join(n.replace("-", " ").split())
+
+
+def odds_key():
+    return (os.environ.get("ODDS_API_KEY") or get_settings().get("odds_api_key") or "").strip()
+
+
+def _odds_get(path, params, ttl_hours):
+    """One call to The Odds API, cached on disk. Records the credits left."""
+    import requests
+    key = odds_key()
+    if not key:
+        raise RuntimeError("no Odds API key")
+    ck = hashlib.md5((path + json.dumps(params, sort_keys=True)).encode()).hexdigest()
+    cpath = os.path.join(cache_dir(), "odds_" + ck + ".json")
+    if os.path.exists(cpath) and time.time() - os.path.getmtime(cpath) < ttl_hours * 3600:
+        with open(cpath) as f:
+            return json.load(f)
+    with _HTTP_SLOTS:
+        r = requests.get(ODDS_API + path, params=dict(params, apiKey=key), timeout=30)
+    left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
+    with _MKT_LOCK:
+        if left is not None:
+            _MKT["credits_left"] = int(float(left))
+            _MKT["credits_used"] = int(float(used or 0))
+        _MKT["spent_run"] += int(float(r.headers.get("x-requests-last") or 0))
+    if r.status_code == 401:
+        raise RuntimeError("the Odds API key was rejected — check it in Settings")
+    if r.status_code == 429:
+        raise RuntimeError("out of Odds API credits for this month (or too many requests)")
+    if r.status_code == 422:
+        raise RuntimeError("market not offered")
+    r.raise_for_status()
+    data = r.json()
+    with open(cpath + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.replace(cpath + ".tmp", cpath)
+    return data
+
+
+def _devig(p1, p2):
+    a, b = _american_to_prob(p1), _american_to_prob(p2)
+    if np.isnan(a) or np.isnan(b) or a + b <= 0:
+        return np.nan
+    return a / (a + b)
+
+
+def _match_espn_game(sport, ev):
+    """The ESPN game (from today's scoreboard) that an Odds API event is."""
+    when = pd.Timestamp(ev.get("commence_time")).tz_convert("America/New_York").tz_localize(None).normalize()
+    try:
+        games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g]
+    except Exception:  # noqa: BLE001
+        return None
+    hn, an = _norm_name(ev.get("home_team")), _norm_name(ev.get("away_team"))
+
+    def same(t, n):
+        names = [_norm_name(t["name"]), _norm_name(t["location"]), _norm_name(t["short"])]
+        return n in names or (names[0] and (names[0] in n or n in names[0]))
+    for g in games:
+        if same(g["home"], hn) and same(g["away"], an):
+            return g
+    for g in games:   # neutral sites sometimes list home/away the other way
+        if same(g["home"], an) and same(g["away"], hn):
+            return g
+    return None
+
+
+def book_game_lines(sport):
+    """Consensus spread / total / moneyline across sportsbooks for upcoming games,
+    keyed by ESPN game id. 3 credits per sport, kept 6 hours."""
+    if not odds_key() or sport not in ODDS_SPORT:
+        return {}
+    k = ("games", sport)
+    if k in _MKT["games"] and time.time() - _MKT["games"][k][0] < 1800:
+        return _MKT["games"][k][1]
+    data = _odds_get(f"/sports/{ODDS_SPORT[sport]}/odds",
+                     {"regions": "us", "markets": "h2h,spreads,totals", "oddsFormat": "american"}, ttl_hours=6)
+    out = {}
+    for ev in data or []:
+        g = _match_espn_game(sport, ev)
+        if not g:
+            continue
+        home, away = ev.get("home_team"), ev.get("away_team")
+        flip = _norm_name(home) != _norm_name(g["home"]["name"]) and _norm_name(away) == _norm_name(g["home"]["name"])
+        spreads, totals, mls, best = [], [], [], {}
+        for bk in ev.get("bookmakers", []) or []:
+            title = bk.get("title") or bk.get("key")
+            for mk in bk.get("markets", []) or []:
+                oc = {o.get("name"): o for o in mk.get("outcomes", []) or []}
+                if mk.get("key") == "spreads" and home in oc and away in oc:
+                    pt = _num(oc[home].get("point"))
+                    if not np.isnan(pt):
+                        spreads.append(-pt if flip else pt)
+                        for side, name in (("home", home), ("away", away)):
+                            o = oc[name]
+                            cur = best.get(("spread", side))
+                            val = (_num(o.get("point")), _num(o.get("price")))
+                            if cur is None or val > cur[0]:
+                                best[("spread", side)] = (val, title)
+                elif mk.get("key") == "totals" and "Over" in oc and "Under" in oc:
+                    pt = _num(oc["Over"].get("point"))
+                    if not np.isnan(pt):
+                        totals.append(pt)
+                elif mk.get("key") == "h2h" and home in oc and away in oc:
+                    p = _devig(oc[home].get("price"), oc[away].get("price"))
+                    if not np.isnan(p):
+                        mls.append(1 - p if flip else p)
+        if not (spreads or totals or mls):
+            continue
+        out[g["id"]] = {"home_spread": float(np.median(spreads)) if spreads else np.nan,
+                        "total_line": float(np.median(totals)) if totals else np.nan,
+                        "p_home_win": float(np.mean(mls)) if mls else np.nan,
+                        "n_books": len(ev.get("bookmakers", []) or []),
+                        "best": {f"{m}_{s}": {"point": v[0][0], "price": v[0][1], "book": v[1]}
+                                 for (m, s), v in best.items()}}
+    _MKT["games"][k] = (time.time(), out)
+    return out
+
+
+def _prob_to_american(p):
+    p = min(max(float(p), 0.01), 0.99)
+    return -100 * p / (1 - p) if p >= 0.5 else 100 * (1 - p) / p
+
+
+def apply_book_lines(sport, games):
+    """Swap ESPN's single-book lines for the sportsbook consensus when available."""
+    if not odds_key():
+        return games
+    try:
+        lines = book_game_lines(sport)
+    except Exception as err:  # noqa: BLE001
+        _MKT["errors"].append(f"{sport} game lines: {str(err)[:80]}")
+        return games
+    for g in games:
+        b = lines.get(g["id"])
+        if not b:
+            continue
+        g["espn_lines"] = {k: g.get(k) for k in ("home_spread", "total_line", "home_ml", "away_ml")}
+        if not np.isnan(b["home_spread"]):
+            g["home_spread"] = b["home_spread"]
+        if not np.isnan(b["total_line"]):
+            g["total_line"] = b["total_line"]
+        if not np.isnan(b["p_home_win"]):     # consensus no-vig win chance, as fair odds
+            g["home_ml"], g["away_ml"] = _prob_to_american(b["p_home_win"]), _prob_to_american(1 - b["p_home_win"])
+        g["books"] = b
+    return games
+
+
+def odds_events(sport):
+    """Upcoming events on The Odds API (free — costs no credits)."""
+    k = ("events", sport)
+    if k in _MKT["events"] and time.time() - _MKT["events"][k][0] < 1800:
+        return _MKT["events"][k][1]
+    evs = _odds_get(f"/sports/{ODDS_SPORT[sport]}/events", {}, ttl_hours=1) or []
+    _MKT["events"][k] = (time.time(), evs)
+    return evs
+
+
+def _event_for_team(sport, team_name, game_date):
+    t = _norm_name(team_name)
+    if not t:
+        return None
+    for ev in odds_events(sport):
+        day = pd.Timestamp(ev.get("commence_time")).tz_convert("America/New_York").tz_localize(None).normalize()
+        if game_date is not None and day != pd.Timestamp(game_date).normalize():
+            continue
+        for side in ("home_team", "away_team"):
+            n = _norm_name(ev.get(side))
+            if n == t or (len(t) > 3 and (t in n or n in t)):
+                return ev
+    return None
+
+
+def fetch_book_props(sport, team_name, game_date, stats, budget=None):
+    """Buy sportsbook prop odds for one game (1 credit per stat). Returns credits spent."""
+    if not odds_key() or sport not in ODDS_SPORT:
+        return 0
+    ev = _event_for_team(sport, team_name, game_date)
+    if not ev:
+        return 0
+    want = [ODDS_MARKET[sport][s] for s in stats if s in ODDS_MARKET[sport]]
+    want = [m for m in dict.fromkeys(want) if (ev["id"], m) not in _MKT["props"]]
+    if budget is not None:
+        want = want[:max(0, int(budget))]
+    if not want:
+        return 0
+    before = _MKT["spent_run"]
+    try:
+        data = _odds_get(f"/sports/{ODDS_SPORT[sport]}/events/{ev['id']}/odds",
+                         {"regions": "us", "markets": ",".join(want), "oddsFormat": "american"}, ttl_hours=1)
+    except RuntimeError as err:
+        _MKT["errors"].append(f"{sport} props: {str(err)[:80]}")
+        for m in want:
+            _MKT["props"][(ev["id"], m)] = {}
+        return _MKT["spent_run"] - before
+    got = {m: {} for m in want}
+    for bk in (data or {}).get("bookmakers", []) or []:
+        title = bk.get("title") or bk.get("key")
+        for mk in bk.get("markets", []) or []:
+            if mk.get("key") not in got:
+                continue
+            pairs = {}
+            for o in mk.get("outcomes", []) or []:
+                who = _norm_name(o.get("description"))
+                pairs.setdefault((who, _num(o.get("point"))), {})[o.get("name")] = _num(o.get("price"))
+            for (who, pt), sides in pairs.items():
+                if "Over" in sides and "Under" in sides and not np.isnan(pt):
+                    got[mk["key"]].setdefault(who, []).append(
+                        {"book": title, "point": pt, "over": sides["Over"], "under": sides["Under"],
+                         "p_over": _devig(sides["Over"], sides["Under"])})
+    for m, v in got.items():
+        _MKT["props"][(ev["id"], m)] = v
+        _MKT["props"][("team", sport, _norm_name(ev.get("home_team")), m)] = v
+        _MKT["props"][("team", sport, _norm_name(ev.get("away_team")), m)] = v
+    return _MKT["spent_run"] - before
+
+
+def prizepicks_board(sport):
+    """PrizePicks' public board for one sport → {(name, stat): line}. Best effort."""
+    if sport in _MKT["pp_loaded"] and time.time() - _MKT["pp_loaded"][sport] < 900:
+        return _MKT["pp"].get(sport, {})
+    with _PP_LOCK:
+        if sport in _MKT["pp_loaded"] and time.time() - _MKT["pp_loaded"][sport] < 900:
+            return _MKT["pp"].get(sport, {})
+        out = _load_prizepicks(sport)
+        _MKT["pp"][sport] = out
+        _MKT["pp_loaded"][sport] = time.time()
+        return out
+
+
+def _load_prizepicks(sport):
+    out = {}
+    try:
+        data = _get_json("https://api.prizepicks.com/projections",
+                         {"league_id": PP_LEAGUE[sport], "per_page": 1000, "single_stat": "true"},
+                         headers={"Accept": "application/json", "Referer": "https://app.prizepicks.com/"},
+                         ttl_hours=0.25, tries=1)
+    except Exception as err:  # noqa: BLE001
+        _MKT["errors"].append(f"PrizePicks {sport}: {str(err)[:60]}")
+        return {}
+    people = {p.get("id"): (p.get("attributes") or {}) for p in data.get("included", []) or []
+              if p.get("type") in ("new_player", "player")}
+    for pr in data.get("data", []) or []:
+        a = pr.get("attributes") or {}
+        if str(a.get("odds_type") or "standard") != "standard" or a.get("status") not in (None, "pre_game"):
+            continue
+        stat = PP_STAT_MAP.get(str(a.get("stat_type") or "").lower())
+        rel = ((pr.get("relationships") or {}).get("new_player") or {}).get("data") or {}
+        who = people.get(rel.get("id"), {}).get("name") or people.get(rel.get("id"), {}).get("display_name")
+        line = _num(a.get("line_score"))
+        if stat and who and not np.isnan(line):
+            out[(_norm_name(who), stat)] = line
+    return out
+
+
+def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
+    """What the outside markets say about OVER `line`, or None. Uses only odds already
+    bought (never spends credits) and the free PrizePicks board."""
+    who = _norm_name(player)
+    sd = max(float(sd or 0), 0.5)
+    books = []
+    mkey = ODDS_MARKET.get(sport, {}).get(stat)
+    if mkey and team_name:
+        tbl = _MKT["props"].get(("team", sport, _norm_name(team_name), mkey))
+        if tbl is None:   # try a loose team match
+            for k_, v_ in list(_MKT["props"].items()):
+                if k_[0] == "team" and k_[1] == sport and k_[3] == mkey and len(_norm_name(team_name)) > 3 \
+                        and (_norm_name(team_name) in k_[2] or k_[2] in _norm_name(team_name)):
+                    tbl = v_
+                    break
+        if tbl:
+            rows = tbl.get(who)
+            if rows is None:   # last name + first initial
+                parts = who.split()
+                for n_, v_ in tbl.items():
+                    np_ = n_.split()
+                    if parts and np_ and np_[-1] == parts[-1] and np_[0][:1] == parts[0][:1]:
+                        rows = v_
+                        break
+            books = [b for b in (rows or []) if not np.isnan(b["p_over"])]
+    pp_line = None
+    try:
+        pp_line = prizepicks_board(sport).get((who, stat))
+    except Exception:  # noqa: BLE001
+        pass
+    if not books and pp_line is None:
+        return None
+    # each book's no-vig odds -> the middle of the outcome it implies -> chance at OUR line
+    mus = [b["point"] + norm.ppf(min(max(b["p_over"], 0.02), 0.98)) * sd for b in books]
+    if books:
+        mu = float(np.mean(mus))
+        w = BOOK_WEIGHT if len(books) >= 2 else BOOK_WEIGHT_ONE
+        src = f"{len(books)} sportsbook{'s' if len(books) > 1 else ''}"
+    else:
+        mu, w, src = float(pp_line), PP_WEIGHT, "PrizePicks line"
+    p_over = float(1 - norm.cdf((line - mu) / sd))
+    pts = sorted({b["point"] for b in books})
+    return {"p_over": p_over, "mu": mu, "w": w, "source": src, "n_books": len(books),
+            "book_lines": pts, "books": books[:12], "pp_line": pp_line,
+            "best_over": max(books, key=lambda b: b["over"], default=None),
+            "best_under": max(books, key=lambda b: b["under"], default=None)}
+
+
+def market_status():
+    """One line for the Settings tab and the data check."""
+    if not odds_key():
+        return "Sportsbook odds: off — add a free key from the-odds-api.com in Settings."
+    left = _MKT["credits_left"]
+    return ("Sportsbook odds: on" + (f" · {left} credits left this month" if left is not None else "")
+            + (f" · last problem: {_MKT['errors'][-1]}" if _MKT["errors"] else ""))
 
 
 def underdog_board(sports=None, date=None):
@@ -4329,6 +4817,7 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
         scan["sports"][sport] = info
         try:
             games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g and not g["completed"]]
+            games = apply_book_lines(sport, games)
             info["games"] = len(games)
             if not games:
                 info["note"] = "no games that day"
@@ -4452,6 +4941,46 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
     finally:
         stop_tick.set()
         threading.Thread(target=save_cache, daemon=True).start()
+
+    # ---- sportsbook odds for the strongest candidates (spends Odds API credits, strongest first)
+    if odds_key() and todo:
+        if progress:
+            try:
+                progress(0.99, "Checking sportsbook odds on the best candidates…")
+            except Exception:  # noqa: BLE001
+                pass
+        budget = int(get_settings().get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN)
+        strong = sorted((ix for ix, r in enumerate(outcomes) if isinstance(r, dict) and not r.get("skip")
+                         and r["prob"] >= 0.55 and not (r.get("market") or {}).get("n_books")
+                         and r["stat"] in ODDS_MARKET.get(r["sport"], {})),
+                        key=lambda ix: -outcomes[ix]["prob"])
+        groups = {}
+        for ix in strong:
+            r = outcomes[ix]
+            groups.setdefault((r["sport"], r.get("team_name"), r["game_date"]), []).append(r["stat"])
+        spent = 0
+        for (sp, tn, gd), stats_ in groups.items():
+            if spent >= budget:
+                break
+            try:
+                spent += fetch_book_props(sp, tn, gd, list(dict.fromkeys(stats_)), budget=budget - spent)
+            except Exception as err:  # noqa: BLE001
+                _MKT["errors"].append(str(err)[:80])
+        if spent:
+            for ix, r in enumerate(outcomes):   # re-run every prop the new odds cover (fast — all cached)
+                if not isinstance(r, dict) or (r.get("market") or {}).get("n_books"):
+                    continue
+                mv = market_view(r["sport"], r["player"], r["stat"], r["line"], r["spread"], r.get("team_name"))
+                if mv and mv["n_books"]:
+                    try:
+                        outcomes[ix] = run_one(todo[ix])
+                    except Exception:  # noqa: BLE001
+                        pass
+        left = _MKT["credits_left"]
+        scan["odds_credits"] = spent
+        notes.append(f"Sportsbook odds: used {spent} credit(s) this run"
+                     + (f", {left} left this month." if left is not None else ".")
+                     + ("" if spent else " (nothing strong enough to check, or already checked today.)"))
     for c, r in zip(todo, outcomes):
         scan["props_checked"] += 1
         if isinstance(r, Exception) or r is None:
@@ -4466,10 +4995,11 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
             skipped.append(f"{r['player']}: " + (f"listed {r['status']}" if r["status"] else
                            f"hasn't played his team's last {r['missed']} games"))
             continue
-        if r["prob"] >= prop_bar and r["agree"] >= r["against"]:
+        if r["prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash"):
             prop_recs.append(r)
         elif r["prob"] >= 0.52:
             r["why_not"] = (f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
+                            else "model and sportsbooks disagree sharply" if r.get("clash")
                             else f"reasons split {r['agree']} for / {r['against']} against")
             prop_near.append(r)
     if max_props and len(uniq) > max_props:
@@ -4800,7 +5330,48 @@ def render_prop(r):
               + _tile("Calls right", _pct(b["right"])) + _tile("Confident calls", f'{_pct(b["conf_right"])} ({b["conf_n"]})')
               + _tile("Avg miss", f'{b["miss"]:.1f}') + '</div><div class="sub">Graded against stand-in lines '
               '(old Underdog lines aren\'t free), so treat it as a rough check.</div></div>')
-    return f'<div class="se">{head}{v}{warns}{tiles}</div>{chart}{adj_tbl}{why}{ladder}{bt}</div>'
+    return f'<div class="se">{head}{v}{warns}{tiles}</div>{chart}{_market_card(r)}{adj_tbl}{why}{ladder}{bt}</div>'
+
+
+def _books_line(g, hn, an):
+    b = g.get("books")
+    if not b:
+        return ('<div class="sub" style="margin-top:4px">Lines: ESPN\'s one sportsbook'
+                + ("" if odds_key() else " · add a free Odds API key in Settings to compare ~10 books") + "</div>")
+    bits = [f'consensus of {b["n_books"]} sportsbooks']
+    for key, who in (("spread_home", hn), ("spread_away", an)):
+        x = b["best"].get(key)
+        if x and not np.isnan(x["point"]):
+            bits.append(f'best {who} {x["point"]:+g} ({x["price"]:+.0f}) at {x["book"]}')
+    return f'<div class="sub" style="margin-top:4px">Lines: {_e(" · ".join(bits))}</div>'
+
+
+def _market_card(r):
+    mk = r.get("market")
+    if not mk:
+        tip = "" if odds_key() else " Add a free Odds API key in Settings to compare against sportsbooks."
+        return (f'<div class="card"><h4>Market check</h4><div class="sub">No sportsbook or PrizePicks line found '
+                f'for this prop — the chance is the model alone.{tip}</div></div>')
+    mo = r.get("model_p_over", 0.5)
+    pick_p = (lambda p: p if r["pick"] == "OVER" else 1 - p)
+    rows = [("Model alone", f'{pick_p(mo):.0%} {r["pick"]}'),
+            (f'{mk["source"]} (vig removed)', f'{pick_p(mk["p_over"]):.0%} {r["pick"]}'),
+            (f'Final (markets get {mk["w"]:.0%} of the vote)', f'<b>{r["prob"]:.0%} {r["pick"]}</b>')]
+    chips = ""
+    for b in mk.get("books", [])[:8]:
+        chips += f'<span class="chip">{_e(b["book"])} {b["point"]:g} · O {b["over"]:+.0f} / U {b["under"]:+.0f}</span>'
+    if mk.get("pp_line") is not None:
+        chips += f'<span class="chip acc">PrizePicks {mk["pp_line"]:g}</span>'
+    soft = ""
+    if mk["n_books"]:
+        gap = mk["mu"] - r["line"]
+        if abs(gap) >= max(0.75, 0.04 * abs(r["line"])):
+            soft = (f'<div class="banner {"blue"}">Underdog\'s {r["line"]:g} is {abs(gap):.1f} '
+                    f'{"below" if gap > 0 else "above"} where the sportsbooks put the middle ({mk["mu"]:.1f}) '
+                    f'— that favors the {"OVER" if gap > 0 else "UNDER"}.</div>')
+    return ('<div class="card"><h4>Market check</h4><table>' + "".join(
+        f'<tr><td>{_e(a)}</td><td style="text-align:right">{b}</td></tr>' for a, b in rows) + "</table>"
+        + (f'<div style="margin-top:6px">{chips}</div>' if chips else "") + soft + "</div>")
 
 
 def render_game(ga, sport):
@@ -4811,6 +5382,7 @@ def render_game(ga, sport):
     ph = m["p_home_win"]
     head = (f'<div class="se"><div class="card"><h3>{_e(g["away"]["name"])} @ {_e(g["home"]["name"])}</h3>'
             f'<div class="sub">{_e(sport)} · {_e(g.get("venue") or "")}{" · neutral site" if g["neutral"] else ""}</div>'
+            + _books_line(g, hn, an) +
             f'<div class="row" style="margin-top:8px">'
             + _tile(f"{an} model", f'{m["away_pts"]:.1f}') + _tile(f"{hn} model", f'{m["home_pts"]:.1f}')
             + _tile("Total", f'{m["total"]:.1f}') + _tile("Margin (blend)", f'{hn} {m["margin_blend"]:+.1f}') + "</div>"
@@ -4995,8 +5567,9 @@ def render_tracker():
     if df.empty:
         return '<div class="se"><div class="card sub">No picks saved yet. Analyze a pick or run Best bets, then save.</div></div>'
     g = df[df["result"].isin(["WIN", "LOSS"])].copy()
-    w = int((g["result"] == "WIN").sum())
-    rate = w / len(g) if len(g) else None
+    mine = g[g["source"] != "model"]           # the headline numbers are YOUR bets only
+    w = int((mine["result"] == "WIN").sum())
+    rate = w / len(mine) if len(mine) else None
     ents = load_entries()
     done = ents[ents["status"].isin(["WON", "LOST", "PARTIAL", "REFUND"])] if len(ents) else ents
     stake = pd.to_numeric(done["stake"], errors="coerce").fillna(0).sum() if len(done) else 0
@@ -5006,9 +5579,9 @@ def render_tracker():
     warn = loss_limit_warning()
     if warn:
         h += f'<div class="banner red">{_e(warn)}</div>'
-    h += ('<div class="row">' + _tile("Record", f"{w}-{len(g) - w}")
+    h += ('<div class="row">' + _tile("Your record", f"{w}-{len(mine) - w}")
           + _tile("Hit rate", _pct(rate), "good" if rate and rate >= need else "bad" if rate is not None else "")
-          + _tile("Pending", int((df["result"].astype(str).str.strip() == "").sum()))
+          + _tile("Pending", int(((df["result"].astype(str).str.strip() == "") & (df["source"] != "model")).sum()))
           + _tile("Profit", f"${prof:+,.2f}", "good" if prof > 0 else "bad" if prof < 0 else "")
           + _tile("ROI", f"{prof / stake:+.0%}" if stake else "—", "good" if prof > 0 else "bad" if prof < 0 else "")
           + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
@@ -5189,6 +5762,8 @@ def launch_app(share=True):
     try:
         learn_calibration()   # re-check now that Drive (and your log) may be connected
         _load_saved_payouts()
+        load_saved_keys()
+        start_warm_up()       # download today's teams in the background
     except Exception:  # noqa: BLE001
         pass
     pd.set_option("display.width", 250)
@@ -5212,9 +5787,19 @@ def launch_app(share=True):
             return '<div class="se"><div class="banner amber">Enter a player and a line.</div></div>', ""
         home = {"Home": True, "Away": False}.get(where)
         tm = [x.strip() for x in str(outs or "").split(",") if x.strip()] or None
-        text, r = _capture(analyze, sport, player.strip(), stat, float(line), opponent=_blank(opponent),
-                           home=home, team=_blank(school), game_date=_blank(date),
-                           teammates_out=tm, show_backtest=bool(backtest), want_result=True)
+        args = (analyze, sport, player.strip(), stat, float(line))
+        kw = dict(opponent=_blank(opponent), home=home, team=_blank(school), game_date=_blank(date),
+                  teammates_out=tm, show_backtest=bool(backtest), want_result=True)
+        text, r = _capture(*args, **kw)
+        if r and odds_key() and not (r.get("market") or {}).get("n_books") \
+                and r["stat"] in ODDS_MARKET.get(r["sport"], {}):
+            try:   # one prop = 1 Odds API credit, then re-run with the sportsbook view (fast, cached)
+                if fetch_book_props(r["sport"], r.get("team_name"), r["game_date"], [r["stat"]], budget=1) \
+                        or market_view(r["sport"], r["player"], r["stat"], r["line"], r["spread"], r.get("team_name")):
+                    text, r2 = _capture(*args, **kw)
+                    r = r2 or r
+            except Exception:  # noqa: BLE001
+                pass
         _LAST["prop"] = r
         return (render_prop(r) if r else err_html(text)), text
 
@@ -5259,21 +5844,58 @@ def launch_app(share=True):
     def run_best(sports_, date, use_board, props_text, max_props, deep, strict="Normal", every=False,
                  sort_by="Chance (highest first)", progress=gr.Progress()):
         if not sports_:
-            return '<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', ""
+            return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
+                    gr.update(choices=[], value=[]))
         _LAST["entries"] = None
         progress(0, "Scanning games…")
         text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
                            0 if every else int(max_props or 100), deep=bool(deep), strictness=strict or "Normal",
                            progress=lambda f, d: progress(f, d), want_result=True)
-        return (render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text
+        return ((render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text,
+                gr.update(choices=list(best_choices(sort_by)), value=[]))
 
-    def save_best_mine():
+    def current_choices():
+        return _LAST.get("choices") or best_choices()
+
+    def best_choices(sort_by=None):
+        """Every bet Best bets found, as tick-box labels → what to save."""
+        b = _LAST.get("best")
+        out = {}
+        if not b:
+            return out
+        _LAST["choices"] = out
+        props = sort_props(list(b["props"]), sort_by or "Chance (highest first)") if b["props"] else []
+        n = 0
+        for r in props:
+            n += 1
+            out[f'{n}. ⭐ {r["prob"]:.0%} · {r["player"]} {r["pick"]} {r["line"]:g} {r["stat"]} ({r["sport"]})'] = ("prop", r)
+        for x in b["team"]:
+            n += 1
+            dog = " · underdog, priced as value" if x["bet"]["market"] == "ML" and x["bet"]["prob"] < 0.5 else ""
+            out[f'{n}. ⭐ {x["bet"]["prob"]:.0%} · {x["ga"]["away"]} @ {x["ga"]["home"]} — {x["bet"]["label"]} '
+                f'({x["sport"]}){dog}'] = ("team", x)
+        for r in b.get("near_props", [])[:40]:
+            n += 1
+            out[f'{n}. close call {r["prob"]:.0%} · {r["player"]} {r["pick"]} {r["line"]:g} {r["stat"]} '
+                f'({r["sport"]})'] = ("prop", r)
+        return out
+
+    def save_best_mine(chosen):
         b = _LAST.get("best")
         if not b:
             return "Run Best bets first."
-        msgs = [log_pick(r, source="me") for r in b["props"]]
-        msgs += [log_team_bet(x["sport"], x["ga"], x["bet"], source="me") for x in b["team"]]
-        return "\n\n".join(msgs) or "Nothing to save."
+        if not chosen:
+            return "Tick the bets you're actually playing first (or use Select all)."
+        table_ = current_choices()
+        msgs = []
+        for label in chosen:
+            kind, x = table_.get(label, (None, None))
+            if kind == "prop":
+                msgs.append(log_pick(x, source="me"))
+            elif kind == "team":
+                msgs.append(log_team_bet(x["sport"], x["ga"], x["bet"], source="me"))
+        return (f"Saved {len(msgs)} of the {len(table_)} bets found.\n\n" + "\n\n".join(msgs)) if msgs \
+            else "Those picks are from an older run — run Best bets again."
 
     def save_game_bet():
         last = _LAST.get("game")
@@ -5290,8 +5912,22 @@ def launch_app(share=True):
     def save_key(key):
         if _blank(key):
             os.environ["CFBD_API_KEY"] = key.strip()
-            return "✅ College football key saved for this session."
+            save_settings(cfbd_key=key.strip())
+            return "✅ College football key saved — it'll be remembered next time."
         return "Paste your key from collegefootballdata.com/key"
+
+    def save_odds(key, per_run):
+        kw = {"odds_credits_per_run": int(per_run or ODDS_CREDITS_PER_RUN)}
+        if _blank(key):
+            kw["odds_api_key"] = key.strip()
+        save_settings(**kw)
+        if not odds_key():
+            return "Paste your free key from the-odds-api.com first."
+        try:
+            n = len(odds_events("NBA"))
+            return f"✅ Key works ({n} NBA games listed). Up to {kw['odds_credits_per_run']} credits per Best bets run. " + market_status()
+        except Exception as err:  # noqa: BLE001
+            return f"Saved, but the test failed: {err}"
 
     def stats_for(sport):
         return gr.update(choices=STATS[sport], value=STATS[sport][0])
@@ -5306,6 +5942,7 @@ def launch_app(share=True):
 
     def tracker_view():
         df = load_picks()
+        df = df[df["source"] != "model"]    # your bets; the model's daily picks are summarized above
         view = df[["id", "game_date", "source", "sport", "player", "stat", "line", "pick", "prob",
                    "actual", "result", "entry_id"]].copy()
         view["prob"] = (pd.to_numeric(view["prob"], errors="coerce") * 100).round().astype("Int64").astype(str) + "%"
@@ -5379,13 +6016,22 @@ def launch_app(share=True):
             gob = gr.Button("Find best bets", variant="primary")
             bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
             outb = gr.HTML()
-            saveb = gr.Button("💾 I'm betting these — save as MY picks")
+            gr.Markdown("**Which ones are you playing?** Tick only those, then save — so My picks tracks "
+                        "your real bets, not everything the scan found. (The model's own record is kept "
+                        "separately and automatically.)")
+            bpick = gr.CheckboxGroup(choices=[], value=[], label="Bets found (⭐ = clears the bar)")
+            with gr.Row():
+                gr.Button("Select all ⭐").click(
+                    lambda: gr.update(value=[k for k in current_choices() if "⭐" in k]), None, bpick)
+                gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
+                saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
             saveb_msg = gr.Markdown()
             with gr.Accordion("Full text", open=False):
                 outb_t = gr.Code(language=None, lines=20)
-            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort], [outb, outb_t])
+            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort],
+                      [outb, outb_t, bpick])
             bsort.change(lambda how: render_best(_LAST.get("best"), how) if _LAST.get("best") else "", bsort, outb)
-            saveb.click(save_best_mine, None, saveb_msg)
+            saveb.click(save_best_mine, bpick, saveb_msg)
 
         with gr.Tab("Player prop"):
             with gr.Row():
@@ -5535,6 +6181,19 @@ def launch_app(share=True):
                                  value=payouts_text())
             pay_msg = gr.Markdown()
             gr.Button("Save payouts").click(set_power_payouts, pay_box, pay_msg)
+
+            gr.Markdown("### 📈 Sportsbook odds (The Odds API)")
+            gr.Markdown("Compares every strong prop and every game against ~10 real sportsbooks (vig removed). "
+                        "**Free key:** the-odds-api.com → Get API key → free plan (500 credits a month). "
+                        "Game lines cost 3 credits per sport (kept 6 h); a prop costs 1 credit per stat per game, "
+                        "so Best bets only buys odds for its strongest picks, up to your limit below. "
+                        "About 10 per run ≈ one run a day all month.")
+            with gr.Row():
+                okey = gr.Textbox(label="Odds API key", type="password")
+                oper = gr.Number(label="Max credits per Best bets run",
+                                 value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
+            odds_msg = gr.Markdown(market_status())
+            gr.Button("Save odds settings").click(save_odds, [okey, oper], odds_msg)
 
             gr.Markdown("### College football key")
             key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
