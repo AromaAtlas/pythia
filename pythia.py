@@ -1,0 +1,5603 @@
+"""
+PYTHIA — free prop + game-pick analyzer for NBA, NFL, CFB and CBB
+=================================================================
+
+WHAT IT DOES   (run it and use the app — cards and charts, works on a phone)
+  ⭐ Best bets     today's recommended game picks + props, reasons for each,
+                   best Underdog entries with a suggested stake
+  Player prop      one prop as a card: verdict, last-10 chart vs the line,
+                   how the number was built, reasons for/against, nearby lines
+  Build an entry   rank your picks, best power/flex entry, save the entry
+  Game picks       every game ranked, or one game in full detail
+  My picks         record, hit rate, profit/ROI, bankroll chart, success by
+                   sport/stat/side/confidence, WHICH FACTORS ACTUALLY WORK,
+                   beat-the-closing-line rate, and a pre-game re-check button
+  🧪 Backtest      replays the season and grades game picks against the REAL
+                   closing lines (free from ESPN; NFL backup from nflverse);
+                   props are graded against real Underdog lines as you use it
+                   (every board load and every checked prop is saved)
+  Settings         data check, theme color, bankroll + loss limit, payouts,
+                   online backup (when hosted), storage
+
+UPDATES: the newest version lives on GitHub (UPDATE_REPO below). The Colab cell and
+the Hugging Face app download it every time they start, and Settings → Updates
+installs one without restarting anything by hand. Your data is never touched.
+
+HOSTED ON HUGGING FACE (no Colab needed): put app.py, requirements.txt and
+README.md in a Gradio Space; add secrets HF_TOKEN + PYTHIA_DATASET (and
+APP_PASSWORD if the Space is public). Your data saves to a private dataset.
+
+STORAGE
+  Everything lives in ONE folder: My Drive/Pythia (or My Drive/SportsEdge if
+  you started on the older version): picks.csv, entries.csv, settings.json,
+  payouts.json, venues.json, board/ and games_cache.tar.gz (every downloaded
+  game packed into one file — Colab works from a fast local copy).
+
+WHAT GOES INTO A PLAYER PROJECTION
+  * Three estimates blended: machine learning on his games (recent games count
+    more), a weighted recent-form average, and his production per minute (or
+    per touch) × his expected minutes. The line itself gets a 20% vote.
+  * Basketball matchup = what the opponent allows in THAT stat (from box
+    scores) and the game's expected pace.
+  * His injury is scored for severity: the report's wording (soreness vs
+    sprain vs tear), how long ago, games missed, and how he's actually played
+    since. Not capped — a hurt player can drop a lot.
+  * Odds use whole-number outcomes (pushes handled like Underdog: leg removed).
+  * A machine-learning model trained on HIS games: last 5 / last 10 / season
+    form, minutes or touches trend, rest days (back-to-backs), home/away and
+    how much the opponent gives up in that exact stat
+      - NFL: what the defense allows to HIS POSITION, week by week (nflverse)
+      - NBA / college: opponent's points allowed per game (ESPN)
+  * Then transparent adjustments, each printed with its multiplier:
+      - Vegas implied team total vs his team's normal scoring (ESPN odds)
+      - Teammates out: his real numbers with vs without them this season
+      - Blowout risk for starters (big spreads, basketball)
+      - Game script (football): big favorites run more, big underdogs pass more
+      - Weather (outdoor football): wind, rain/snow, cold at kickoff (Open-Meteo)
+      - His own injury status is flagged (ESPN injury report)
+  * 10,000 simulated games -> chance of OVER / UNDER
+  * Shrunk toward 50% (CALIBRATION) because models are overconfident
+  * Checked against Underdog's break-even, then backtested on his last 25 games
+
+WHAT GOES INTO A TEAM PICK
+  * Offense + defense rating for every team, fit on all results this season and
+    last (recent games count more), with home court and rest (back-to-backs,
+    short weeks, byes) learned from the data
+  * Each team's own home / road tendency (shrunk, capped)
+  * Injury impact (basketball, rough): regulars listed out cost points
+  * Reasons shown: records, home/road records, streaks, last 10, rest, games in
+    the last week, head-to-head, scoring, injuries, weather, field surface and
+    each team's record on it, altitude
+  * Weather adjustment to the total for outdoor football
+  * Compared to the market spread, total and moneyline -> cover %, over %, edge
+  * Walk-forward backtest: how it would have done on recent game days, including
+    against the spread when ESPN still has those lines
+
+FREE DATA SOURCES
+  NBA  ESPN box scores                      no key   (NBA.com blocks Google Colab)
+  NFL  nflreadpy (nflverse)                 no key
+  CFB  CollegeFootballData.com              FREE key: collegefootballdata.com/key
+  CBB  ESPN box scores                      no key
+  ALL  ESPN scoreboard / odds / injuries / schedules, Open-Meteo weather — no key
+
+RUN IT IN GOOGLE COLAB (free) — one cell, saved once, always the newest version:
+  !pip -q install gradio nflreadpy pyarrow
+  !wget -q -O pythia.new "https://raw.githubusercontent.com/AromaAtlas/pythia/main/pythia.py?$(date +%s)" && [ -s pythia.new ] && mv pythia.new pythia.py
+  %run pythia.py
+  -> the app opens right there, plus a public link you can use on your phone.
+  College football: paste your free key in the app's Settings tab.
+
+HONEST LIMITS
+  Nothing here sees late scratches announced after you run it, coaching
+  decisions or motivation. Underdog payouts change, so check PAYOUTS below.
+  Picks from the same game are linked with a rough correlation estimate, not
+  a measured one. College hoops players with 6+ games this season are judged
+  on this season only (rosters turn over). A good model finds soft lines more often than a guess
+  does. It will still lose plenty of nights. Bet only what you're fine losing.
+"""
+
+import hashlib
+import itertools
+import threading
+import json
+import math
+import os
+import time
+
+import numpy as np
+import pandas as pd
+from scipy import sparse
+from scipy.stats import norm
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.linear_model import Ridge
+
+# =========================================================== SETTINGS =====
+
+VERSION = "2026.12.02.1"     # bumped with every update
+# Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
+# app download the newest pythia.py from here every time they start.
+UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
+UPDATE_BRANCH = os.environ.get("PYTHIA_BRANCH", "main")
+
+SIMULATIONS = 10_000
+CALIBRATION = 0.90          # props: 1.0 = trust the model fully; lower = more cautious
+CALIBRATION_TEAM = 0.90     # game picks (learned separately from your results)
+PROP_MARKET_WEIGHT = 0.20   # pull a prop projection 20% toward the line — the line is informed too
+TEAM_MARKET_WEIGHT = 0.50   # blend game-pick numbers half with the betting market (it's sharp)
+TEAM_MIN_PROB = 0.54        # game pick must be at least this likely (break-even at -110 is 52.4%)
+RECENCY_HALF_LIFE = 40      # games: a game this many games ago counts half as much
+CBB_MIN_GAMES_FOR_SKIP = 6  # college hoops: skip last season once a player has this many games this year
+CACHE_DIR = os.environ.get("PROP_CACHE")   # None = automatic (see cache_dir)
+
+# Underdog standard payouts (edit if the app shows different numbers)
+POWER_PAYOUTS = {2: 3.0, 3: 6.0, 4: 10.0, 5: 20.0, 6: 37.5}
+FLEX_PAYOUTS = {3: {3: 3.0, 2: 1.0},
+                4: {4: 6.0, 3: 1.5},
+                5: {5: 10.0, 4: 2.0, 3: 0.4},
+                6: {6: 25.0, 5: 2.0, 4: 0.4}}
+# Biggest entry the tool will build. Payouts change — edit them in the app's
+# Settings tab to match what Underdog shows (saved for next time).
+MAX_LEGS = 6
+BREAK_EVEN = {f"{n}-pick power": (1 / p) ** (1 / n) for n, p in POWER_PAYOUTS.items() if n <= 4}
+JUICE_BREAK_EVEN = 110 / 210  # a standard -110 sportsbook bet
+
+ESPN_PATH = {"NBA": "basketball/nba", "NFL": "football/nfl",
+             "CFB": "football/college-football", "CBB": "basketball/mens-college-basketball"}
+ESPN_GROUPS = {"CFB": "80", "CBB": "50"}   # FBS, Division I
+SEASON_OPEN = {"NBA": (10, 15), "NFL": (9, 1), "CFB": (8, 20), "CBB": (11, 1)}
+SEASON_CLOSE = {"NBA": (6, 25), "NFL": (2, 15), "CFB": (1, 25), "CBB": (4, 10)}
+MARGIN_SD = {"NBA": 12.5, "NFL": 13.5, "CFB": 16.0, "CBB": 10.5}
+TOTAL_SD = {"NBA": 18.0, "NFL": 13.5, "CFB": 17.0, "CBB": 15.0}
+HALF_LIFE_DAYS = {"NBA": 45, "NFL": 120, "CFB": 120, "CBB": 45}
+RIDGE_ALPHA = {"NBA": 3.0, "NFL": 3.0, "CFB": 3.0, "CBB": 3.0}
+SPLIT_CAP = {"NBA": 2.5, "NFL": 2.0, "CFB": 3.0, "CBB": 3.0}    # max team home/road tweak, pts
+EDGE_TO_FLAG = {"NBA": 3.0, "NFL": 2.5, "CFB": 4.0, "CBB": 3.0}  # points vs the line
+OUTDOOR_SPORTS = {"NFL", "CFB"}
+
+# Skip a player whose team has played this many games in a row without him
+INACTIVE_GAMES = 2
+
+# Guardrails so adjustments can't run away from the model
+TEAMMATE_CAP = (0.95, 1.12)    # all teammates-out effects combined
+TOTAL_ADJ_CAP = {"NBA": (0.87, 1.13), "CBB": (0.87, 1.13),   # everything combined
+                 "NFL": (0.82, 1.15), "CFB": (0.82, 1.15)}    # football: weather can matter more
+
+FEATURES = ["avg_last5", "avg_last10", "avg_season", "usage_last5", "usage_season",
+            "rest_days", "home", "opp_str"]
+
+# Abbreviations differ between NBA.com / nflverse and ESPN — map to ESPN's
+TO_ESPN = {"GSW": "GS", "NYK": "NY", "SAS": "SA", "NOP": "NO", "UTA": "UTAH",
+           "WAS": "WSH", "LA": "LAR", "JAC": "JAX", "PHO": "PHX"}
+ESPN_TO_NBA = {"GS": "GSW", "NY": "NYK", "SA": "SAS", "NO": "NOP", "UTAH": "UTA", "WSH": "WAS"}
+ESPN_TO_NFLV = {"WSH": "WAS", "LAR": "LA"}
+
+_cache = {}
+_VOLATILE = {"sched", "allowed_rank", "nfl", "profile", "results", "allowed_name", "nba_log", "nba_opp"}
+_MEM = {"cleared": time.time()}
+
+
+def fresh_memory(max_age_hours=1.0, force=False):
+    """In-memory copies of things that change (schedules, results, weekly NFL stats) expire
+    after an hour, so leaving the app open overnight still gives fresh numbers in the morning.
+    Finished box scores never change, so they stay."""
+    if force or time.time() - _MEM["cleared"] > max_age_hours * 3600:
+        with _LOCK:
+            for k in [k for k in list(_cache) if isinstance(k, tuple) and k and k[0] in _VOLATILE]:
+                _cache.pop(k, None)
+            _MEM["cleared"] = time.time()
+
+
+# ========================================================== UTILITIES =====
+
+def _num(x):
+    try:
+        v = float(x)
+        return v if math.isfinite(v) else np.nan
+    except (TypeError, ValueError):
+        return np.nan
+
+
+def _day(date=None):
+    if date:
+        return pd.Timestamp(date).normalize()
+    # ESPN dates games in US Eastern time; Colab's clock is UTC, which would roll
+    # "today" over to tomorrow during evening games.
+    return pd.Timestamp.now(tz="America/New_York").tz_localize(None).normalize()
+
+
+def _season_start(date=None):
+    d = _day(date)
+    return d.year if d.month >= 8 else d.year - 1
+
+
+def _retry(fn, tries=3, pause=0.6):
+    for attempt in range(tries):
+        try:
+            out = fn()
+            time.sleep(pause)
+            return out
+        except Exception as err:  # noqa: BLE001
+            if attempt == tries - 1:
+                raise RuntimeError(f"Data request failed: {err}") from err
+            time.sleep(2 * (attempt + 1))
+
+
+# ----- storage: everything lives in ONE folder. In Colab with Drive connected
+# that's  My Drive/Pythia  (or My Drive/SportsEdge if you used the older version —
+# it keeps using that folder so nothing is lost).
+
+def data_dir():
+    drive = "/content/drive/MyDrive"
+    env = os.environ.get("PYTHIA_DIR") or os.environ.get("SPORTS_EDGE_DIR")
+    if env:
+        base = env
+    elif os.environ.get("SPACE_ID") and os.path.isdir("/data") and os.access("/data", os.W_OK):
+        old = "/data/SportsEdge"            # Hugging Face persistent storage, if you add it
+        base = old if os.path.isdir(old) else "/data/Pythia"
+    elif os.path.isdir(drive):
+        old = os.path.join(drive, "SportsEdge")
+        base = old if os.path.isdir(old) else os.path.join(drive, "Pythia")
+    else:
+        base = "pythia_data"
+    os.makedirs(base, exist_ok=True)
+    return base
+
+
+# ----- Hugging Face sync: when hosted, your data lives in a PRIVATE dataset repo so it
+# survives Space restarts. Set two secrets on the Space: HF_TOKEN (a write token) and
+# PYTHIA_DATASET (e.g. "yourname/pythia-data"; the older name SE_DATASET works too).
+# Downloaded game data isn't synced — it re-downloads after a restart.
+
+_SYNC = {"dirty": False, "thread": None, "status": "off", "last": ""}
+
+
+def _dataset_name():
+    return os.environ.get("PYTHIA_DATASET") or os.environ.get("SE_DATASET")
+
+
+def _sync_cfg():
+    tok, repo = os.environ.get("HF_TOKEN"), _dataset_name()
+    return (tok, repo) if tok and repo else None
+
+
+def pull_data():
+    cfg = _sync_cfg()
+    if not cfg:
+        return "Sync is off (no HF_TOKEN / PYTHIA_DATASET)."
+    try:
+        from huggingface_hub import HfApi, snapshot_download
+        HfApi(token=cfg[0]).create_repo(cfg[1], repo_type="dataset", private=True, exist_ok=True)
+        snapshot_download(repo_id=cfg[1], repo_type="dataset", token=cfg[0], local_dir=data_dir(),
+                          allow_patterns=["*.csv", "*.json", "board/*.csv"])
+        _SYNC["status"] = "on"
+        return f"Loaded your saved data from {cfg[1]}."
+    except Exception as err:  # noqa: BLE001
+        _SYNC["status"] = f"error: {str(err)[:80]}"
+        return f"Couldn't load saved data: {err}"
+
+
+def push_data():
+    cfg = _sync_cfg()
+    if not cfg:
+        return "Sync is off."
+    from huggingface_hub import HfApi
+    HfApi(token=cfg[0]).upload_folder(folder_path=data_dir(), repo_id=cfg[1], repo_type="dataset",
+                                      ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz"],
+                                      commit_message="Pythia sync")
+    _SYNC["dirty"] = False
+    _SYNC["last"] = pd.Timestamp.now(tz="America/New_York").strftime("%b %d %I:%M %p")
+    return f"Saved to {cfg[1]} at {_SYNC['last']}."
+
+
+def _sync_loop():
+    while True:
+        time.sleep(45)
+        if _SYNC["dirty"]:
+            try:
+                push_data()
+                _SYNC["status"] = "on"
+            except Exception as err:  # noqa: BLE001
+                _SYNC["status"] = f"error: {str(err)[:80]}"
+
+
+def _mark_dirty():
+    """Something in the storage folder changed — upload it soon (hosted mode only)."""
+    if not _sync_cfg():
+        return
+    _SYNC["dirty"] = True
+    if _SYNC["thread"] is None or not _SYNC["thread"].is_alive():
+        _SYNC["thread"] = threading.Thread(target=_sync_loop, daemon=True)
+        _SYNC["thread"].start()
+
+
+# ----- download cache. Thousands of small files on Google Drive are slow to write and
+# slow to read back, so in Colab downloads go to the fast local disk and get packed
+# into ONE file on Drive (games_cache.tar.gz) every 5 minutes and after each scan.
+# A new Colab session unpacks it, so finished games are never downloaded twice.
+
+_CACHE = {"dir": None, "saved_n": -1, "thread": None, "restored": False}
+_CACHE_LOCK = threading.RLock()
+_CACHE_SAVE_LOCK = threading.Lock()
+NET = {"fetches": 0}          # live count of downloads (shown on the progress bar)
+LOCAL_CACHE = "/content/pythia_cache"
+ARCHIVE_NAME = "games_cache.tar.gz"
+
+
+def _in_colab():
+    return CACHE_DIR is None and os.path.isdir("/content") and not os.environ.get("SPACE_ID")
+
+
+def _drive_ready():
+    return os.path.abspath(data_dir()).startswith("/content/drive/")
+
+
+def cache_dir():
+    if CACHE_DIR:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        return CACHE_DIR
+    if not _in_colab():
+        d = os.path.join(data_dir(), "cache")
+        os.makedirs(d, exist_ok=True)
+        return d
+    # Colab: always the fast local disk; once Drive is connected, unpack saved games
+    # from it (one time) and start packing new ones back every 5 minutes
+    if _CACHE["restored"] or not _drive_ready():
+        os.makedirs(LOCAL_CACHE, exist_ok=True)
+        _CACHE["dir"] = LOCAL_CACHE
+        return LOCAL_CACHE
+    with _CACHE_LOCK:
+        if not _CACHE["restored"]:
+            os.makedirs(LOCAL_CACHE, exist_ok=True)
+            try:
+                _restore_cache(LOCAL_CACHE)
+            except Exception as err:  # noqa: BLE001
+                print(f"(couldn't unpack saved games: {err} — they'll re-download)")
+            _CACHE["saved_n"] = len([f for f in os.listdir(LOCAL_CACHE) if f.endswith(".json")])
+            _CACHE["dir"] = LOCAL_CACHE
+            _CACHE["thread"] = threading.Thread(target=_cache_save_loop, daemon=True)
+            _CACHE["thread"].start()
+            _CACHE["restored"] = True
+    return LOCAL_CACHE
+
+
+def _restore_cache(local):
+    import shutil
+    import tarfile
+    arch = os.path.join(data_dir(), ARCHIVE_NAME)
+    if os.path.exists(arch):
+        print("Unpacking your saved games from Drive (a few seconds)...")
+        with tarfile.open(arch, "r:gz") as tf:
+            members = [m for m in tf.getmembers()
+                       if m.isfile() and "/" not in m.name and "\\" not in m.name and ".." not in m.name]
+            try:
+                tf.extractall(local, members=members, filter="data")
+            except TypeError:   # older Python without the filter option
+                tf.extractall(local, members=members)
+    old = os.path.join(data_dir(), "cache")      # the older one-file-per-game folder
+    if os.path.isdir(old):
+        names = [f for f in os.listdir(old)
+                 if f.endswith(".json") and not os.path.exists(os.path.join(local, f))]
+        if names:
+            print(f"Moving {len(names)} saved downloads off Drive to the fast disk "
+                  "(one time only, a minute or two)...")
+            _parallel(lambda f: shutil.copy2(os.path.join(old, f), os.path.join(local, f)), names, workers=16)
+
+
+def save_cache(force=False):
+    """Pack the local download cache into one file on Drive. Safe to call any time."""
+    if not _CACHE["restored"]:
+        return "Downloads are stored directly — nothing to pack."
+    import shutil
+    import tarfile
+    if not _CACHE_SAVE_LOCK.acquire(blocking=False):
+        return "Already saving."
+    try:
+        local = _CACHE["dir"]
+        names = [f for f in os.listdir(local) if f.endswith(".json")]
+        if not force and len(names) == _CACHE["saved_n"]:
+            return "Saved games are up to date."
+        tmp = local.rstrip("/") + ".tar.gz.tmp"
+        with tarfile.open(tmp, "w:gz", compresslevel=3) as tf:
+            for f in names:
+                try:
+                    tf.add(os.path.join(local, f), arcname=f)
+                except OSError:
+                    pass
+        dest = os.path.join(data_dir(), ARCHIVE_NAME)
+        shutil.copyfile(tmp, dest + ".tmp")
+        os.replace(dest + ".tmp", dest)
+        os.remove(tmp)
+        _CACHE["saved_n"] = len(names)
+        old = os.path.join(data_dir(), "cache")
+        if os.path.isdir(old):   # everything in it is now inside the packed file
+            threading.Thread(target=shutil.rmtree, args=(old, True), daemon=True).start()
+        return f"Packed {len(names)} downloads into {ARCHIVE_NAME} on Drive."
+    finally:
+        _CACHE_SAVE_LOCK.release()
+
+
+def _cache_save_loop():
+    while True:
+        time.sleep(300)
+        try:
+            save_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ----- updates: the newest version lives on GitHub. Checking downloads only the file.
+
+def _ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).strip().split("."))
+    except ValueError:
+        return (0,)
+
+
+def _update_url():
+    return f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/pythia.py"
+
+
+def latest_version():
+    """(version, source text) of the newest pythia.py on GitHub."""
+    import re
+    import requests
+    if "OWNER/" in UPDATE_REPO:
+        raise RuntimeError("Updates aren't set up yet (no GitHub repo named).")
+    r = requests.get(_update_url(), params={"nocache": int(time.time())}, timeout=20,
+                     headers={"Cache-Control": "no-cache"})
+    if r.status_code == 404:
+        raise RuntimeError(f"no pythia.py found at github.com/{UPDATE_REPO} (is the repo public?)")
+    r.raise_for_status()
+    m = re.search(r'^VERSION = "([0-9.]+)"', r.text, re.M)
+    if not m:
+        raise RuntimeError("The file on GitHub doesn't look right — not updating.")
+    return m.group(1), r.text
+
+
+def check_for_update():
+    """Plain-language status: up to date, or a newer version is ready."""
+    try:
+        v, _ = latest_version()
+    except Exception as err:  # noqa: BLE001
+        return False, f"Couldn't check for updates: {str(err)[:120]}"
+    if _ver_tuple(v) > _ver_tuple(VERSION):
+        return True, f"🔔 Version {v} is ready (you have {VERSION})."
+    return False, f"✅ You're on the newest version ({VERSION})."
+
+
+def install_update():
+    """Download the newest pythia.py over this one (after checking it's a real, complete
+    file), then restart where possible. Your picks and settings are never touched."""
+    try:
+        v, text = latest_version()
+    except Exception as err:  # noqa: BLE001
+        return f"Couldn't download the update: {str(err)[:120]}"
+    if _ver_tuple(v) <= _ver_tuple(VERSION):
+        return f"✅ Already on the newest version ({VERSION})."
+    try:
+        compile(text, "pythia.py", "exec")
+    except SyntaxError as err:
+        return f"The downloaded file is broken ({err}) — kept your current version."
+    if "def launch_app" not in text:
+        return "The downloaded file is incomplete — kept your current version."
+    here = globals().get("__file__") or "pythia.py"
+    if not str(here).endswith(".py"):
+        here = "pythia.py"
+    tmp = here + ".new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, here)
+    try:
+        save_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    space = os.environ.get("SPACE_ID")
+    if space and os.environ.get("HF_TOKEN"):
+        def restart():
+            time.sleep(3)
+            try:
+                if _sync_cfg():
+                    push_data()
+            except Exception:  # noqa: BLE001
+                pass
+            from huggingface_hub import HfApi
+            HfApi(token=os.environ["HF_TOKEN"]).restart_space(space)
+        threading.Thread(target=restart, daemon=True).start()
+        return (f"✅ Installed version {v}. The app is restarting — reload this page in about a minute. "
+                "(The Space must use a write token for this; if it doesn't come back, use "
+                "Settings → Restart this Space on Hugging Face.)")
+    if space:
+        return f"✅ Downloaded version {v}. Restart the Space (Settings → Restart this Space) to switch over."
+    return (f"✅ Downloaded version {v}. In Colab, press ▶ on the cell again to switch over "
+            "(no need to restart the session).")
+
+
+def _store_path(name):
+    return os.path.join(data_dir(), name)
+
+
+def _load_store(name, default):
+    try:
+        with open(_store_path(name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_store(name, obj):
+    with _LOCK:
+        tmp = f"{_store_path(name)}.{threading.get_ident()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(obj, f)
+        os.replace(tmp, _store_path(name))
+    _mark_dirty()
+
+
+DEFAULT_SETTINGS = {"bankroll": 0.0, "max_stake_pct": 3.0, "daily_loss_limit": 0.0,
+                    "theme": "#7c3aed", "allow_same_game": False}
+
+
+def get_settings():
+    st = dict(DEFAULT_SETTINGS)
+    st.update(_load_store("settings.json", {}))
+    return st
+
+
+def save_settings(**kw):
+    st = get_settings()
+    st.update({k: v for k, v in kw.items() if v is not None})
+    _save_store("settings.json", st)
+    return st
+
+
+def storage_report():
+    base = data_dir()
+    lines = [f"Storage folder: {os.path.abspath(base)}",
+             "  (Google Drive — kept between sessions)" if "/content/drive/" in os.path.abspath(base)
+             else "  (this session only — connect Google Drive to keep it)"]
+    for name in ("picks.csv", "entries.csv", "payouts.json", "settings.json", "venues.json"):
+        path = _store_path(name)
+        if os.path.exists(path):
+            lines.append(f"  {name:14s} {os.path.getsize(path) / 1024:8.1f} KB")
+    cdir = cache_dir()
+    files = [os.path.join(cdir, f) for f in os.listdir(cdir)]
+    size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
+    lines.append(f"  downloaded data: {len(files)} files, {size / 1e6:.1f} MB (box scores, schedules, odds)")
+    arch = os.path.join(base, ARCHIVE_NAME)
+    if os.path.exists(arch):
+        lines.append(f"  {ARCHIVE_NAME}: {os.path.getsize(arch) / 1e6:.1f} MB on Drive "
+                     f"(saved games, packed every 5 min and after each scan)")
+    return "\n".join(lines)
+
+
+def clear_cache(keep_finished=True):
+    """Delete downloaded data. Finished games never change, so by default only
+    short-lived files (today's odds, injuries, schedules) are removed."""
+    cdir, n = cache_dir(), 0
+    for f in os.listdir(cdir):
+        path = os.path.join(cdir, f)
+        if keep_finished and time.time() - os.path.getmtime(path) > 2 * 86400:
+            continue
+        os.remove(path)
+        n += 1
+    return f"Removed {n} downloaded files."
+
+
+def backup_zip():
+    """Zip the storage folder (without the big download cache) for safekeeping."""
+    import zipfile
+    out = os.path.join("/tmp" if os.path.isdir("/tmp") else ".", "pythia_backup.zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in os.listdir(data_dir()):
+            path = _store_path(name)
+            if os.path.isfile(path):
+                z.write(path, name)
+    return out
+
+
+PARALLEL = 8          # downloads at once inside one look-up
+PROP_WORKERS = 4      # props analyzed at the same time in Best bets
+_HTTP_SLOTS = threading.BoundedSemaphore(12)   # never more than 12 downloads at once overall
+_LOCK = threading.RLock()                     # protects shared files/tables between threads
+
+
+def _parallel(fn, items, workers=PARALLEL):
+    """Run fn over items with a thread pool (network-bound). Errors come back as
+    exception objects instead of stopping everything."""
+    from concurrent.futures import ThreadPoolExecutor
+    items = list(items)
+
+    def safe(x):
+        try:
+            return fn(x)
+        except Exception as err:  # noqa: BLE001
+            return err
+    if len(items) <= 1:
+        return [safe(x) for x in items]
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(safe, items))
+
+
+def _get_json(url, params=None, headers=None, ttl_hours=6, tries=3):
+    """GET JSON with a disk cache. ttl_hours=None caches forever (finished games)."""
+    import requests
+    key = hashlib.md5((url + json.dumps(params or {}, sort_keys=True)).encode()).hexdigest()
+    path = os.path.join(cache_dir(), key + ".json")
+    if ttl_hours != 0 and os.path.exists(path):
+        age = time.time() - os.path.getmtime(path)
+        if ttl_hours is None or age < ttl_hours * 3600:
+            with open(path) as f:
+                return json.load(f)
+    hdrs = {"User-Agent": "Mozilla/5.0"} | (headers or {})
+    for attempt in range(tries):
+        try:
+            with _HTTP_SLOTS:
+                r = requests.get(url, params=params, headers=hdrs, timeout=30)
+            if r.status_code in (400, 401, 403, 404):
+                raise RuntimeError(f"{r.status_code} from {url}")
+            r.raise_for_status()
+            data = r.json()
+            NET["fetches"] += 1
+            if "/summary" in url and isinstance(data, dict):
+                # keep only what we use — game pages are mostly play-by-play (~85% smaller)
+                data = {k: data[k] for k in ("boxscore", "pickcenter", "gameInfo", "header", "injuries")
+                        if k in data}
+            break
+        except RuntimeError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            if attempt == tries - 1:
+                raise RuntimeError(f"Request failed: {url}: {err}") from err
+            time.sleep(2 * (attempt + 1))
+    tmp = f"{path}.{threading.get_ident()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+    time.sleep(0.1)
+    return data
+
+
+def _name_match(series, name):
+    s = series.astype(str).str.lower().str.replace(".", "", regex=False)
+    n = name.lower().replace(".", "")
+    exact = s == n
+    if exact.any():
+        return exact
+    parts = n.split()
+    return s.str.contains(parts[-1], regex=False) & s.str.startswith(parts[0][:1])
+
+
+def _american_to_prob(ml):
+    ml = _num(ml)
+    if np.isnan(ml):
+        return np.nan
+    return -ml / (-ml + 100) if ml < 0 else 100 / (ml + 100)
+
+
+def _calibrate(p, kind="prop"):
+    k = CALIBRATION_TEAM if kind == "team" else CALIBRATION
+    return 0.5 + (p - 0.5) * k
+
+
+# =============================================================== ESPN =====
+
+def espn_scoreboard(sport, date):
+    d = _day(date)
+    params = {"dates": d.strftime("%Y%m%d"), "limit": 1000}
+    if sport in ESPN_GROUPS:
+        params["groups"] = ESPN_GROUPS[sport]
+    finished_day = d < _day() - pd.Timedelta(days=1)
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_PATH[sport]}/scoreboard"
+    return _get_json(url, params, ttl_hours=None if finished_day else 1).get("events", [])
+
+
+def _parse_odds(odds, teams):
+    out = {"home_spread": np.nan, "total_line": np.nan, "home_ml": np.nan, "away_ml": np.nan}
+    if not odds:
+        return out
+    o = odds[0] or {}
+    out["total_line"] = _num(o.get("overUnder"))
+    out["home_ml"] = _num((o.get("homeTeamOdds") or {}).get("moneyLine"))
+    out["away_ml"] = _num((o.get("awayTeamOdds") or {}).get("moneyLine"))
+    details = str(o.get("details") or "").strip()
+    if details.upper().startswith("EVEN") or details.upper() == "PK":
+        out["home_spread"] = 0.0
+    elif " " in details:
+        abbr, val = details.rsplit(" ", 1)
+        val = _num(val)
+        if not np.isnan(val):
+            if abbr.strip().upper() == teams["home"]["abbr"].upper():
+                out["home_spread"] = val
+            elif abbr.strip().upper() == teams["away"]["abbr"].upper():
+                out["home_spread"] = -val
+    if np.isnan(out["home_spread"]):
+        out["home_spread"] = _num(o.get("spread"))  # ESPN lists this from the home side
+    return out
+
+
+def _parse_event(ev):
+    comp = (ev.get("competitions") or [{}])[0]
+    teams = {}
+    for c in comp.get("competitors", []):
+        t = c.get("team", {}) or {}
+        recs = {(r.get("type") or r.get("name") or "").lower(): r.get("summary")
+                for r in (c.get("records") or []) if isinstance(r, dict)}
+        teams[c.get("homeAway")] = {
+            "id": str(t.get("id")), "abbr": t.get("abbreviation", "") or "",
+            "name": t.get("displayName", "") or "", "short": t.get("shortDisplayName", "") or "",
+            "location": t.get("location", "") or "", "score": _num(c.get("score")),
+            "record": recs.get("total") or recs.get("overall") or "",
+            "home_record": recs.get("home") or "", "road_record": recs.get("road") or recs.get("away") or "",
+        }
+    if "home" not in teams or "away" not in teams:
+        return None
+    status = (comp.get("status") or ev.get("status") or {}).get("type", {}) or {}
+    venue = comp.get("venue", {}) or {}
+    addr = venue.get("address", {}) or {}
+    g = {"id": str(ev.get("id")),
+         "date": pd.to_datetime(ev.get("date"), utc=True).tz_convert(None),
+         "home": teams["home"], "away": teams["away"],
+         "completed": bool(status.get("completed")),
+         "neutral": bool(comp.get("neutralSite")), "indoor": bool(venue.get("indoor")),
+         "city": addr.get("city"), "state": addr.get("state"), "venue": venue.get("fullName"),
+         "venue_id": str(venue.get("id") or "")}
+    g.update(_parse_odds(comp.get("odds") or [], teams))
+    return g
+
+
+def _team_matches(t, query, strict=True):
+    q = str(query or "").strip()
+    if not q:
+        return False
+    canon = TO_ESPN.get(q.upper(), q.upper())
+    if canon == t["abbr"].upper():
+        return True
+    ql = q.lower()
+    names = [t["name"].lower(), t["short"].lower(), t["location"].lower()]
+    if ql in names:
+        return True
+    if strict:
+        return False
+    return len(ql) > 3 and any(n.startswith(ql) or ql in n for n in names if n)
+
+
+def find_game(sport, date, team, opponent=None):
+    """Find a team's game on a date. Returns (game, 'home'/'away') or (None, None)."""
+    events = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, date)) if g]
+    for strict in (True, False):
+        for g in events:
+            for side, other in (("home", "away"), ("away", "home")):
+                if _team_matches(g[side], team, strict) and (
+                        opponent is None or _team_matches(g[other], opponent, strict)):
+                    return g, side
+    return None, None
+
+
+def espn_injuries(sport):
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_PATH[sport]}/injuries"
+    try:
+        data = _get_json(url, ttl_hours=1)
+    except RuntimeError:
+        return pd.DataFrame(columns=["team", "player", "status", "pos", "detail", "body", "date"])
+    rows = []
+    for team in data.get("injuries", []) or []:
+        tname = team.get("displayName", "")
+        for inj in team.get("injuries", []) or []:
+            ath = inj.get("athlete", {}) or {}
+            pos = ath.get("position") or {}
+            det = inj.get("details") or {}
+            body = " ".join(str(det.get(k, "")) for k in ("type", "location", "detail", "side")
+                            if isinstance(det, dict)).strip()
+            rows.append({"team": tname, "player": ath.get("displayName", ""),
+                         "status": inj.get("status", ""),
+                         "pos": pos.get("abbreviation", "") if isinstance(pos, dict) else str(pos),
+                         "detail": inj.get("shortComment") or inj.get("longComment") or "",
+                         "body": body, "date": str(inj.get("date") or "")[:10]})
+    return pd.DataFrame(rows, columns=["team", "player", "status", "pos", "detail", "body", "date"])
+
+
+def _team_injuries(sport, team_info):
+    inj = espn_injuries(sport)
+    if inj.empty or team_info is None:
+        return inj.iloc[0:0]
+    names = {team_info["name"].lower(), team_info["location"].lower(), team_info["short"].lower()}
+    return inj[inj["team"].str.lower().isin(names)]
+
+
+# ============================================================ RESULTS =====
+
+_RESULT_COLS = ["id", "date", "season", "neutral", "home_id", "away_id", "home_name",
+                "away_name", "home_loc", "away_loc", "home_abbr", "away_abbr", "home_pts", "away_pts",
+                "home_spread", "total_line"]
+
+
+_PROGRESS = {"fn": None, "lo": 0.0, "hi": 1.0}
+
+
+def _report(frac, desc):
+    """Send progress to the app's progress bar, if one is listening."""
+    fn = _PROGRESS["fn"]
+    if fn:
+        try:
+            fn(_PROGRESS["lo"] + (_PROGRESS["hi"] - _PROGRESS["lo"]) * max(0.0, min(1.0, frac)), desc)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _game_days(sport, days):
+    """Skip days that never have games (football), to download less."""
+    if sport not in OUTDOOR_SPORTS:
+        return list(days)
+    keep = {"NFL": {0, 3, 4, 5, 6}, "CFB": {1, 2, 3, 4, 5}}[sport]   # Mon=0 … Sun=6
+    out = []
+    for d in days:
+        m_, dd = d.month, d.day
+        if d.weekday() in keep or (m_ == 12 and dd >= 15) or m_ == 1 or (m_ in (8, 9) and dd <= 8):
+            out.append(d)
+    return out
+
+
+def season_results(sport, as_of=None, include_last=True, verbose=True, full_last=False):
+    """Every completed game this season (and the useful part of last season), from ESPN, cached.
+    Basketball: once the new season is a month old, last season barely counts (recent games
+    weigh far more), so it isn't downloaded at all — that used to be ~250 extra days."""
+    as_of = _day(as_of)
+    start = _season_start(as_of)
+    om, od = SEASON_OPEN[sport]
+    cm, cd = SEASON_CLOSE[sport]
+    cur_open = pd.Timestamp(start, om, od)
+    plan = []
+    if include_last:
+        p_open, p_close = pd.Timestamp(start - 1, om, od), pd.Timestamp(start, cm, cd)
+        if sport in ("NBA", "CBB") and not full_last:
+            days_in = (as_of - cur_open).days
+            if days_in < 30:                                   # early season: borrow last season's finish
+                plan.append((start - 1, pd.date_range(p_close - pd.Timedelta(days=60), p_close)))
+        else:
+            plan.append((start - 1, pd.date_range(p_open, p_close)))
+    end = min(pd.Timestamp(start + 1, cm, cd), as_of - pd.Timedelta(days=1))
+    plan.append((start, pd.date_range(cur_open, end) if end >= cur_open else []))
+    plan = [(season, _game_days(sport, days)) for season, days in plan]
+    key = ("results", sport, as_of, tuple(season for season, _ in plan))
+    if key in _cache:
+        return _cache[key]
+    games = {}
+    total = sum(len(d) for _, d in plan) or 1
+    done = 0
+    for season, days in plan:
+        if verbose and len(days):
+            print(f"Loading {sport} {season}-{str(season + 1)[-2:]} results "
+                  f"({len(days)} days — slow the first time, cached after)...")
+        for k in range(0, len(days), 25):
+            chunk = days[k:k + 25]
+            for events in _parallel(lambda d: espn_scoreboard(sport, d), chunk):
+                if isinstance(events, Exception):
+                    continue
+                for ev in events:
+                    g = _parse_event(ev)
+                    if g and g["completed"] and not (np.isnan(g["home"]["score"]) or np.isnan(g["away"]["score"])):
+                        g["season"] = season
+                        games[g["id"]] = g
+            done += len(chunk)
+            _report(done / total, f"Downloading {sport} scores — {done} of {total} days")
+    rows = [{"id": g["id"], "date": g["date"], "season": g["season"], "neutral": g["neutral"],
+             "home_id": g["home"]["id"], "away_id": g["away"]["id"],
+             "home_name": g["home"]["name"], "away_name": g["away"]["name"],
+             "home_abbr": g["home"]["abbr"], "away_abbr": g["away"]["abbr"],
+             "home_loc": g["home"]["location"], "away_loc": g["away"]["location"],
+             "home_pts": g["home"]["score"], "away_pts": g["away"]["score"],
+             "home_spread": g["home_spread"], "total_line": g["total_line"]} for g in games.values()]
+    df = pd.DataFrame(rows, columns=_RESULT_COLS).sort_values("date").reset_index(drop=True)
+    df = _add_rest(df)
+    _cache[key] = df
+    return df
+
+
+def _add_rest(df):
+    if df.empty:
+        df["home_rest"], df["away_rest"] = [], []
+        return df
+    long = pd.concat([
+        df[["id", "date", "home_id"]].rename(columns={"home_id": "team"}),
+        df[["id", "date", "away_id"]].rename(columns={"away_id": "team"})]).sort_values("date")
+    long["rest"] = (long.groupby("team")["date"].diff().dt.total_seconds() / 86400).round()
+    long["rest"] = long["rest"].fillna(7).clip(0, 14)
+    lookup = long.set_index(["id", "team"])["rest"].to_dict()
+    df["home_rest"] = [lookup.get((i, t), 7) for i, t in zip(df["id"], df["home_id"])]
+    df["away_rest"] = [lookup.get((i, t), 7) for i, t in zip(df["id"], df["away_id"])]
+    return df
+
+
+def _days_since(results, team_id, when):
+    past = results[((results["home_id"] == team_id) | (results["away_id"] == team_id))
+                   & (results["date"] < when)]
+    if past.empty:
+        return 7.0
+    return float(np.clip(round((when - past["date"].iloc[-1]).total_seconds() / 86400), 0, 14))
+
+
+def _team_avg_points(results, team_id, season):
+    r = results[results["season"] == season]
+    pts = pd.concat([r.loc[r["home_id"] == team_id, "home_pts"], r.loc[r["away_id"] == team_id, "away_pts"]])
+    return float(pts.mean()) if len(pts) >= 3 else np.nan
+
+
+def _team_avg_allowed(results, season):
+    """team id -> points allowed per game in a season, plus name lookups."""
+    r = results[results["season"] == season]
+    allowed = pd.concat([
+        r[["home_id", "away_pts"]].set_axis(["team", "allowed"], axis=1),
+        r[["away_id", "home_pts"]].set_axis(["team", "allowed"], axis=1)])
+    by_id = allowed.groupby("team")["allowed"].mean().to_dict()
+    names = {}
+    for side in ("home", "away"):
+        for tid, nm, loc in zip(r[f"{side}_id"], r[f"{side}_name"], r[f"{side}_loc"]):
+            names.setdefault(str(nm).lower(), tid)
+            names.setdefault(str(loc).lower(), tid)
+    return by_id, names
+
+
+def _lookup_team_id(names, query):
+    q = str(query).lower().strip()
+    if q in names:
+        return names[q]
+    hits = [tid for nm, tid in names.items() if nm.startswith(q) or q.startswith(nm + " ")]
+    return hits[0] if hits else None
+
+
+# ======================================================== WEATHER =====
+
+def football_weather(game):
+    """Forecast at kickoff for an outdoor game (Open-Meteo, free, ~16 days ahead)."""
+    if game is None or game.get("indoor") or not game.get("city"):
+        return None
+    kick = game["date"]
+    days_ahead = (kick.normalize() - _day()).days
+    if days_ahead > 15 or days_ahead < -1:
+        return None
+    try:
+        geo = _get_json("https://geocoding-api.open-meteo.com/v1/search",
+                        {"name": game["city"], "count": 10, "countryCode": "US"}, ttl_hours=None)
+        results = geo.get("results") or []
+        if not results:
+            return None
+        st = str(game.get("state") or "").lower()
+        place = next((x for x in results if st and (str(x.get("admin1", "")).lower() == st
+                      or str(x.get("admin1_code", "")).lower() == st)), results[0])
+        fc = _get_json("https://api.open-meteo.com/v1/forecast", {
+            "latitude": place["latitude"], "longitude": place["longitude"],
+            "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m",
+            "temperature_unit": "fahrenheit", "wind_speed_unit": "mph", "precipitation_unit": "inch",
+            "timezone": "UTC", "start_date": kick.strftime("%Y-%m-%d"),
+            "end_date": (kick + pd.Timedelta(days=1)).strftime("%Y-%m-%d")}, ttl_hours=2)
+        h = pd.DataFrame(fc["hourly"])
+        h["time"] = pd.to_datetime(h["time"])
+        window = h[(h["time"] >= kick.floor("h")) & (h["time"] <= kick + pd.Timedelta(hours=3))]
+        if window.empty:
+            return None
+        return {"temp": float(window["temperature_2m"].mean()),
+                "wind": float(window["wind_speed_10m"].mean()),
+                "gust": float(window["wind_gusts_10m"].max()),
+                "precip": float(window["precipitation"].sum()),
+                "precip_prob": float(window["precipitation_probability"].max()),
+                "place": f"{game['city']}, {game.get('state') or ''}".strip(", ")}
+    except (RuntimeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def weather_factors(w):
+    """Rules of thumb from public research on wind, rain/snow and cold in football."""
+    f = {"pass": 1.0, "rush": 1.0, "total_pts": 0.0, "notes": []}
+    if not w:
+        return f
+    if w["wind"] >= 20:
+        f["pass"] *= 0.86; f["total_pts"] -= 4.0; f["notes"].append(f"very windy {w['wind']:.0f} mph")
+    elif w["wind"] >= 15:
+        f["pass"] *= 0.92; f["total_pts"] -= 2.5; f["notes"].append(f"windy {w['wind']:.0f} mph")
+    elif w["wind"] >= 10:
+        f["pass"] *= 0.97; f["total_pts"] -= 1.0; f["notes"].append(f"breezy {w['wind']:.0f} mph")
+    if w["precip"] >= 0.05 or w["precip_prob"] >= 70:
+        f["pass"] *= 0.95; f["rush"] *= 1.03; f["total_pts"] -= 1.5
+        f["notes"].append(f"rain/snow likely ({w['precip_prob']:.0f}%)")
+    if w["temp"] <= 25:
+        f["pass"] *= 0.96; f["total_pts"] -= 1.5; f["notes"].append(f"cold {w['temp']:.0f}°F")
+    return f
+
+
+# ======================================================= TEAM RATINGS =====
+
+def _rest_flags(sport, rest):
+    if sport in ("NBA", "CBB"):
+        return [float(rest <= 1), 0.0]                 # back-to-back
+    return [float(rest <= 5), float(rest >= 12)]       # short week, off a bye
+
+
+def fit_ratings(sport, results, as_of):
+    """Offense/defense rating per team + home edge + rest effects (weighted ridge)."""
+    past = results[results["date"] < as_of]
+    if len(past) < 20:
+        raise ValueError("Not enough finished games yet to rate teams.")
+    teams = pd.unique(pd.concat([past["home_id"], past["away_id"]]))
+    idx = {t: i for i, t in enumerate(teams)}
+    n = len(teams)
+    cur_season = _season_start(as_of)
+    ri, cj, extra, y, w = [], [], [], [], []
+    for r in past.itertuples(index=False):
+        wt = 0.5 ** ((as_of - r.date).days / HALF_LIFE_DAYS[sport])
+        if r.season < cur_season:
+            wt *= 0.6
+        for team, opp, pts, sign, rt, ro in (
+                (r.home_id, r.away_id, r.home_pts, 1, r.home_rest, r.away_rest),
+                (r.away_id, r.home_id, r.away_pts, -1, r.away_rest, r.home_rest)):
+            k = len(y)
+            ri += [k, k]
+            cj += [idx[team], n + idx[opp]]
+            extra.append([0 if r.neutral else sign] + _rest_flags(sport, rt) + _rest_flags(sport, ro))
+            y.append(pts)
+            w.append(wt)
+    X = sparse.hstack([sparse.csr_matrix((np.ones(len(ri)), (ri, cj)), shape=(len(y), 2 * n)),
+                       sparse.csr_matrix(np.array(extra, dtype=float))]).tocsr()
+    model = Ridge(alpha=RIDGE_ALPHA[sport]).fit(X, np.array(y), sample_weight=np.array(w))
+    c = model.coef_
+    # Team-specific home/road edge: how much better (or worse) than its rating a team
+    # plays at home and on the road. Shrunk hard toward 0 because samples are small.
+    res = np.array(y) - model.predict(X)
+    split = {"home": {}, "away": {}}
+    acc = {}
+    for i, r in enumerate(past.itertuples(index=False)):
+        if r.neutral:
+            continue
+        m_res = res[2 * i] - res[2 * i + 1]          # home team's margin vs expectation
+        for team, side, val in ((r.home_id, "home", m_res), (r.away_id, "away", -m_res)):
+            a = acc.setdefault((team, side), [0.0, 0.0])
+            a[0] += w[2 * i] * val
+            a[1] += w[2 * i]
+    cap = SPLIT_CAP[sport]
+    for (team, side), (sv, sw) in acc.items():
+        if sw > 0:
+            split[side][team] = float(np.clip(sv / sw * sw / (sw + 15), -cap, cap))
+    return {"sport": sport, "mu": float(model.intercept_),
+            "off": dict(zip(teams, c[:n])), "def": dict(zip(teams, c[n:2 * n])),
+            "home": float(c[2 * n]), "rest": c[2 * n + 1:2 * n + 5], "split": split}
+
+
+def predict_score(R, home_id, away_id, neutral, home_rest, away_rest):
+    hs = 0 if neutral else 1
+    rh, ra = _rest_flags(R["sport"], home_rest), _rest_flags(R["sport"], away_rest)
+    ph = R["mu"] + R["off"].get(home_id, 0) + R["def"].get(away_id, 0) + R["home"] * hs \
+        + float(np.dot(R["rest"], rh + ra))
+    pa = R["mu"] + R["off"].get(away_id, 0) + R["def"].get(home_id, 0) - R["home"] * hs \
+        + float(np.dot(R["rest"], ra + rh))
+    if not neutral and "split" in R:   # this team's own home / road tendency
+        edge = R["split"]["home"].get(home_id, 0.0) + R["split"]["away"].get(away_id, 0.0)
+        ph += edge / 2
+        pa -= edge / 2
+    return ph, pa
+
+
+def _game_probs(sport, g, ph, pa):
+    """Win / cover / over chances. The model's numbers are blended with the market
+    (TEAM_MARKET_WEIGHT) — betting lines are sharp, so a model that disagrees a lot
+    is usually partly wrong. Edges shrink but get more honest."""
+    margin, total = ph - pa, ph + pa
+    w = TEAM_MARKET_WEIGHT
+    mk_margin = -g["home_spread"] if not np.isnan(g["home_spread"]) else np.nan
+    b_margin = margin if np.isnan(mk_margin) else (1 - w) * margin + w * mk_margin
+    b_total = total if np.isnan(g["total_line"]) else (1 - w) * total + w * g["total_line"]
+    ph_ml, pa_ml = _american_to_prob(g["home_ml"]), _american_to_prob(g["away_ml"])
+    mkt = ph_ml / (ph_ml + pa_ml) if not (np.isnan(ph_ml) or np.isnan(pa_ml)) else np.nan   # vig removed
+    p_model = float(norm.cdf(margin / MARGIN_SD[sport]))
+    p_win = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
+    out = {"home_pts": ph, "away_pts": pa, "margin": margin, "total": total,
+           "margin_blend": b_margin, "total_blend": b_total,
+           "p_home_win": _calibrate(p_win, "team"), "p_home_win_model": p_model, "mkt_home_win": mkt}
+    out["p_home_cover"] = _calibrate(norm.cdf((b_margin + g["home_spread"]) / MARGIN_SD[sport]), "team") \
+        if not np.isnan(g["home_spread"]) else np.nan
+    out["p_over"] = _calibrate(norm.cdf((b_total - g["total_line"]) / TOTAL_SD[sport]), "team") \
+        if not np.isnan(g["total_line"]) else np.nan
+    return out
+
+
+def _short(t):
+    return t["abbr"] or t["short"] or t["name"]
+
+
+def game_analysis(sport, g, results, R, deep=True):
+    """Model + every factor behind it for one game. deep=True adds injury impact
+    (basketball) and stadium surface lookups, which take longer the first time."""
+    H, A = g["home"], g["away"]
+    hn, an = _short(H), _short(A)
+    when = g["date"]
+    rest_h = _days_since(results, H["id"], when)
+    rest_a = _days_since(results, A["id"], when)
+    ph, pa = predict_score(R, H["id"], A["id"], g["neutral"], rest_h, rest_a)
+    nh, na = predict_score(R, H["id"], A["id"], True, 7, 7)          # neutral, rested
+    reasons = []          # (side it favors, text)  side = team abbr, "OVER", "UNDER" or "•"
+
+    # 1. who's better
+    base = nh - na
+    if abs(base) >= 0.5:
+        reasons.append((hn if base > 0 else an,
+                        f"Season ratings: {hn if base > 0 else an} about {abs(base):.1f} pts better on a neutral court"))
+    # 2. home edge, league + team-specific
+    if not g["neutral"]:
+        hs = R["split"]["home"].get(H["id"], 0.0) if "split" in R else 0.0
+        as_ = R["split"]["away"].get(A["id"], 0.0) if "split" in R else 0.0
+        txt = f"Home edge: league-wide about {2 * R['home']:.1f} pts"
+        if abs(hs) >= 0.3:
+            txt += f"; {hn} plays {abs(hs):.1f} pts {'better' if hs > 0 else 'worse'} than usual at home"
+        if abs(as_) >= 0.3:
+            txt += f"; {an} plays {abs(as_):.1f} pts {'better' if as_ > 0 else 'worse'} than usual on the road"
+        reasons.append((hn if 2 * R["home"] + hs - as_ > 0 else an, txt))
+    else:
+        reasons.append(("•", "Neutral site — no home edge"))
+
+    ctx_h = team_context(sport, H["id"], when, A["id"])
+    ctx_a = team_context(sport, A["id"], when, H["id"])
+    # 3. records
+    if ctx_h.get("games") and ctx_a.get("games"):
+        reasons.append(("•", f"Records: {hn} {ctx_h['record']} (home {ctx_h['home_record']}), "
+                             f"{an} {ctx_a['record']} (road {ctx_a['away_record']})"))
+        try:
+            hw, hl = map(int, ctx_h["home_record"].split("-"))
+            aw, al = map(int, ctx_a["away_record"].split("-"))
+            if hw + hl >= 3 and aw + al >= 3:
+                diff = hw / (hw + hl) - aw / (aw + al)
+                if abs(diff) >= 0.2:
+                    reasons.append((hn if diff > 0 else an,
+                                    f"{hn} wins {hw / (hw + hl):.0%} at home vs {an} {aw / (aw + al):.0%} on the road"))
+        except (ValueError, ZeroDivisionError):
+            pass
+        # 4. form
+        for t, c in ((hn, ctx_h), (an, ctx_a)):
+            reasons.append((t if c["last5_margin"] > c["margin"] + 3 else "•" if abs(c["last5_margin"] - c["margin"]) <= 3
+                            else (an if t == hn else hn),
+                            f"{t} form: last 10 {c['last10']}, streak {c['streak']}, last 5 avg margin "
+                            f"{c['last5_margin']:+.1f} (season {c['margin']:+.1f})"))
+        # 5. rest
+        txt = f"Rest: {hn} {ctx_h['rest']} day(s), {an} {ctx_a['rest']} day(s)"
+        if sport in ("NBA", "CBB"):
+            txt += f"; games in last 7 days {hn} {ctx_h['games_last7']}, {an} {ctx_a['games_last7']}"
+        tag = "•"
+        if sport in ("NBA", "CBB") and (ctx_h["rest"] <= 1) != (ctx_a["rest"] <= 1):
+            tag = an if ctx_h["rest"] <= 1 else hn
+            txt += f" — {hn if ctx_h['rest'] <= 1 else an} on a back-to-back"
+        elif sport in OUTDOOR_SPORTS and abs(ctx_h["rest"] - ctx_a["rest"]) >= 3:
+            tag = hn if ctx_h["rest"] > ctx_a["rest"] else an
+        reasons.append((tag, txt))
+        # 6. head to head
+        if ctx_h.get("h2h"):
+            reasons.append((hn if ctx_h["h2h_margin"] > 0 else an,
+                            f"Already met this season: {hn} {ctx_h['h2h']}, avg margin {ctx_h['h2h_margin']:+.1f}"))
+        # totals: what the two teams score/allow
+        simple_total = (ctx_h["ppg"] + ctx_a["opp_ppg"]) / 2 + (ctx_a["ppg"] + ctx_h["opp_ppg"]) / 2
+        if not np.isnan(g["total_line"]):
+            reasons.append(("OVER" if simple_total > g["total_line"] + 2 else "UNDER"
+                            if simple_total < g["total_line"] - 2 else "•",
+                            f"Scoring: {hn} {ctx_h['ppg']:.1f} for / {ctx_h['opp_ppg']:.1f} against, "
+                            f"{an} {ctx_a['ppg']:.1f} / {ctx_a['opp_ppg']:.1f} → simple total {simple_total:.1f} "
+                            f"vs line {g['total_line']:.1f}"))
+        if abs(ctx_h["streak_n"]) >= 4 or abs(ctx_a["streak_n"]) >= 4:
+            reasons.append(("•", "Note: long win/loss streaks on their own predict little — the ratings above "
+                                 "already count those games"))
+
+    # 7. injuries
+    imp_h = imp_a = 0.0
+    for t, side_ in ((H, "home"), (A, "away")):
+        if deep:
+            imp, notes = injury_impact(sport, t, when)
+        else:
+            inj = _team_injuries(sport, t)
+            outs = inj[inj["status"].str.lower().isin(["out", "doubtful"])] if len(inj) else inj
+            imp, notes = 0.0, [f"{r.player} ({r.pos or '?'}) {r.status}" for r in outs.itertuples()] if len(outs) else []
+        if side_ == "home":
+            imp_h = imp
+        else:
+            imp_a = imp
+        if notes:
+            other = an if side_ == "home" else hn
+            reasons.append((other if imp >= 1 else "•",
+                            f"{_short(t)} injuries: " + "; ".join(notes[:5]) + (f" — model takes off {imp:.1f} pts"
+                                                                                 if imp >= 0.5 else "")))
+            if sport in OUTDOOR_SPORTS and any("(QB)" in n_ for n_ in notes):
+                reasons.append((other, f"⚠️ {_short(t)} has a QB listed out — check who starts; that's often worth "
+                                       "several points and is NOT in the model"))
+    ph -= imp_h
+    pa -= imp_a
+
+    # 8. weather + stadium
+    wx = football_weather(g) if sport in OUTDOOR_SPORTS else None
+    wf = weather_factors(wx)
+    ph += wf["total_pts"] / 2
+    pa += wf["total_pts"] / 2
+    if wx:
+        reasons.append(("UNDER" if wf["total_pts"] < 0 else "•",
+                        f"Weather at kickoff: {wx['temp']:.0f}°F, wind {wx['wind']:.0f} mph (gusts {wx['gust']:.0f}), "
+                        f"precip chance {wx['precip_prob']:.0f}%" + (f" → total {wf['total_pts']:+.1f}" if wf["notes"] else "")))
+    elif sport in OUTDOOR_SPORTS:
+        reasons.append(("•", "Weather: indoors / roof" if g.get("indoor") else "Weather: no forecast yet (too far out)"))
+    if deep or sport in OUTDOOR_SPORTS:
+        v = venue_info(sport, g["id"], g.get("venue_id", ""))
+        bits = [v.get("name") or g.get("venue") or ""]
+        if sport in OUTDOOR_SPORTS and v.get("grass") is not None:
+            surf = "grass" if v["grass"] else "turf"
+            bits.append(surf)
+            for t, c in ((hn, ctx_h), (an, ctx_a)):
+                if c.get(f"{surf}_record"):
+                    bits.append(f"{t} {c[f'{surf}_record']} on {surf} ({c[f'{surf}_margin']:+.1f})")
+        if v.get("elevation_ft") and v["elevation_ft"] >= 4000:
+            bits.append(f"altitude {v['elevation_ft']:,} ft — tough on visitors")
+            reasons.append((hn, "Stadium: " + ", ".join(b for b in bits if b)))
+        elif len(bits) > 1 or bits[0]:
+            reasons.append(("•", "Stadium: " + ", ".join(b for b in bits if b)))
+
+    m = _game_probs(sport, g, ph, pa)
+    m.update({"rest_home": rest_h, "rest_away": rest_a, "weather": wx, "weather_notes": wf["notes"],
+              "ctx_home": ctx_h, "ctx_away": ctx_a, "inj_home": imp_h, "inj_away": imp_a})
+
+    # 9. the bets
+    bets = []
+    if not np.isnan(g["home_spread"]):
+        model_line = -m["margin"]
+        home_side = m["p_home_cover"] >= 0.5
+        p = m["p_home_cover"] if home_side else 1 - m["p_home_cover"]
+        line_ = g["home_spread"] if home_side else -g["home_spread"]
+        gap = abs(model_line - g["home_spread"])
+        bets.append({"market": "SPREAD", "pick": hn if home_side else an, "line": line_, "prob": p,
+                     "gap": gap, "ok": gap >= EDGE_TO_FLAG[sport] and p >= TEAM_MIN_PROB,
+                     "label": f"{hn if home_side else an} {line_:+.1f}",
+                     "why": f"model line {hn} {model_line:+.1f} vs market {hn} {g['home_spread']:+.1f} "
+                            f"(blended {hn} {-m['margin_blend']:+.1f})"})
+    if not np.isnan(g["total_line"]):
+        over = m["p_over"] >= 0.5
+        p = m["p_over"] if over else 1 - m["p_over"]
+        gap = abs(m["total"] - g["total_line"])
+        bets.append({"market": "TOTAL", "pick": "OVER" if over else "UNDER", "line": g["total_line"], "prob": p,
+                     "gap": gap, "ok": gap >= EDGE_TO_FLAG[sport] and p >= TEAM_MIN_PROB,
+                     "label": f"{'Over' if over else 'Under'} {g['total_line']:.1f}",
+                     "why": f"model total {m['total']:.1f} vs market {g['total_line']:.1f} "
+                            f"(blended {m['total_blend']:.1f})"})
+    if not np.isnan(m["mkt_home_win"]):
+        edge = m["p_home_win"] - m["mkt_home_win"]
+        home_side = edge > 0
+        p = m["p_home_win"] if home_side else 1 - m["p_home_win"]
+        ml = g["home_ml"] if home_side else g["away_ml"]
+        bets.append({"market": "ML", "pick": hn if home_side else an, "line": ml, "prob": p,
+                     "gap": abs(edge), "ok": abs(edge) >= 0.03 and p >= 0.40,
+                     "label": f"{hn if home_side else an} ML ({ml:+.0f})",
+                     "why": f"model alone {(m['p_home_win_model'] if home_side else 1 - m['p_home_win_model']):.0%}, "
+                            f"blended {p:.0%} vs market {(m['mkt_home_win'] if home_side else 1 - m['mkt_home_win']):.0%}"})
+    return {"game": g, "model": m, "reasons": reasons, "bets": bets, "home": hn, "away": an}
+
+
+def _print_reasons(reasons, title="WHY"):
+    print(f"\n{title}:")
+    for tag, text in reasons:
+        mark = "•" if tag == "•" else f"[{tag}]"
+        print(f"  {mark:9s} {text}")
+
+
+def backtest_teams(sport, results, days=21):
+    """Walk forward over recent game days: fit only on earlier games, predict, grade."""
+    cur = results[results["season"] == results["season"].max()]
+    if cur.empty:
+        return None
+    dates = sorted(cur["date"].dt.normalize().unique())[-days:]
+    recs = []
+    for d in dates:
+        d = pd.Timestamp(d)
+        try:
+            R = fit_ratings(sport, results, d)
+        except ValueError:
+            continue
+        for r in cur[cur["date"].dt.normalize() == d].itertuples(index=False):
+            ph, pa = predict_score(R, r.home_id, r.away_id, r.neutral, r.home_rest, r.away_rest)
+            m, actual = ph - pa, r.home_pts - r.away_pts
+            rec = {"win_ok": float((m > 0) == (actual > 0)) if actual != 0 else np.nan,
+                   "margin_err": abs(m - actual), "total_err": abs(ph + pa - r.home_pts - r.away_pts),
+                   "ats": np.nan, "ats_strong": np.nan, "ou": np.nan}
+            if not np.isnan(r.home_spread) and actual + r.home_spread != 0:
+                edge = m + r.home_spread
+                rec["ats"] = float((edge > 0) == (actual + r.home_spread > 0))
+                if abs(edge) >= EDGE_TO_FLAG[sport]:
+                    rec["ats_strong"] = rec["ats"]
+            real_total = r.home_pts + r.away_pts
+            if not np.isnan(r.total_line) and real_total != r.total_line:
+                rec["ou"] = float(((ph + pa) > r.total_line) == (real_total > r.total_line))
+            recs.append(rec)
+    return pd.DataFrame(recs).astype(float) if recs else None
+
+
+def _print_team_backtest(bt, days):
+    if bt is None or bt.empty:
+        print("\n(Backtest: not enough finished games yet.)")
+        return
+    print(f"\nBacktest — last {days} game days, {len(bt)} games, fit only on earlier games:")
+    print(f"  Picked the winner:     {bt['win_ok'].mean():.0%}")
+    print(f"  Average margin miss:   {bt['margin_err'].mean():.1f} pts   total miss: {bt['total_err'].mean():.1f}")
+    for col, label in (("ats", "Against the spread"), ("ats_strong", "ATS, big-edge picks only"),
+                       ("ou", "Over/under")):
+        s = bt[col].dropna()
+        if len(s) >= 5:
+            print(f"  {label + ':':22s} {s.mean():.0%}  ({len(s)} games; need 52.4% to profit at -110)")
+    if bt["ats"].dropna().empty:
+        print("  (ESPN didn't keep old lines for these games, so no against-the-spread grade.)")
+
+
+# ===================================================== REAL BACKTEST =====
+# ESPN keeps the sportsbook's opening and closing lines on each finished game's page
+# ("pickcenter"). That lets the game model be replayed day by day and graded against
+# the REAL closing spread, total and moneyline — free. For the NFL the free nflverse
+# schedule (closing lines back to 1999) fills in when ESPN's page doesn't have them.
+
+def _line_val(x):
+    t = str(x if x is not None else "").strip().lower().lstrip("ou+")
+    if t in ("even", "pk", "pick", "ev"):
+        return 0.0
+    return _num(t)
+
+
+def _dig(d, *path):
+    for k in path:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def _nfl_sched(season):
+    key = ("nfl_sched", season)
+    if key not in _cache:
+        import nflreadpy as nfl
+        df = _retry(lambda: nfl.load_schedules([season]))
+        _cache[key] = df.to_pandas() if hasattr(df, "to_pandas") else df
+    return _cache[key]
+
+
+def historical_lines(sport, event_id, row=None):
+    """Opening + closing spread (home side), total and moneylines for one game."""
+    key = ("hlines", sport, str(event_id))
+    if key in _cache:
+        return _cache[key]
+    out = None
+    try:
+        summ = _get_json(f"{_espn_base(sport)}/summary", {"event": event_id}, ttl_hours=None)
+        for pc in summ.get("pickcenter") or []:
+            ps, tot, ml = pc.get("pointSpread") or {}, pc.get("total") or {}, pc.get("moneyline") or {}
+            o = {"provider": _dig(pc, "provider", "name") or "",
+                 "spread_open": _line_val(_dig(ps, "home", "open", "line")),
+                 "spread_close": _line_val(_dig(ps, "home", "close", "line")),
+                 "spread_odds_home": _line_val(_dig(ps, "home", "close", "odds")),
+                 "spread_odds_away": _line_val(_dig(ps, "away", "close", "odds")),
+                 "total_open": _line_val(_dig(tot, "over", "open", "line")),
+                 "total_close": _line_val(_dig(tot, "over", "close", "line")),
+                 "over_odds": _line_val(_dig(tot, "over", "close", "odds")),
+                 "under_odds": _line_val(_dig(tot, "under", "close", "odds")),
+                 "ml_home_open": _line_val(_dig(ml, "home", "open", "odds")),
+                 "ml_home_close": _line_val(_dig(ml, "home", "close", "odds")),
+                 "ml_away_open": _line_val(_dig(ml, "away", "open", "odds")),
+                 "ml_away_close": _line_val(_dig(ml, "away", "close", "odds"))}
+            if np.isnan(o["spread_close"]):
+                o["spread_close"] = _num(pc.get("spread"))
+            if np.isnan(o["total_close"]):
+                o["total_close"] = _num(pc.get("overUnder"))
+            if not (np.isnan(o["spread_close"]) and np.isnan(o["total_close"])):
+                out = o
+                break
+    except RuntimeError:
+        pass
+    if out is None and sport == "NFL" and row is not None:      # nflverse fallback
+        try:
+            sch = _nfl_sched(int(row["season"]))
+            ha = ESPN_TO_NFLV.get(str(row["home_abbr"]), str(row["home_abbr"]))
+            day = str(pd.Timestamp(row["date"]).tz_localize("UTC").tz_convert("America/New_York").date())
+            hit = sch[(sch["home_team"] == ha) & (sch["gameday"].astype(str) == day)]
+            if len(hit):
+                h = hit.iloc[0]
+                sl = _num(h.get("spread_line"))
+                out = {"provider": "nflverse close", "spread_open": np.nan,
+                       "spread_close": -sl if not np.isnan(sl) else np.nan,     # nflverse: + = home favored
+                       "spread_odds_home": _num(h.get("home_spread_odds")), "spread_odds_away": _num(h.get("away_spread_odds")),
+                       "total_open": np.nan, "total_close": _num(h.get("total_line")),
+                       "over_odds": _num(h.get("over_odds")), "under_odds": _num(h.get("under_odds")),
+                       "ml_home_open": np.nan, "ml_home_close": _num(h.get("home_moneyline")),
+                       "ml_away_open": np.nan, "ml_away_close": _num(h.get("away_moneyline"))}
+        except Exception:  # noqa: BLE001
+            out = None
+    _cache[key] = out
+    return out
+
+
+def _payout(odds):
+    """Profit per 1 unit risked at American odds (default -110)."""
+    o = _num(odds)
+    if np.isnan(o) or o == 0:
+        o = -110.0
+    return 100 / -o if o < 0 else o / 100
+
+
+def backtest_real(sport, include_last=False, strictness="Normal", progress=None, skip_days=14):
+    """Replay the season: each game day, fit ratings on earlier games only, make the
+    picks the app would have made, and grade them against the REAL closing lines."""
+    sport = sport.upper()
+    lvl = STRICTNESS.get(strictness, STRICTNESS["Normal"])
+    when = _day()
+    _PROGRESS.update(fn=progress, lo=0.0, hi=0.3)
+    results = season_results(sport, when, include_last=include_last, full_last=include_last)
+    if results.empty:
+        raise ValueError("No finished games to test yet.")
+    # skip the first couple of weeks of each season — not enough games to rate teams yet
+    starts = results.groupby("season")["date"].transform("min")
+    elig = results[results["date"] >= starts + pd.Timedelta(days=skip_days)].copy()
+    _PROGRESS.update(lo=0.3, hi=0.7)
+    rows_ = [r for _, r in elig.iterrows()]
+    done = [0]
+
+    def get_lines(r):
+        out = historical_lines(sport, r["id"], r)
+        with _LOCK:
+            done[0] += 1
+            if done[0] % 20 == 0:
+                _report(done[0] / len(rows_), f"Getting closing lines — {done[0]} of {len(rows_)} games")
+        return out
+    lines = dict(zip(elig["id"], _parallel(get_lines, rows_)))
+    _PROGRESS.update(lo=0.7, hi=1.0)
+    recs = []
+    dates = sorted(elig["date"].dt.normalize().unique())
+    for di, d in enumerate(dates):
+        _report(di / len(dates), f"Replaying day {di + 1} of {len(dates)}")
+        d = pd.Timestamp(d)
+        try:
+            R = fit_ratings(sport, results, d)
+        except ValueError:
+            continue
+        for r in elig[elig["date"].dt.normalize() == d].itertuples(index=False):
+            L = lines.get(r.id)
+            if not isinstance(L, dict):
+                continue
+            g = {"home_spread": L["spread_close"], "total_line": L["total_close"],
+                 "home_ml": L["ml_home_close"], "away_ml": L["ml_away_close"]}
+            ph, pa = predict_score(R, r.home_id, r.away_id, r.neutral, r.home_rest, r.away_rest)
+            m = _game_probs(sport, g, ph, pa)
+            actual = r.home_pts - r.away_pts
+            real_total = r.home_pts + r.away_pts
+            base = {"date": d, "season": r.season, "game": f"{r.away_abbr} @ {r.home_abbr}"}
+            if not np.isnan(g["home_spread"]):
+                home_side = m["p_home_cover"] >= 0.5
+                p = m["p_home_cover"] if home_side else 1 - m["p_home_cover"]
+                gap = abs(-m["margin"] - g["home_spread"])
+                v = actual + g["home_spread"]
+                res = "PUSH" if v == 0 else ("WIN" if (v > 0) == home_side else "LOSS")
+                odds = L["spread_odds_home"] if home_side else L["spread_odds_away"]
+                moved = np.nan
+                if not np.isnan(L["spread_open"]) and L["spread_open"] != L["spread_close"]:
+                    moved = float((L["spread_close"] < L["spread_open"]) == home_side)
+                recs.append(dict(base, market="SPREAD", prob=p, gap=gap, result=res, odds=odds, moved=moved,
+                                 ok=gap >= EDGE_TO_FLAG[sport] * lvl["edge"] and p >= lvl["team"]))
+            if not np.isnan(g["total_line"]):
+                over = m["p_over"] >= 0.5
+                p = m["p_over"] if over else 1 - m["p_over"]
+                gap = abs(m["total"] - g["total_line"])
+                res = "PUSH" if real_total == g["total_line"] else (
+                    "WIN" if (real_total > g["total_line"]) == over else "LOSS")
+                odds = L["over_odds"] if over else L["under_odds"]
+                moved = np.nan
+                if not np.isnan(L["total_open"]) and L["total_open"] != L["total_close"]:
+                    moved = float((L["total_close"] > L["total_open"]) == over)
+                recs.append(dict(base, market="TOTAL", prob=p, gap=gap, result=res, odds=odds, moved=moved,
+                                 ok=gap >= EDGE_TO_FLAG[sport] * lvl["edge"] and p >= lvl["team"]))
+            if not (np.isnan(m["mkt_home_win"]) or actual == 0):
+                edge = m["p_home_win"] - m["mkt_home_win"]
+                home_side = edge > 0
+                p = m["p_home_win"] if home_side else 1 - m["p_home_win"]
+                odds = L["ml_home_close"] if home_side else L["ml_away_close"]
+                res = "WIN" if (actual > 0) == home_side else "LOSS"
+                recs.append(dict(base, market="ML", prob=p, gap=abs(edge), result=res, odds=odds, moved=np.nan,
+                                 ok=abs(edge) >= lvl["ml"] and p >= 0.40))
+    _PROGRESS.update(fn=None)
+    if not recs:
+        raise ValueError("ESPN didn't have closing lines for these games, so there's nothing to grade.")
+    df = pd.DataFrame(recs)
+    df["units"] = np.where(df["result"] == "WIN", [_payout(o) for o in df["odds"]],
+                           np.where(df["result"] == "LOSS", -1.0, 0.0))
+    summary = {"sport": sport, "strictness": strictness, "games": int(elig["id"].nunique()),
+               "with_lines": int(sum(isinstance(v, dict) for v in lines.values())),
+               "from": str(pd.Timestamp(dates[0]).date()), "to": str(pd.Timestamp(dates[-1]).date()),
+               "markets": {}, "buckets": {}, "df": df}
+    for mk in ("SPREAD", "TOTAL", "ML"):
+        sub = df[df["market"] == mk]
+        picks = sub[sub["ok"]]
+        graded = picks[picks["result"] != "PUSH"]
+        all_g = sub[sub["result"] != "PUSH"]
+        mv = picks["moved"].dropna()
+        summary["markets"][mk] = {
+            "picks": len(picks), "wins": int((graded["result"] == "WIN").sum()),
+            "losses": int((graded["result"] == "LOSS").sum()), "pushes": int((picks["result"] == "PUSH").sum()),
+            "win_pct": float((graded["result"] == "WIN").mean()) if len(graded) else np.nan,
+            "units": float(picks["units"].sum()), "roi": float(picks["units"].sum() / len(picks)) if len(picks) else np.nan,
+            "all_games_win_pct": float((all_g["result"] == "WIN").mean()) if len(all_g) else np.nan,
+            "all_games": len(all_g),
+            "moved_with": float(mv.mean()) if len(mv) else np.nan, "moved_n": len(mv)}
+        if mk != "ML":
+            cuts = [0, 1.5, 3, 4.5, 6, 99] if sport in ("NBA", "CBB") else [0, 1.5, 2.5, 4, 6, 99]
+            sub2 = all_g.assign(b=pd.cut(all_g["gap"], cuts))
+            summary["buckets"][mk] = [(f"{b_.left:g}–{b_.right:g}" if b_.right < 50 else f"{b_.left:g}+",
+                                       len(grp), float((grp["result"] == "WIN").mean()))
+                                      for b_, grp in sub2.groupby("b", observed=True) if len(grp)]
+    _LAST["backtest"] = summary
+    lines_ = [f"REAL BACKTEST — {sport}, {summary['from']} to {summary['to']} ({strictness})",
+              f"{summary['with_lines']} of {summary['games']} games had closing lines to grade against",
+              "Break-even at -110 is 52.4%."]
+    for mk, v in summary["markets"].items():
+        if not v["picks"]:
+            lines_.append(f"\n{mk}: no picks cleared the bar")
+            continue
+        lines_.append(f"\n{mk}: {v['wins']}-{v['losses']}" + (f"-{v['pushes']}" if v["pushes"] else "")
+                      + f"  {v['win_pct']:.1%}   units {v['units']:+.1f}  ROI {v['roi']:+.1%}")
+        lines_.append(f"  every game, model's side: {v['all_games_win_pct']:.1%} of {v['all_games']}")
+        if v["moved_n"]:
+            lines_.append(f"  line moved toward the pick {v['moved_with']:.0%} of the time ({v['moved_n']})")
+    print("\n".join(lines_))
+    print("\nNote: injuries aren't in this replay (old injury reports aren't saved), so the live model "
+          "with injury impact may do a bit better or worse.")
+    return summary
+
+
+def predict_game(sport, team, opponent=None, date=None, show_backtest=True):
+    """Full breakdown for one game. team/opponent: abbreviation or school name."""
+    fresh_memory()
+    sport = sport.upper()
+    when = _day(date)
+    g, _ = find_game(sport, when, team, opponent)
+    if g is None:
+        raise ValueError(f"No {sport} game found for {team} on {when.date()}.")
+    results = season_results(sport, when)
+    R = fit_ratings(sport, results, g["date"])
+    ga = game_analysis(sport, g, results, R, deep=True)
+    m, hn, an = ga["model"], ga["home"], ga["away"]
+    H, A = g["home"], g["away"]
+
+    print(f"\n[{sport}] {A['name']} @ {H['name']}" + ("  (neutral site)" if g["neutral"] else ""))
+    print(f"Start (UTC): {g['date']:%a %b %d %H:%M}   {g.get('venue') or ''}")
+    print("-" * 64)
+    print(f"Model score:    {hn} {m['home_pts']:.1f}  —  {an} {m['away_pts']:.1f}   "
+          f"(blended with market: {hn} {-m['margin_blend']:+.1f}, total {m['total_blend']:.1f})")
+    print(f"Win chance:     {hn} {m['p_home_win']:.0%}   {an} {1 - m['p_home_win']:.0%}"
+          + (f"   (market {hn} {m['mkt_home_win']:.0%})" if not np.isnan(m["mkt_home_win"]) else ""))
+    print("\nBETS:")
+    if not ga["bets"]:
+        print("  No market lines posted yet.")
+    for b in ga["bets"]:
+        print(f"  {b['market']:6s} {b['label']:22s} {b['prob']:.0%}   {b['why']}" + ("   ✅" if b["ok"] else ""))
+    _print_reasons(ga["reasons"])
+    best = [b for b in ga["bets"] if b["ok"]]
+    if best:
+        b = max(best, key=lambda x: x["prob"])
+        print(f"\n→ BEST BET: {b['label']} ({b['market']}) — {b['prob']:.0%}")
+    else:
+        print("\n→ No bet clears the bar here. Pass.")
+    print("\n✅ = edge big enough to consider (spread/total: model line at least "
+          f"{EDGE_TO_FLAG[sport]} pts off and 55%+; moneyline: 4%+ better than the market).")
+    _LAST["game"] = {"sport": sport, "ga": ga}
+    if show_backtest:
+        _print_team_backtest(backtest_teams(sport, results), 21)
+    return ga
+
+
+def prefetch_teams(sport, games, when):
+    """Download every team's schedule for a slate at once (college slates can have 100+ teams)."""
+    ids = list(dict.fromkeys([g["home"]["id"] for g in games] + [g["away"]["id"] for g in games]))
+    ss = _season_start(when)
+    _report(0, f"{sport}: downloading {len(ids)} team schedules")
+    _parallel(lambda tid: team_schedule(sport, tid, ss), ids)
+
+
+def team_picks(sport, date=None, min_prob=0.55, deep=False):
+    """Every game on a date with model vs market, best edges first."""
+    fresh_memory()
+    sport = sport.upper()
+    when = _day(date)
+    games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g and not g["completed"]]
+    if not games:
+        print(f"No upcoming {sport} games on {when.date()}.")
+        return pd.DataFrame()
+    results = season_results(sport, when)
+    R = fit_ratings(sport, results, when)
+    prefetch_teams(sport, games, when)
+    rows = []
+    for g in games:
+        ga = game_analysis(sport, g, results, R, deep=deep)
+        m = ga["model"]
+        row = {"game": f"{ga['away']} @ {ga['home']}", "model score": f"{m['away_pts']:.0f}-{m['home_pts']:.0f}",
+               "winner": ga["home"] if m["p_home_win"] >= 0.5 else ga["away"],
+               "win %": round(100 * max(m["p_home_win"], 1 - m["p_home_win"]))}
+        for b in ga["bets"]:
+            if b["market"] == "ML":
+                continue
+            row[f"{b['market'].lower()} pick"] = b["label"]
+            row[f"{b['market'].lower()} %"] = f"{round(100 * b['prob'])}{' ★' if b['ok'] else ''}"
+        tagged = [t for t, _ in ga["reasons"] if t != "•"]
+        row["reasons"] = f"{ga['home']} {tagged.count(ga['home'])} / {ga['away']} {tagged.count(ga['away'])}"
+        row["_best"] = max([b["prob"] for b in ga["bets"] if b["market"] != "ML"] or [m["p_home_win"]])
+        rows.append(row)
+    df = pd.DataFrame(rows).sort_values("_best", ascending=False).drop(columns="_best").fillna("")
+    print(f"\n=== {sport} game picks for {when.date()} (★ = clears the bar) ===")
+    print(df.to_string(index=False))
+    print("\n'reasons' = how many factors point to each team. Break down one game to see them all"
+          + ("" if deep else " (and injury impact)") + ".")
+    return df
+
+
+# ===================================================== PLAYER LOADERS =====
+
+# ----- ESPN team helpers (work from Google Colab; NBA.com blocks cloud servers)
+
+def _espn_base(sport):
+    return f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_PATH[sport]}"
+
+
+def _team_dict(t):
+    return {"id": str(t.get("id")), "abbr": t.get("abbreviation", "") or "",
+            "name": t.get("displayName", "") or "", "short": t.get("shortDisplayName", "") or "",
+            "location": t.get("location", "") or ""}
+
+
+def espn_teams(sport):
+    params = {"limit": 1000}
+    if sport in ESPN_GROUPS:
+        params["groups"] = ESPN_GROUPS[sport]
+    data = _get_json(f"{_espn_base(sport)}/teams", params, ttl_hours=168)
+    out = []
+    for sp in data.get("sports", []) or []:
+        for lg in sp.get("leagues", []) or []:
+            for t in lg.get("teams", []) or []:
+                out.append(_team_dict(t.get("team", t)))
+    return out
+
+
+def espn_team(sport, query):
+    if not query:
+        return None
+    teams = espn_teams(sport)
+    for strict in (True, False):
+        for t in teams:
+            if _team_matches(t, query, strict):
+                return t
+    return None
+
+
+def team_schedule(sport, team_id, season_start):
+    """A team's games for one season (ESPN). Dates in US Eastern."""
+    key = ("sched", sport, str(team_id), season_start)
+    if key in _cache:
+        return _cache[key]
+    season = season_start + 1 if sport in ("NBA", "CBB") else season_start
+    past = season_start < _season_start()
+    data = _get_json(f"{_espn_base(sport)}/teams/{team_id}/schedule", {"season": season},
+                     ttl_hours=None if past else 3)
+    rows = []
+    for ev in data.get("events", []) or []:
+        comp = (ev.get("competitions") or [{}])[0]
+        sides = {c.get("homeAway"): c for c in comp.get("competitors", []) or []}
+        if "home" not in sides or "away" not in sides:
+            continue
+        me = "home" if str(sides["home"].get("team", {}).get("id")) == str(team_id) else "away"
+        op = "away" if me == "home" else "home"
+
+        def score(c):
+            sc = c.get("score")
+            return _num(sc.get("value") if isinstance(sc, dict) else sc)
+        ot = sides[op].get("team", {}) or {}
+        venue = comp.get("venue") or {}
+        rows.append({
+            "id": str(ev.get("id")),
+            "date": pd.to_datetime(ev.get("date"), utc=True).tz_convert("America/New_York").tz_localize(None),
+            "home": int(me == "home" and not comp.get("neutralSite")),
+            "neutral": bool(comp.get("neutralSite")),
+            "opp_id": str(ot.get("id")), "opp": ot.get("abbreviation") or ot.get("displayName") or "?",
+            "pts_for": score(sides[me]), "pts_against": score(sides[op]),
+            "venue_id": str(venue.get("id") or ""), "indoor": venue.get("indoor"),
+            "completed": bool(((comp.get("status") or ev.get("status") or {}).get("type") or {}).get("completed"))})
+    df = pd.DataFrame(rows, columns=["id", "date", "home", "neutral", "opp_id", "opp", "pts_for",
+                                     "pts_against", "venue_id", "indoor", "completed"])
+    _cache[key] = df
+    return df
+
+
+def _team_points(sport, team_id, season_start, col):
+    if not team_id:
+        return np.nan
+    try:
+        sc = team_schedule(sport, team_id, season_start)
+    except RuntimeError:
+        return np.nan
+    vals = sc.loc[sc["completed"], col].dropna()
+    return float(vals.mean()) if len(vals) >= 2 else np.nan
+
+
+def _allowed(sport, team_id, season_start):
+    """Points a team gives up per game — the opponent-strength number for most sports."""
+    return _team_points(sport, team_id, season_start, "pts_against")
+
+
+def _scored(sport, team_id, season_start):
+    return _team_points(sport, team_id, season_start, "pts_for")
+
+
+def allowed_rank(sport, team_id, season_start):
+    """1 = gives up the most points per game. NBA/NFL only (college has too many teams)."""
+    if sport not in ("NBA", "NFL") or not team_id:
+        return None
+    key = ("allowed_rank", sport, season_start)
+    if key not in _cache:
+        teams_ = espn_teams(sport)
+        res_ = _parallel(lambda t: _allowed(sport, t["id"], season_start), teams_)
+        vals = {t["id"]: v for t, v in zip(teams_, res_) if not isinstance(v, Exception) and not np.isnan(v)}
+        _cache[key] = sorted(vals, key=vals.get, reverse=True)
+    order = _cache[key]
+    return (order.index(str(team_id)) + 1, len(order)) if str(team_id) in order else None
+
+
+def _allowed_by_name(sport, name, season_start):
+    key = ("allowed_name", sport, str(name), season_start)
+    if key not in _cache:
+        t = espn_team(sport, name)
+        _cache[key] = _allowed(sport, t["id"], season_start) if t else np.nan
+    return _cache[key]
+
+
+def espn_box(sport, event_id):
+    """Box score of one finished game: {team_id: [player rows]}. Kept in memory after
+    the first read, so scanning hundreds of props doesn't re-read the same files."""
+    key = ("box", sport, str(event_id))
+    if key in _cache:
+        return _cache[key]
+    data = _get_json(f"{_espn_base(sport)}/summary", {"event": event_id}, ttl_hours=None)
+    out = {}
+    for tp in (data.get("boxscore") or {}).get("players", []) or []:
+        rows = []
+        for st in tp.get("statistics", []) or []:
+            names = [str(n).upper() for n in (st.get("names") or st.get("labels") or [])]
+            for a in st.get("athletes", []) or []:
+                stats = a.get("stats") or []
+                ath = a.get("athlete") or {}
+                pos = ath.get("position") or {}
+                rec = {"name": ath.get("displayName", ""),
+                       "dnp": bool(a.get("didNotPlay")) or not stats,
+                       "starter": bool(a.get("starter")),
+                       "pos": (pos.get("abbreviation", "") if isinstance(pos, dict) else str(pos or "")).upper()}
+                rec.update(dict(zip(names, stats)))
+                rows.append(rec)
+        out[str((tp.get("team") or {}).get("id"))] = rows
+    _cache[key] = out
+    return out
+
+
+# ----- basketball defense by stat + pace, from box scores
+
+_TOT_KEYS = ("PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FGA", "FTA", "OREB")
+_LEAGUE_TOT = {}   # sport -> {(event, team): totals} — every team-game we've seen, for league averages
+_LEAGUE_POS = {}   # sport -> {(event, team, group): totals for that position group}
+_POS_KEYS = ("PTS", "REB", "AST", "3PM", "STL", "BLK", "TO")
+
+
+def pos_group(pos):
+    """G / F / C from ESPN's position (PG, SG, G, SF, PF, F, C, G-F …)."""
+    p_ = str(pos or "").upper()
+    if not p_:
+        return ""
+    if p_.startswith("C") or p_ in ("F-C", "FC"):
+        return "C"
+    if p_[0] in "PS" and p_.endswith("G") or p_.startswith("G"):
+        return "G"
+    if p_[0] in "SPF":
+        return "F"
+    return ""
+
+
+def team_box_totals(sport, event_id):
+    """{team_id: team totals} for one finished game."""
+    out = {}
+    for tid, rows in espn_box(sport, event_id).items():
+        tot = dict.fromkeys(_TOT_KEYS, 0.0)
+        for r in rows:
+            if r["dnp"]:
+                continue
+            v = _bb_values(r)
+            for k in ("PTS", "REB", "AST", "3PM", "STL", "BLK", "TO"):
+                tot[k] += v[k]
+            tot["FGA"] += _num(str(r.get("FG", "0-0")).split("-")[-1]) or 0.0
+            tot["FTA"] += _num(str(r.get("FT", "0-0")).split("-")[-1]) or 0.0
+            o = _num(r.get("OREB"))
+            tot["OREB"] += 0.0 if np.isnan(o) else o
+        tot["POSS"] = tot["FGA"] - tot["OREB"] + tot["TO"] + 0.44 * tot["FTA"]
+        bypos = {}
+        for r in rows:
+            if r["dnp"]:
+                continue
+            grp = pos_group(r.get("pos"))
+            if not grp:
+                continue
+            v = _bb_values(r)
+            d = bypos.setdefault(grp, dict.fromkeys(_POS_KEYS, 0.0))
+            for k in _POS_KEYS:
+                d[k] += v[k]
+        tot["BYPOS"] = bypos
+        out[tid] = tot
+        with _LOCK:
+            _LEAGUE_TOT.setdefault(sport, {})[(str(event_id), tid)] = tot
+            for grp, d in bypos.items():
+                _LEAGUE_POS.setdefault(sport, {})[(str(event_id), tid, grp)] = d
+    return out
+
+
+def team_profile(sport, team_id, season_start, when):
+    """What a team allows per game in every stat, and its pace (possessions)."""
+    key = ("profile", sport, str(team_id), season_start, str(when.date()))
+    if key in _cache:
+        return _cache[key]
+    try:
+        sc = team_schedule(sport, team_id, season_start)
+    except RuntimeError:
+        return {}
+    done = sc[sc["completed"] & (sc["date"] < when)]
+    tots = _parallel(lambda gid: team_box_totals(sport, gid), done["id"])
+    allowed, own, pace = [], [], []
+    for t in tots:
+        if isinstance(t, Exception) or str(team_id) not in t or len(t) < 2:
+            continue
+        me = t[str(team_id)]
+        opp = next(v for k, v in t.items() if k != str(team_id))
+        allowed.append(opp)
+        own.append(me)
+        pace.append((me["POSS"] + opp["POSS"]) / 2)
+    if not allowed:
+        return {}
+    prof = {"n": len(allowed),
+            "allowed": {k: float(np.mean([a[k] for a in allowed])) for k in _TOT_KEYS},
+            "pace": float(np.mean(pace)), "allowed_pos": {}}
+    for grp in ("G", "F", "C"):
+        vals = [a["BYPOS"][grp] for a in allowed if a.get("BYPOS", {}).get(grp)]
+        if len(vals) >= 5:
+            prof["allowed_pos"][grp] = {k: float(np.mean([v[k] for v in vals])) for k in _POS_KEYS}
+            prof["allowed_pos"][grp]["n"] = len(vals)
+    _cache[key] = prof
+    return prof
+
+
+def league_avg(sport):
+    with _LOCK:
+        tots = list(_LEAGUE_TOT.get(sport, {}).values())
+    if len(tots) < 20:
+        return None
+    avg = {k: float(np.mean([t[k] for t in tots])) for k in _TOT_KEYS}
+    avg["POSS"] = float(np.mean([t["POSS"] for t in tots]))
+    return avg
+
+
+def league_avg_pos(sport, grp):
+    with _LOCK:
+        vals = [v for (e, t, g_), v in _LEAGUE_POS.get(sport, {}).items() if g_ == grp]
+    if len(vals) < 20:
+        return None
+    return {k: float(np.mean([v[k] for v in vals])) for k in _POS_KEYS}
+
+
+def _stat_total(d, stat):
+    comp = [{"TOV": "TO"}.get(c, c) for c in BB_STATS[stat]]
+    return sum(d.get(c, 0.0) for c in comp)
+
+
+# ----- team context: records, streaks, rest, head-to-head, stadium
+
+def venue_info(sport, event_id, venue_id=""):
+    """Stadium details (grass/turf, altitude), looked up once per stadium and saved."""
+    store = _load_store("venues.json", {})
+    key = f"{sport}:{venue_id}" if venue_id else None
+    if key and key in store:
+        return store[key]
+    info = {"name": "", "grass": None, "city": "", "state": "", "elevation_ft": None}
+    try:
+        summ = _get_json(f"{_espn_base(sport)}/summary", {"event": event_id}, ttl_hours=24)
+        v = (summ.get("gameInfo") or {}).get("venue") or {}
+        addr = v.get("address") or {}
+        info.update({"name": v.get("fullName", ""), "grass": v.get("grass"),
+                     "city": addr.get("city", ""), "state": addr.get("state", "")})
+        venue_id = venue_id or str(v.get("id") or "")
+        key = f"{sport}:{venue_id}" if venue_id else None
+    except RuntimeError:
+        pass
+    if info["city"]:
+        try:
+            geo = _get_json("https://geocoding-api.open-meteo.com/v1/search",
+                            {"name": info["city"], "count": 10, "countryCode": "US"}, ttl_hours=None)
+            res = geo.get("results") or []
+            st = str(info["state"]).lower()
+            place = next((x for x in res if st and st in (str(x.get("admin1", "")).lower(),
+                                                          str(x.get("admin1_code", "")).lower())), res[0] if res else None)
+            if place and place.get("elevation") is not None:
+                info["elevation_ft"] = round(float(place["elevation"]) * 3.281)
+        except (RuntimeError, ValueError, TypeError):
+            pass
+    if key:
+        with _LOCK:
+            store = _load_store("venues.json", {})
+            store[key] = info
+            _save_store("venues.json", store)
+    return info
+
+
+def _record(won):
+    w = int(np.sum(won))
+    return f"{w}-{len(won) - w}"
+
+
+def team_context(sport, team_id, when, opp_id=None):
+    """Everything about a team's season so far that a bettor would look at."""
+    ss = _season_start(when)
+    try:
+        sc = team_schedule(sport, team_id, ss)
+    except RuntimeError:
+        return {}
+    done = sc[sc["completed"] & (sc["date"] < when)].dropna(subset=["pts_for", "pts_against"]).sort_values("date")
+    ctx = {"games": len(done)}
+    if done.empty:
+        return ctx
+    won = (done["pts_for"] > done["pts_against"]).values
+    margin = (done["pts_for"] - done["pts_against"]).values
+    home = done[done["home"] == 1]
+    away = done[(done["home"] == 0) & (~done["neutral"].astype(bool))]
+    streak_n = 1
+    for x in won[::-1][1:]:
+        if x == won[-1]:
+            streak_n += 1
+        else:
+            break
+    last10 = won[-10:]
+    ctx.update({
+        "record": _record(won), "win_pct": float(won.mean()),
+        "home_record": _record(home["pts_for"].values > home["pts_against"].values),
+        "away_record": _record(away["pts_for"].values > away["pts_against"].values),
+        "home_margin": float((home["pts_for"] - home["pts_against"]).mean()) if len(home) else np.nan,
+        "away_margin": float((away["pts_for"] - away["pts_against"]).mean()) if len(away) else np.nan,
+        "streak": f"{'W' if won[-1] else 'L'}{streak_n}", "streak_n": streak_n * (1 if won[-1] else -1),
+        "last10": _record(last10), "last10_pct": float(last10.mean()),
+        "ppg": float(done["pts_for"].mean()), "opp_ppg": float(done["pts_against"].mean()),
+        "margin": float(margin.mean()), "last5_margin": float(margin[-5:].mean()),
+        "rest": int(min((when - done["date"].iloc[-1]).days, 14)),
+        "games_last7": int((done["date"] >= when - pd.Timedelta(days=7)).sum()),
+    })
+    if opp_id:
+        h2h = done[done["opp_id"] == str(opp_id)]
+        if len(h2h):
+            ctx["h2h"] = _record(h2h["pts_for"].values > h2h["pts_against"].values)
+            ctx["h2h_margin"] = float((h2h["pts_for"] - h2h["pts_against"]).mean())
+    if sport in OUTDOOR_SPORTS:   # how they do on grass vs turf
+        surf = []
+        for r in done.itertuples(index=False):
+            v = venue_info(sport, r.id, r.venue_id)
+            surf.append(v.get("grass"))
+        done = done.assign(grass=surf)
+        for label, mask in (("grass", done["grass"] == True), ("turf", done["grass"] == False)):  # noqa: E712
+            part = done[mask]
+            if len(part):
+                ctx[f"{label}_record"] = _record(part["pts_for"].values > part["pts_against"].values)
+                ctx[f"{label}_margin"] = float((part["pts_for"] - part["pts_against"]).mean())
+    return ctx
+
+
+def team_player_stats(sport, team_id, when):
+    """Per-player minutes/points this season from box scores (basketball), and how
+    many of the team's last 10 games each player played — used for injury impact."""
+    ss = _season_start(when)
+    try:
+        sc = team_schedule(sport, team_id, ss)
+    except RuntimeError:
+        return pd.DataFrame()
+    done = sc[sc["completed"] & (sc["date"] < when)].sort_values("date")
+    rows = []
+    boxes = _parallel(lambda gid: espn_box(sport, gid), done["id"])
+    for i, bx in enumerate(boxes):
+        if isinstance(bx, Exception):
+            continue
+        for r in bx.get(str(team_id), []):
+            v = _bb_values(r)
+            rows.append({"game": i, "name": r["name"], "played": (not r["dnp"]) and v["MIN"] > 0,
+                         "MIN": v["MIN"], "PTS": v["PTS"]})
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    n_games = df["game"].max() + 1
+    recent = df[df["game"] >= n_games - 10]
+    played = df[df["played"]]
+    out = played.groupby("name").agg(gp=("game", "count"), mpg=("MIN", "mean"), ppg=("PTS", "mean"))
+    out["recent_share"] = recent[recent["played"]].groupby("name")["game"].count().reindex(out.index).fillna(0) \
+        / max(1, recent["game"].nunique())
+    return out.reset_index()
+
+
+def injury_impact(sport, team, when):
+    """Rough points a team loses from players listed out/doubtful (basketball only).
+    A regular who's been playing counts; someone already out for weeks is already
+    in the team's recent results, so he counts little."""
+    inj = _team_injuries(sport, team)
+    if inj.empty:
+        return 0.0, []
+    outs = inj[inj["status"].str.lower().isin(["out", "doubtful"])]
+    if outs.empty or sport not in ("NBA", "CBB"):
+        return 0.0, [f"{r.player} ({r.pos or '?'}) {r.status}" for r in outs.itertuples()]
+    ps = team_player_stats(sport, team["id"], when)
+    total, notes = 0.0, []
+    for r in outs.itertuples():
+        hit = ps[_name_match(ps["name"], r.player)] if len(ps) else ps
+        if hit is None or hit.empty:
+            notes.append(f"{r.player} {r.status} (no minutes this season)")
+            continue
+        p = hit.iloc[0]
+        if p["mpg"] < 12 or p["gp"] < 3:
+            notes.append(f"{r.player} {r.status} ({p['mpg']:.0f} mpg — minor)")
+            continue
+        cost = min(4.0, 0.35 * p["ppg"]) * p["recent_share"]
+        total += cost
+        notes.append(f"{r.player} {r.status} — {p['ppg']:.1f} ppg, {p['mpg']:.0f} mpg, played "
+                     f"{p['recent_share']:.0%} of last 10 → about -{cost:.1f} pts")
+    return float(min(total, 8.0)), notes
+
+
+# ----- basketball (NBA + men's college) from ESPN box scores
+
+BB_STATS = {
+    "PTS": ["PTS"], "REB": ["REB"], "AST": ["AST"], "3PM": ["3PM"],
+    "STL": ["STL"], "BLK": ["BLK"], "TOV": ["TO"],
+    "PRA": ["PTS", "REB", "AST"], "PR": ["PTS", "REB"],
+    "PA": ["PTS", "AST"], "RA": ["REB", "AST"], "STOCKS": ["STL", "BLK"],
+}
+
+
+def _bb_values(r):
+    v = {k: _num(r.get(k)) for k in ("MIN", "PTS", "REB", "AST", "STL", "BLK", "TO")}
+    v["3PM"] = _num(str(r.get("3PT", "0-0")).split("-")[0])
+    return {k: (0.0 if np.isnan(x) else x) for k, x in v.items()}
+
+
+def _find_nba_team(player):
+    """Search every NBA roster for the player (cached for a day)."""
+    found = []
+    teams_ = espn_teams("NBA")
+    rosters = _parallel(lambda t: _get_json(f"{_espn_base('NBA')}/teams/{t['id']}/roster", ttl_hours=24), teams_)
+    for t, data in zip(teams_, rosters):
+        if isinstance(data, Exception):
+            continue
+        for a in data.get("athletes", []) or []:
+            for p in (a.get("items", []) if "items" in a else [a]):
+                found.append((t, p.get("displayName", "")))
+    if not found:
+        return None
+    hits = _name_match(pd.Series([n for _, n in found]), player)
+    return found[int(np.flatnonzero(hits.values)[0])][0] if hits.any() else None
+
+
+def nba_player_list():
+    """Every NBA player on a roster (for the search box). Cached a day."""
+    names = []
+    teams_ = espn_teams("NBA")
+    rosters = _parallel(lambda t: _get_json(f"{_espn_base('NBA')}/teams/{t['id']}/roster", ttl_hours=24), teams_)
+    for data in rosters:
+        if isinstance(data, Exception):
+            continue
+        for a in data.get("athletes", []) or []:
+            for p in (a.get("items", []) if "items" in a else [a]):
+                if p.get("displayName"):
+                    names.append(p["displayName"])
+    return sorted(set(names))
+
+
+def load_basketball(sport, player, stat, team=None, date=None):
+    when = _day(date)
+    start = _season_start(when)
+    t = espn_team(sport, team) if team else (_find_nba_team(player) if sport == "NBA" else None)
+    if t is None:
+        raise ValueError(f"Couldn't find {'team ' + team if team else player + ' on any roster'}"
+                         + ("" if sport == "NBA" else " — college needs team='School'."))
+    if ("announced", player) not in _cache:
+        _cache[("announced", player)] = True
+        print(f"Loading {player}'s games ({t['name']}) from ESPN — first time takes a minute, cached after...")
+    rows, lineups = [], {}
+    # college rosters turn over (transfers), so last season's games are only downloaded
+    # for a player with too few games this season — saves thousands of downloads
+    seasons = (start - 1, start) if sport == "NBA" else (start, start - 1)
+    for ss in seasons:
+        if sport != "NBA" and ss != start and sum(r["SEASON"] == start for r in rows) >= CBB_MIN_GAMES_FOR_SKIP:
+            continue
+        try:
+            sched = team_schedule(sport, t["id"], ss)
+        except RuntimeError:
+            continue
+        sched = sched[sched["completed"] & (sched["date"].dt.normalize() < when)]
+        all_boxes = _parallel(lambda gid: espn_box(sport, gid), sched["id"])
+        for g, bx in zip(sched.itertuples(index=False), all_boxes):
+            if isinstance(bx, Exception):
+                continue
+            box = bx.get(t["id"], [])
+            if not box:
+                continue
+            lineups[g.id] = [r["name"] for r in box if not r["dnp"] and _bb_values(r)["MIN"] > 0]
+            hit = _name_match(pd.Series([r["name"] for r in box]), player)
+            if not hit.any():
+                continue
+            r = box[int(np.flatnonzero(hit.values)[0])]
+            v = _bb_values(r)
+            if r["dnp"] or v["MIN"] <= 0:
+                continue
+            rows.append({"GAME_DATE": g.date, "SEASON": ss, "GAME_KEY": g.id, "OPP": g.opp,
+                         "OPP_ID": g.opp_id, "HOME": g.home, "USAGE": v["MIN"],
+                         "TARGET": sum(v[c] for c in BB_STATS[stat]),
+                         "STARTER": int(bool(r.get("starter"))), "POS": r.get("pos", "")})
+    if not rows:
+        raise ValueError(f"No games found for {player} with {t['name']}.")
+    logs = pd.DataFrame(rows).sort_values("GAME_DATE").reset_index(drop=True)
+    pairs = list(dict.fromkeys(zip(logs["OPP_ID"], logs["SEASON"])))
+    vals = dict(zip(pairs, _parallel(lambda ps: _allowed(sport, ps[0], ps[1]), pairs)))
+    logs["OPP_STR"] = [v if not isinstance(v := vals.get((o, s_)), Exception) else np.nan
+                       for o, s_ in zip(logs["OPP_ID"], logs["SEASON"])]
+
+    def played_keys(name):
+        return {gid for gid, names in lineups.items()
+                if len(names) and _name_match(pd.Series(names), name).any()}
+
+    def opp_now(opp_team, query):
+        tid = opp_team["id"] if opp_team else (espn_team(sport, query) or {}).get("id")
+        return _allowed(sport, tid, start)
+
+    return {"logs": logs.drop(columns="OPP_ID"), "team": t["abbr"] or t["name"], "team_obj": t,
+            "current_season": start, "played_keys": played_keys, "opp_now": opp_now}
+
+
+def load_nba(player, stat, team=None, date=None):
+    return load_basketball("NBA", player, stat, team, date)
+
+
+def load_cbb(player, stat, team=None, date=None):
+    if not team:
+        raise ValueError("College basketball needs team='School' (e.g. team='Duke').")
+    return load_basketball("CBB", player, stat, team, date)
+
+
+NFL_STATS = {
+    "PASS_YDS": ["passing_yards"], "PASS_TD": ["passing_tds"],
+    "PASS_ATT": ["attempts"], "COMP": ["completions"],
+    "INT": ["passing_interceptions|interceptions"],
+    "RUSH_YDS": ["rushing_yards"], "RUSH_ATT": ["carries"], "RUSH_TD": ["rushing_tds"],
+    "REC": ["receptions"], "REC_YDS": ["receiving_yards"], "TARGETS": ["targets"],
+    "REC_TD": ["receiving_tds"],
+    "RUSH_REC_YDS": ["rushing_yards", "receiving_yards"],
+    "PASS_RUSH_YDS": ["passing_yards", "rushing_yards"],
+}
+
+
+def _pick_col(df, spec):
+    for name in spec.split("|"):
+        if name in df.columns:
+            return name
+    raise KeyError(f"Column {spec} not in data")
+
+
+def _nfl_data(seasons):
+    key = ("nfl", tuple(seasons))
+    if key not in _cache:
+        import nflreadpy as nfl
+        stats = _retry(lambda: nfl.load_player_stats(seasons, summary_level="week"))
+        sched = _retry(lambda: nfl.load_schedules(seasons))
+        stats = stats.to_pandas() if hasattr(stats, "to_pandas") else stats
+        sched = sched.to_pandas() if hasattr(sched, "to_pandas") else sched
+        _cache[key] = (stats, sched)
+    return _cache[key]
+
+
+def _nfl_target(df, stat):
+    cols = [_pick_col(df, c) for c in NFL_STATS[stat]]
+    return df[cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1)
+
+
+def load_nfl(player, stat, team=None, date=None):
+    start = _season_start(date)
+    stats, sched = _nfl_data([start - 2, start - 1, start])
+    team_col = _pick_col(stats, "team|recent_team")
+    name_col = _pick_col(stats, "player_display_name|player_name")
+    rows = stats[_name_match(stats[name_col], player)].copy()
+    if rows.empty:
+        raise ValueError(f"No NFL player named '{player}'.")
+    rows = rows[rows["player_id"] == rows.sort_values(["season", "week"])["player_id"].iloc[-1]]
+    rows = rows.sort_values(["season", "week"])
+    position = rows["position"].iloc[-1]
+    my_team = rows[team_col].iloc[-1]
+
+    # defense vs position: what each defense allowed to this position in EARLIER weeks
+    s = stats[stats["position"] == position].copy()
+    s["T"] = _nfl_target(s, stat)
+    wk = s.groupby(["season", "week", "opponent_team"], as_index=False)["T"].sum().sort_values(["season", "week"])
+    wk["ALLOWED"] = wk.groupby(["season", "opponent_team"])["T"].transform(lambda x: x.shift(1).expanding().mean())
+    rows = rows.merge(wk[["season", "week", "opponent_team", "ALLOWED"]],
+                      on=["season", "week", "opponent_team"], how="left")
+
+    sc = sched[["season", "week", "gameday", "home_team", "away_team"]]
+    home = rows.merge(sc, left_on=["season", "week", team_col], right_on=["season", "week", "home_team"], how="left")
+    away = rows.merge(sc, left_on=["season", "week", team_col], right_on=["season", "week", "away_team"], how="left")
+    is_home = home["home_team"].notna().values
+    gameday = pd.Series(np.where(is_home, home["gameday"], away["gameday"]))
+    fallback = pd.to_datetime(rows["season"].astype(str) + "-09-05") + pd.to_timedelta((rows["week"] - 1) * 7, unit="D")
+    dates = pd.to_datetime(gameday, errors="coerce").fillna(fallback)
+    usage_cols = [c for c in ("attempts", "carries", "targets") if c in rows.columns]
+    out = pd.DataFrame({
+        "GAME_DATE": dates.values, "SEASON": rows["season"].values,
+        "GAME_KEY": (rows["season"].astype(str) + "-" + rows["week"].astype(str)).values,
+        "OPP": rows["opponent_team"].values, "HOME": is_home.astype(int),
+        "USAGE": rows[usage_cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1).values,
+        "TARGET": _nfl_target(rows, stat).values, "OPP_STR": rows["ALLOWED"].values,
+        "SHARE": pd.to_numeric(rows["target_share"], errors="coerce").values if "target_share" in rows.columns
+        else np.nan})
+
+    def played_keys(name):
+        tm = stats[_name_match(stats[name_col], name) & (stats["season"] == start) & (stats[team_col] == my_team)]
+        return set(tm["season"].astype(str) + "-" + tm["week"].astype(str))
+
+    def opp_now(opp_team, query):
+        abbr = (opp_team["abbr"] if opp_team else str(query)).upper()
+        canon = TO_ESPN.get(abbr, abbr)
+        opp = ESPN_TO_NFLV.get(canon, canon)
+        per = wk[wk["opponent_team"] == opp].groupby(["season", "week"])["T"].sum()
+        this = per[per.index.get_level_values(0) == start]
+        use = this if len(this) >= 3 else per.tail(8)
+        return float(use.mean()) if len(use) else np.nan
+
+    def opp_rank(opp_team, query):
+        abbr = (opp_team["abbr"] if opp_team else str(query)).upper()
+        canon = TO_ESPN.get(abbr, abbr)
+        opp = ESPN_TO_NFLV.get(canon, canon)
+        this = wk[wk["season"] == start].groupby("opponent_team")["T"].mean().sort_values(ascending=False)
+        if opp not in this.index:
+            return None
+        return int(list(this.index).index(opp)) + 1, len(this)
+
+    return {"logs": out, "team": my_team, "current_season": start, "opp_rank": opp_rank,
+            "played_keys": played_keys, "opp_now": opp_now, "position": position}
+
+
+CFB_STATS = {
+    "PASS_YDS": ["pass_yds"], "PASS_TD": ["pass_td"], "PASS_ATT": ["pass_att"],
+    "COMP": ["comp"], "RUSH_YDS": ["rush_yds"], "RUSH_ATT": ["rush_att"],
+    "RUSH_TD": ["rush_td"], "REC": ["rec"], "REC_YDS": ["rec_yds"], "REC_TD": ["rec_td"],
+    "RUSH_REC_YDS": ["rush_yds", "rec_yds"], "PASS_RUSH_YDS": ["pass_yds", "rush_yds"],
+}
+_CFB_MAP = {("passing", "YDS"): "pass_yds", ("passing", "TD"): "pass_td",
+            ("rushing", "YDS"): "rush_yds", ("rushing", "CAR"): "rush_att",
+            ("rushing", "TD"): "rush_td", ("receiving", "REC"): "rec",
+            ("receiving", "YDS"): "rec_yds", ("receiving", "TD"): "rec_td"}
+
+
+def _cfbd(path, **params):
+    key = os.environ.get("CFBD_API_KEY")
+    if not key:
+        raise RuntimeError("College football needs a free key from collegefootballdata.com/key — "
+                           "then run: os.environ['CFBD_API_KEY'] = 'your key'")
+    return _get_json(f"https://api.collegefootballdata.com{path}", params,
+                     headers={"Authorization": f"Bearer {key}"}, ttl_hours=6)
+
+
+def load_cfb(player, stat, team=None, date=None):
+    if not team:
+        raise ValueError("College football needs team='School' (e.g. team='Alabama').")
+    start = _season_start(date)
+    out = []
+    for year in (start - 2, start - 1, start):
+        for stype in ("regular", "postseason"):
+            try:
+                games = _cfbd("/games", year=year, team=team, seasonType=stype)
+                box = _cfbd("/games/players", year=year, team=team, seasonType=stype)
+            except RuntimeError as err:
+                if "key" in str(err):
+                    raise
+                continue
+            dates = {g.get("id"): g.get("startDate") or g.get("start_date") for g in games}
+            for g in box:
+                sides = g.get("teams", [])
+                mine = [t for t in sides if (t.get("team") or t.get("school")) == team]
+                other = [t for t in sides if (t.get("team") or t.get("school")) != team]
+                if not mine:
+                    continue
+                line = {k: 0.0 for k in _CFB_MAP.values()} | {"pass_att": 0.0, "comp": 0.0}
+                found = False
+                for cat in mine[0].get("categories", []):
+                    for typ in cat.get("types", []):
+                        for a in typ.get("athletes", []):
+                            if not _name_match(pd.Series([a.get("name", "")]), player).iloc[0]:
+                                continue
+                            found = True
+                            label = (cat.get("name"), typ.get("name"))
+                            if label == ("passing", "C/ATT"):
+                                c, _, att = str(a.get("stat", "0/0")).partition("/")
+                                line["comp"], line["pass_att"] = _num(c) or 0.0, _num(att) or 0.0
+                            elif label in _CFB_MAP:
+                                v = _num(a.get("stat"))
+                                line[_CFB_MAP[label]] = 0.0 if np.isnan(v) else v
+                if found:
+                    line.update({
+                        "GAME_DATE": pd.to_datetime(dates.get(g.get("id")), utc=True, errors="coerce"),
+                        "SEASON": year, "GAME_KEY": str(g.get("id")),
+                        "OPP": (other[0].get("team") or other[0].get("school")) if other else "?",
+                        "HOME": int(mine[0].get("homeAway") == "home")})
+                    out.append(line)
+    if not out:
+        raise ValueError(f"No games found for {player} at {team}. Check both spellings.")
+    df = pd.DataFrame(out)
+    df["GAME_DATE"] = df["GAME_DATE"].dt.tz_convert(None)
+    df["USAGE"] = df["pass_att"] + df["rush_att"] + df["rec"]
+    df["TARGET"] = df[CFB_STATS[stat]].sum(axis=1)
+    df["OPP_STR"] = np.nan  # filled from ESPN results in analyze()
+    logs = df[["GAME_DATE", "SEASON", "GAME_KEY", "OPP", "HOME", "USAGE", "TARGET", "OPP_STR"]]
+    return {"logs": logs, "team": team, "current_season": start,
+            "played_keys": lambda name: None, "opp_now": None}
+
+
+SPORTS = {"NBA": (BB_STATS, load_nba), "NFL": (NFL_STATS, load_nfl),
+          "CFB": (CFB_STATS, load_cfb), "CBB": (BB_STATS, load_cbb)}
+STATS = {sport: list(s) for sport, (s, _) in SPORTS.items()}
+
+SCORING_STATS = {"PTS", "PRA", "PR", "PA", "3PM", "PASS_YDS", "PASS_TD", "REC_YDS", "REC",
+                 "TARGETS", "REC_TD", "RUSH_TD", "RUSH_REC_YDS", "PASS_RUSH_YDS"}
+PASS_GAME = {"PASS_YDS", "PASS_TD", "PASS_ATT", "COMP", "REC", "REC_YDS", "TARGETS", "REC_TD"}
+RUSH_GAME = {"RUSH_YDS", "RUSH_ATT", "RUSH_TD"}
+MIXED_GAME = {"RUSH_REC_YDS", "PASS_RUSH_YDS"}
+
+
+# ----- health: his OWN injury. Kept outside the adjustment cap on purpose —
+# a hurt player can fall well short of his normal numbers.
+STATUS_CUT = {"questionable": 0.90, "game-time decision": 0.90, "day-to-day": 0.93, "probable": 0.97}
+LOWER_BODY = ("knee", "ankle", "foot", "hamstring", "calf", "achilles", "quad", "groin", "hip", "thigh",
+              "toe", "heel", "shin", "plantar", "adductor", "patella", "meniscus", "acl", "mcl", "leg")
+HANDS_ARMS = ("wrist", "hand", "finger", "thumb", "elbow", "shoulder", "forearm")
+CORE_HEAD = ("back", "rib", "oblique", "abdominal", "neck", "concussion", "head", "chest")
+JUMP_STATS = {"REB", "BLK", "STOCKS", "RA", "PR", "PRA"}
+SHOT_STATS = {"PTS", "3PM", "PA", "PR", "PRA"}
+HEALTH_FLOOR = 0.60
+
+
+MILD_WORDS = ("sore", "tight", "contusion", "bruise", "stiff", "illness", "sick", "flu", "cold", "rest",
+              "maintenance", "management", "personal")
+MODERATE_WORDS = ("sprain", "strain", "inflammation", "tendinitis", "tendonitis", "tendinopathy",
+                  "impingement", "grade 1", "bone bruise", "spasm")
+SEVERE_WORDS = ("tear", "torn", "fracture", "broken", "surgery", "grade 2", "grade 3", "dislocat",
+                "stress reaction", "rupture", "concussion")
+
+
+def injury_severity(text):
+    """How bad it sounds, from the report's own words: (multiplier, word)."""
+    t = str(text or "").lower()
+    for words, mult in ((SEVERE_WORDS, 1.5), (MODERATE_WORDS, 1.0), (MILD_WORDS, 0.6)):
+        hit = next((w for w in words if w in t), None)
+        if hit:
+            return mult, hit
+    return 1.0, None
+
+
+def injury_factors(sport, stat, status, text, severity=1.0):
+    """How much an injury should cut THIS stat. severity scales every cut
+    (0.5 = he's clearly fine, 1.5 = sounds serious). Returns [(label, factor)]."""
+    st, t = str(status or "").lower(), str(text or "").lower()
+    raw = []
+    if st in STATUS_CUT:
+        raw.append((f"listed {status} — may be limited or leave early", STATUS_CUT[st]))
+    elif st and st not in ("active", "available"):
+        raw.append((f"listed {status}", 0.95))
+    if not raw:
+        return raw
+    part = next((w for w in LOWER_BODY if w in t), None)
+    hand = next((w for w in HANDS_ARMS if w in t), None)
+    core = next((w for w in CORE_HEAD if w in t), None)
+    if sport in ("NBA", "CBB"):
+        if part:
+            f = 0.88 if stat in JUMP_STATS else 0.94 if stat in SHOT_STATS else 0.96
+            raw.append((f"{part} injury — {'hurts jumping (boards/blocks)' if stat in JUMP_STATS else 'hurts movement'}", f))
+        elif hand:
+            raw.append((f"{hand} injury — hurts shooting/handling", 0.93 if stat in SHOT_STATS else 0.97))
+        elif core:
+            raw.append((f"{core} injury", 0.95))
+    else:
+        if part:
+            f = 0.88 if stat in RUSH_GAME | {"REC", "REC_YDS", "TARGETS", "REC_TD", "RUSH_REC_YDS"} else 0.95
+            raw.append((f"{part} injury — hurts cutting/speed", f))
+        elif hand:
+            f = 0.90 if stat in {"PASS_YDS", "PASS_TD", "COMP", "PASS_ATT", "PASS_RUSH_YDS"} else 0.93
+            raw.append((f"{hand} injury — hurts throwing/catching", f))
+        elif core:
+            raw.append((f"{core} injury", 0.93))
+    return [(label, float(max(0.5, 1 - (1 - f) * severity))) for label, f in raw]
+
+
+# ======================================================= PLAYER MODEL =====
+
+def build_features(logs):
+    """One row per game, using only games BEFORE it."""
+    df = logs.dropna(subset=["GAME_DATE"]).sort_values("GAME_DATE").reset_index(drop=True)
+    df["USAGE"] = pd.to_numeric(df["USAGE"], errors="coerce").fillna(0)
+    prev = df["TARGET"].shift(1)
+    df["avg_last5"] = prev.rolling(5, min_periods=1).mean()
+    df["avg_last10"] = prev.rolling(10, min_periods=1).mean()
+    df["avg_season"] = (df.groupby("SEASON")["TARGET"].transform(lambda s: s.shift(1).expanding().mean())
+                        .fillna(df["avg_last10"]))
+    uprev = df["USAGE"].shift(1)
+    df["usage_last5"] = uprev.rolling(5, min_periods=1).mean()
+    df["usage_season"] = (df.groupby("SEASON")["USAGE"].transform(lambda s: s.shift(1).expanding().mean())
+                          .fillna(df["usage_last5"]))
+    # production per minute (or per touch) — separates role from efficiency
+    rate = (df["TARGET"] / df["USAGE"].where(df["USAGE"] > 0)).shift(1)
+    df["rate_last10"] = rate.rolling(10, min_periods=1).mean()
+    df["rate_season"] = (rate.groupby(df["SEASON"]).transform(lambda s: s.expanding().mean())
+                         .fillna(df["rate_last10"]))
+    df["rest_days"] = df["GAME_DATE"].diff().dt.days.clip(upper=14).fillna(7)
+    df["home"] = df["HOME"]
+    df["opp_str"] = pd.to_numeric(df["OPP_STR"], errors="coerce")
+    df["opp_str"] = df["opp_str"].fillna(df["opp_str"].mean()).fillna(0)
+    return df, df.iloc[1:].reset_index(drop=True)
+
+
+def _predict(train, row, parts=False):
+    """Three estimates, blended:
+       1. machine learning on his games (recent games weighted more)
+       2. a simple weighted average of recent form
+       3. his production per minute/touch × his expected minutes/touches"""
+    r = row.iloc[0]
+    simple = 0.5 * r["avg_last5"] + 0.3 * r["avg_last10"] + 0.2 * r["avg_season"]
+    ml = np.nan
+    if len(train) >= 30:
+        n = len(train)
+        wts = 0.5 ** ((n - 1 - np.arange(n)) / RECENCY_HALF_LIFE)
+        model = GradientBoostingRegressor(n_estimators=150, max_depth=2, learning_rate=0.05,
+                                          subsample=0.8, min_samples_leaf=10, random_state=7)
+        model.fit(train[FEATURES], train["TARGET"], sample_weight=wts)
+        ml = float(model.predict(row[FEATURES])[0])
+        ml = float(np.clip(ml, 0.6 * simple, 1.5 * simple + 1))   # no wild extrapolation
+        w = min(0.6, n / 150)   # more history -> trust the ML more
+        base = w * ml + (1 - w) * simple
+        resid = train["TARGET"] - model.predict(train[FEATURES])
+        swing = float(train["TARGET"].tail(20).std()) * 0.9
+        spread = max(float(resid.std()) * 1.15, swing, 0.5)
+    else:
+        base = simple
+        spread = max(float(train["TARGET"].tail(15).std()), 0.5) if len(train) > 1 else max(simple * 0.35, 0.5)
+    rate_model = np.nan
+    if r.get("usage_last5", 0) > 0 and r.get("usage_season", 0) > 0 and r.get("rate_season", 0) > 0:
+        rate = 0.6 * r["rate_last10"] + 0.4 * r["rate_season"]
+        use = 0.6 * r["usage_last5"] + 0.4 * r["usage_season"]
+        rate_model = float(rate * use)
+    mean = base if np.isnan(rate_model) else 0.6 * base + 0.4 * rate_model
+    spread = max(spread, 0.25 * max(mean, 0.0))   # real games never swing less than this
+    mean = max(mean, 0.0)
+    if parts:
+        return mean, spread, {"ml": ml, "simple": simple, "rate": rate_model}
+    return mean, spread
+
+
+def sim_draws(mean, spread, n=SIMULATIONS, seed=11):
+    """Whole-number game outcomes. Low counts use a negative binomial (Poisson with
+    extra spread when his games swing more than Poisson allows); bigger numbers a
+    rounded normal."""
+    rng = np.random.default_rng(seed)
+    mean = max(mean, 0.01)
+    var = max(spread, 0.01) ** 2
+    if mean < 8:
+        if var > mean * 1.05:
+            r_ = mean ** 2 / (var - mean)
+            return rng.negative_binomial(r_, r_ / (r_ + mean), n)
+        return rng.poisson(mean, n)
+    return np.round(np.clip(rng.normal(mean, spread, n), 0, None))
+
+
+def line_probs(draws, line):
+    """(over, under, push). A push only happens on whole-number lines."""
+    over = float((draws > line).mean())
+    push = float((draws == line).mean())
+    return over, 1 - over - push, push
+
+
+def simulate(mean, spread, line, n=SIMULATIONS, seed=11):
+    """Chance of OVER given the leg doesn't push (Underdog drops pushed legs)."""
+    o, u, _ = line_probs(sim_draws(mean, spread, n, seed), line)
+    return o / (o + u) if o + u > 0 else 0.5
+
+
+def backtest(feats, games=25):
+    """Walk forward: train only on earlier games, project, grade vs a stand-in line
+    (his 10-game average rounded to .5, since old lines aren't free)."""
+    out = []
+    for i in range(max(30, len(feats) - games), len(feats)):
+        train, row = feats.iloc[:i], feats.iloc[[i]]
+        mean, spread = _predict(train, row)
+        line = np.floor(row["avg_last10"].iloc[0] * 2) / 2 + 0.5
+        mean = (1 - PROP_MARKET_WEIGHT) * mean + PROP_MARKET_WEIGHT * line
+        p = _calibrate(simulate(mean, spread, line))
+        actual = row["TARGET"].iloc[0]
+        out.append({"correct": (actual > line) == (p >= 0.5),
+                    "confident": max(p, 1 - p) >= BREAK_EVEN["2-pick power"],
+                    "error": abs(actual - mean)})
+    return pd.DataFrame(out)
+
+
+def _with_without(data, logs, name, per_minute=False):
+    """His number when a teammate sat vs played, this season.
+    Returns (ratio, games without, share of his last 10 games already without him)."""
+    played = data["played_keys"](name)
+    if played is None:
+        return None
+    cur = logs[logs["SEASON"] == data["current_season"]].sort_values("GAME_DATE")
+    if per_minute:   # removes noise from games he played limited minutes
+        cur = cur[pd.to_numeric(cur["USAGE"], errors="coerce") > 5]
+        val = cur["TARGET"] / pd.to_numeric(cur["USAGE"], errors="coerce")
+    else:
+        val = cur["TARGET"]
+    absent = ~cur["GAME_KEY"].astype(str).isin(played)
+    n_abs, n_pre = int(absent.sum()), int((~absent).sum())
+    if n_abs < 3 or n_pre < 5:
+        return None
+    with_ = val[~absent].mean()
+    if not with_ or with_ <= 0:
+        return None
+    recent_missed = float(absent.tail(10).mean())
+    return float(val[absent].mean() / with_), n_abs, recent_missed
+
+
+def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game_date=None,
+            teammates_out=None, show_backtest=True, quiet=False):
+    """
+    sport:          "NBA", "NFL", "CFB" or "CBB"
+    player:         full name, e.g. "Ty Jerome"
+    stat:           see STATS (e.g. PTS, REB, PRA, PASS_YDS, REC_YDS, RUSH_REC_YDS)
+    line:           the Underdog line, e.g. 24.5
+    opponent/home:  optional — found automatically from the schedule when possible
+    team:           college only, the player's school ("Alabama", "Duke")
+    game_date:      "2026-12-01" (default today)
+    teammates_out:  ["Name", ...] to override the injury report
+    """
+    fresh_memory()
+    sport, stat = sport.upper(), stat.upper()
+    if sport not in SPORTS:
+        raise ValueError(f"Sport must be one of {list(SPORTS)}")
+    stats_map, loader = SPORTS[sport]
+    if stat not in stats_map:
+        raise ValueError(f"{sport} stats: {list(stats_map)}")
+    when = _day(game_date)
+    say = (lambda *a, **k: None) if quiet else print
+
+    data = loader(player, stat, team=team, date=when)
+    logs = data["logs"].copy()
+    logs = logs[pd.to_datetime(logs["GAME_DATE"]).dt.normalize() < when]   # only games before this one
+    my_team = team or data["team"]
+
+    # --- find the game: opponent, home/away, odds, venue
+    g, side, notes = None, None, []
+    try:
+        g, side = find_game(sport, when, my_team, opponent)
+    except RuntimeError as err:
+        notes.append(f"schedule lookup failed ({err})")
+    if g is not None:
+        other = "away" if side == "home" else "home"
+        if opponent is None:
+            opponent = g[other]["abbr"] or g[other]["name"]
+        if home is None:
+            home = side == "home" and not g["neutral"]
+    if opponent is None or home is None:
+        raise ValueError("Couldn't find his game on that date — pass opponent= and home=.")
+
+    # --- opponent strength
+    other_team = g[other] if g is not None else None
+    if data["opp_now"] is not None:
+        opp_now = data["opp_now"](other_team, opponent)
+    else:   # college football: opponent's points allowed, from ESPN
+        logs["OPP_STR"] = [_allowed_by_name(sport, o, s) for o, s in zip(logs["OPP"], logs["SEASON"])]
+        tid = other_team["id"] if other_team else (espn_team(sport, opponent) or {}).get("id")
+        opp_now = _allowed(sport, tid, data["current_season"]) if tid else np.nan
+
+    hist, feats = build_features(logs)
+    if len(hist) < 3:
+        raise ValueError("Fewer than 3 games on record — not enough to say anything.")
+    if np.isnan(opp_now):
+        opp_now = float(feats["opp_str"].mean()) if len(feats) else 0.0
+    cs = hist[hist["SEASON"] == hist["SEASON"].iloc[-1]]
+    cur_vals = cs["TARGET"]
+    up = {"avg_last5": hist["TARGET"].tail(5).mean(), "avg_last10": hist["TARGET"].tail(10).mean(),
+          "avg_season": cur_vals.mean(), "usage_last5": hist["USAGE"].tail(5).mean(),
+          "usage_season": cs["USAGE"].mean(),
+          "rest_days": min((when - hist["GAME_DATE"].iloc[-1]).days, 14),
+          "home": int(home), "opp_str": opp_now}
+    rate_all = (hist["TARGET"] / hist["USAGE"].where(hist["USAGE"] > 0))
+    up["rate_last10"] = rate_all.tail(10).mean()
+    up["rate_season"] = (cs["TARGET"] / cs["USAGE"].where(cs["USAGE"] > 0)).mean()
+    upcoming = pd.DataFrame([up])
+    base_mean, spread, parts = _predict(feats, upcoming, parts=True)
+
+    # ------------------------------------------------------------ context
+    team_info = g[side] if g is not None else None
+    inj_team = _team_injuries(sport, team_info) if team_info else pd.DataFrame(
+        columns=["player", "status", "detail", "body", "date", "pos"])
+    me = inj_team[_name_match(inj_team["player"], player)] if len(inj_team) else inj_team
+    status = me["status"].iloc[0] if len(me) else ""
+    inj_text = (str(me["detail"].iloc[0]) + " " + str(me["body"].iloc[0])) if len(me) else ""
+    inj_date = pd.to_datetime(me["date"].iloc[0], errors="coerce") if len(me) else pd.NaT
+    returning = str(status).lower() in ("questionable", "probable", "day-to-day", "game-time decision", "available")
+
+    # has his team played without him lately? (his log only shows games he played)
+    missed, last_played = 0, pd.Timestamp(hist["GAME_DATE"].iloc[-1]).normalize()
+    if team_info:
+        try:
+            sc_ = team_schedule(sport, team_info["id"], _season_start(when))
+            lag = pd.Timedelta(days=3 if sport in ("NFL", "CFB") else 0)   # football stats post late
+            done_ = sc_[sc_["completed"] & (sc_["date"].dt.normalize() < when - lag)]
+            missed = int((done_["date"].dt.normalize() > last_played).sum())
+        except Exception:  # noqa: BLE001
+            missed = 0
+
+    # ------------------------------------------------- game adjustments (capped)
+    adj = []
+    outs = list(teammates_out) if teammates_out else (
+        inj_team[inj_team["status"].str.lower().isin(["out", "doubtful"])]["player"].tolist() if len(inj_team) else [])
+    outs = [o for o in outs if not _name_match(pd.Series([o]), player).iloc[0]]
+    tm_detail, tm_f = [], 1.0
+    for name in outs[:6]:
+        try:
+            ww = _with_without(data, logs, name, per_minute=sport in ("NBA", "CBB"))
+        except Exception:  # noqa: BLE001
+            ww = None
+        if not ww:
+            continue
+        ratio, n, recent_missed = ww
+        weight = n / (n + 10) * (1 - recent_missed)
+        f = 1 + (ratio - 1) * weight
+        tm_f *= f
+        tm_detail.append(f"{name}: {ratio - 1:+.0%} in {n} g without, out for "
+                         f"{recent_missed:.0%} of his last 10 → counts {f - 1:+.1%}")
+    if tm_detail:
+        capped = float(np.clip(tm_f, *TEAMMATE_CAP))
+        if abs(capped - 1) >= 0.005:
+            adj.append(("teammates out (combined" + (", capped)" if capped != tm_f else ")"), capped))
+
+    team_spread = np.nan
+    if g is not None and not np.isnan(g["home_spread"]):
+        team_spread = g["home_spread"] if side == "home" else -g["home_spread"]
+    has_vegas = g is not None and not np.isnan(g["total_line"]) and not np.isnan(team_spread)
+    implied = avg_pts = np.nan
+    if has_vegas:
+        implied = g["total_line"] / 2 - team_spread / 2
+        avg_pts = _scored(sport, team_info["id"], _season_start(when))
+        if not np.isnan(avg_pts) and avg_pts > 0:
+            k = 0.5 if stat in ("PTS", "3PM") else 0.3 if stat in SCORING_STATS else 0.0
+            if k:
+                f = float(np.clip((implied / avg_pts) ** k, 0.88, 1.12))
+                adj.append((f"Vegas: team implied {implied:.1f} vs avg {avg_pts:.1f}", f))
+
+    # matchup: what this opponent allows in THIS stat (basketball: from box scores)
+    match_info = {}
+    my_pos = ""
+    if "POS" in hist.columns:
+        pos_recent = hist["POS"].astype(str).tail(10)
+        pos_recent = pos_recent[pos_recent != ""]
+        if len(pos_recent):
+            my_pos = pos_group(pos_recent.mode().iloc[0])
+    if sport in ("NBA", "CBB") and other_team is not None:
+        try:
+            ss_ = _season_start(when)
+            prof_op = team_profile(sport, other_team["id"], ss_, when)
+            prof_me = team_profile(sport, team_info["id"], ss_, when)
+            lg = league_avg(sport)
+            if prof_op and lg:
+                allowed_ = _stat_total(prof_op["allowed"], stat)
+                league_ = _stat_total(lg, stat)
+                n_ = prof_op["n"]
+                who = ""
+                # defense vs HIS position (guards / forwards / centers) when there's enough data
+                if my_pos and prof_op.get("allowed_pos", {}).get(my_pos):
+                    ap = prof_op["allowed_pos"][my_pos]
+                    lp = league_avg_pos(sport, my_pos)
+                    if lp and ap.get("n", 0) >= 8 and _stat_total(lp, stat) > 0:
+                        allowed_, league_, n_ = _stat_total(ap, stat), _stat_total(lp, stat), ap["n"]
+                        who = {"G": " to guards", "F": " to forwards", "C": " to centers"}[my_pos]
+                if league_ > 0:
+                    raw_ = allowed_ / league_
+                    k = 0.35 if (stat in ("PTS", "PA", "PR", "PRA") and adj and adj[-1][0].startswith("Vegas")) else 0.6
+                    shrink = n_ / (n_ + 8)
+                    f = float(np.clip(1 + (raw_ ** k - 1) * shrink, 0.9, 1.1))
+                    match_info = {"allowed": allowed_, "league": league_, "raw": raw_, "n": n_, "who": who}
+                    if abs(f - 1) >= 0.005:
+                        adj.append((f"matchup: {opponent} allows {allowed_:.1f} {stat}{who}/game vs league {league_:.1f}", f))
+                if prof_me and lg.get("POSS"):
+                    exp_pace = (prof_me["pace"] + prof_op["pace"]) / 2
+                    match_info["pace"] = exp_pace / lg["POSS"]
+                    if stat not in SCORING_STATS or stat in ("REB", "AST"):
+                        f = float(np.clip(1 + (match_info["pace"] - 1) * 0.5, 0.95, 1.05))
+                        if abs(f - 1) >= 0.005:
+                            adj.append((f"pace: {'fast' if f > 1 else 'slow'} game expected "
+                                        f"({match_info['pace']:.0%} of league pace)", f))
+        except Exception:  # noqa: BLE001
+            pass
+    elif sport == "NFL" and feats["opp_str"].mean() > 0 and opp_now > 0:
+        raw_ = opp_now / float(feats["opp_str"].mean())
+        f = float(np.clip(raw_ ** 0.5, 0.92, 1.08))
+        if abs(f - 1) >= 0.005:
+            adj.append((f"matchup: defense allows {opp_now:.1f} to his position (his usual {feats['opp_str'].mean():.1f})", f))
+    elif sport == "CFB" and feats["opp_str"].mean() > 0 and opp_now > 0:
+        f = float(np.clip((opp_now / float(feats["opp_str"].mean())) ** 0.3, 0.94, 1.06))
+        if abs(f - 1) >= 0.005:
+            adj.append((f"matchup: {opponent} allows {opp_now:.1f} pts (his usual opponents {feats['opp_str'].mean():.1f})", f))
+
+    if sport in ("NBA", "CBB") and not np.isnan(team_spread):
+        big, huge = (11, 15) if sport == "NBA" else (15, 20)
+        if up["usage_last5"] >= 28 and abs(team_spread) >= big:
+            adj.append((f"blowout risk (spread {team_spread:+.1f}), starter sits late",
+                        0.93 if abs(team_spread) >= huge else 0.96))
+
+    wx = None
+    if sport in OUTDOOR_SPORTS:
+        if not np.isnan(team_spread) and abs(team_spread) >= 7:
+            fav = team_spread < 0
+            gs = {"pass": 0.97 if fav else 1.05, "rush": 1.05 if fav else 0.94}
+            f = gs["pass"] if stat in PASS_GAME else gs["rush"] if stat in RUSH_GAME else \
+                (gs["pass"] + gs["rush"]) / 2 if stat in MIXED_GAME else 1.0
+            if f != 1.0:
+                adj.append((f"game script ({'favored' if fav else 'underdog'} by {abs(team_spread):.1f})", f))
+        wx = football_weather(g)
+        wf = weather_factors(wx)
+        f = wf["pass"] if stat in PASS_GAME else wf["rush"] if stat in RUSH_GAME else \
+            (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
+        if wf["notes"] and f != 1.0:
+            adj.append(("weather: " + ", ".join(wf["notes"]), f))
+
+    if sport in ("NBA", "CBB") and up["rest_days"] <= 1:
+        adj.append(("back-to-back (tired legs)", 0.97))
+
+    raw_f = float(np.prod([f for _, f in adj])) if adj else 1.0
+    lo, hi = TOTAL_ADJ_CAP[sport]
+    total_f = float(np.clip(raw_f, lo, hi))
+
+    # ------------------------------------------------- health (NOT capped)
+    sev, sev_word = injury_severity(inj_text)
+    sev_notes = []
+    if sev_word:
+        sev_notes.append(f"report says '{sev_word}' → {'mild' if sev < 1 else 'serious' if sev > 1 else 'moderate'}")
+    if status and not pd.isna(inj_date):
+        since = cs[cs["GAME_DATE"] >= inj_date.normalize()]
+        before = cs[cs["GAME_DATE"] < inj_date.normalize()]
+        days_on = (when - inj_date.normalize()).days
+        if len(since) >= 2 and len(before) >= 3 and before["TARGET"].mean() > 0:
+            perf = since["TARGET"].mean() / before["TARGET"].mean()
+            perf = 1 + (perf - 1) * len(since) / (len(since) + 3)
+            if perf >= 0.95:
+                sev *= 0.5
+                sev_notes.append(f"has played {len(since)} games since it was reported at {perf:.0%} of normal → "
+                                 "probably fine")
+            elif perf < 0.85:
+                sev *= 1.25
+                sev_notes.append(f"only {perf:.0%} of normal in {len(since)} games since → clearly limited")
+        elif days_on <= 3 and len(since) == 0:
+            sev *= 1.15
+            sev_notes.append(f"fresh injury (reported {days_on} day(s) ago), no games since")
+    health = injury_factors(sport, stat, status, inj_text, sev)
+    u_cs = pd.to_numeric(cs["USAGE"], errors="coerce")
+    last2 = u_cs.tail(2).mean()
+    if (status or missed >= 1) and len(u_cs) >= 6 and u_cs.mean() > 0 and last2 / u_cs.mean() < 0.85:
+        drop = last2 / u_cs.mean()
+        health.append((f"{'minutes' if sport in ('NBA', 'CBB') else 'touches'} down {1 - drop:.0%} in his last 2 "
+                       "games — looks limited", float(max(0.75, 1 - (1 - drop) * 0.6))))
+    if missed >= 1 and (returning or missed == 1):
+        f = 0.95 if missed == 1 else 0.92 if missed <= 3 else 0.88
+        health.append((f"first game back after missing {missed} — minutes may be eased in", f))
+    health_f = float(max(HEALTH_FLOOR, np.prod([f for _, f in health]))) if health else 1.0
+    risky = str(status).lower() in STATUS_CUT and str(status).lower() != "probable"
+
+    # ------------------------------------------------- role change (not capped)
+    role = []
+    if "STARTER" in cs.columns and len(cs) >= 6 and cs["TARGET"].mean() > 0:
+        st_ = pd.to_numeric(cs["STARTER"], errors="coerce").fillna(0).astype(int)
+        starts, bench = cs[st_ == 1], cs[st_ == 0]
+        last2, share = int(st_.tail(2).sum()), float(st_.mean())
+        base_avg = cs["TARGET"].mean()
+        if last2 == 2 and share < 0.5 and len(starts) >= 2 and len(bench) >= 3:
+            ratio = starts["TARGET"].mean() / base_avg
+            f = float(np.clip(1 + (ratio - 1) * len(starts) / (len(starts) + 4), 0.8, 1.3))
+            if abs(f - 1) >= 0.01:
+                role.append((f"now starting (last 2 games) — he averages {starts['TARGET'].mean():.1f} as a starter "
+                             f"vs {base_avg:.1f} overall", f))
+        elif last2 == 0 and share > 0.5 and len(bench) >= 2 and len(starts) >= 3:
+            ratio = bench["TARGET"].mean() / base_avg
+            f = float(np.clip(1 + (ratio - 1) * len(bench) / (len(bench) + 4), 0.75, 1.2))
+            if abs(f - 1) >= 0.01:
+                role.append((f"moved to the bench (last 2 games) — he averages {bench['TARGET'].mean():.1f} off the "
+                             f"bench vs {base_avg:.1f} overall", f))
+    role_f = float(np.prod([f for _, f in role])) if role else 1.0
+
+    # ------------------------------------------------- final number + odds
+    model_mean = base_mean * total_f * health_f * role_f
+    mean = (1 - PROP_MARKET_WEIGHT) * model_mean + PROP_MARKET_WEIGHT * line
+    spread = spread * total_f * health_f * role_f * (1.15 if risky else 1.0)
+    draws = sim_draws(mean, spread)
+    o_, u_, push = line_probs(draws, line)
+    p_raw = o_ / (o_ + u_) if o_ + u_ > 0 else 0.5
+    p_over = _calibrate(p_raw)
+    side_pick, prob = ("OVER", p_over) if p_over >= 0.5 else ("UNDER", 1 - p_over)
+    raw_prob = p_raw if side_pick == "OVER" else 1 - p_raw
+    ladder = []
+    for d in (-2, -1, 0, 1, 2):
+        L = line + d
+        if L < 0:
+            continue
+        o2, u2, _ = line_probs(draws, L)
+        po = _calibrate(o2 / (o2 + u2)) if o2 + u2 > 0 else 0.5
+        ladder.append((L, po))
+
+    # ------------------------------------------------- the reasoning
+    recent = hist["TARGET"].tail(10)
+    vs = hist[hist["OPP"].astype(str).str.upper() == str(opponent).upper()]["TARGET"]
+    reasons, factor_keys = [], []
+
+    def why(tag, text, key=None):
+        reasons.append((tag, text))
+        if key and tag in ("OVER", "UNDER"):
+            factor_keys.append((key, tag))
+
+    def ou(x, margin=0.0):
+        return "OVER" if x > line + margin else "UNDER" if x < line - margin else "•"
+    unit = "min" if sport in ("NBA", "CBB") else "touches/targets"
+    l5 = hist["TARGET"].tail(5).mean()
+    why(ou(l5), f"Last 5 games: avg {l5:.1f} vs line {line}", "form")
+    why(ou(cur_vals.mean()), f"Season: avg {cur_vals.mean():.1f} over {len(cur_vals)} games", "season")
+    hits = int((recent > line).sum())
+    why("OVER" if hits >= 0.6 * len(recent) else "UNDER" if hits <= 0.4 * len(recent) else "•",
+        f"Went over {line} in {hits} of his last {len(recent)}", "hitrate")
+    u5, us = hist["USAGE"].tail(5).mean(), cs["USAGE"].mean()
+    if us > 0 and abs(u5 / us - 1) >= 0.08:
+        why("OVER" if u5 > us else "UNDER", f"Role {'growing' if u5 > us else 'shrinking'}: {unit} last 5 "
+                                            f"{u5:.1f} vs season {us:.1f}", "role")
+    if "SHARE" in hist.columns:
+        sh = pd.to_numeric(cs["SHARE"], errors="coerce").dropna()
+        if len(sh) >= 4 and sh.mean() > 0 and abs(sh.tail(3).mean() / sh.mean() - 1) >= 0.1:
+            why("OVER" if sh.tail(3).mean() > sh.mean() else "UNDER",
+                f"Target share last 3: {sh.tail(3).mean():.0%} vs season {sh.mean():.0%}", "role")
+    hv, av = cs[cs["HOME"] == 1]["TARGET"], cs[cs["HOME"] == 0]["TARGET"]
+    if len(hv) >= 3 and len(av) >= 3:
+        this = hv.mean() if home else av.mean()
+        why(ou(this), f"{'Home' if home else 'Road'} games this season: avg {this:.1f} "
+                      f"(home {hv.mean():.1f} / road {av.mean():.1f})", "homeaway")
+    if match_info.get("league"):
+        r_ = match_info["raw"]
+        why("OVER" if r_ > 1.03 else "UNDER" if r_ < 0.97 else "•",
+            f"Matchup: {opponent} allows {match_info['allowed']:.1f} {stat}{match_info.get('who', '')} per game vs league "
+            f"{match_info['league']:.1f} ({r_ - 1:+.0%}, {match_info['n']} games)", "matchup")
+        if match_info.get("pace"):
+            pc = match_info["pace"]
+            why("OVER" if pc > 1.02 else "UNDER" if pc < 0.98 else "•",
+                f"Pace: this game projects at {pc:.0%} of league pace ({'more' if pc >= 1 else 'fewer'} chances)", "pace")
+    else:
+        usual = float(feats["opp_str"].mean()) if len(feats) else np.nan
+        if not np.isnan(opp_now) and usual and not np.isnan(usual):
+            rank = None
+            try:
+                if "opp_rank" in data:
+                    rank = data["opp_rank"](other_team, opponent)
+                elif other_team:
+                    rank = allowed_rank(sport, other_team["id"], data["current_season"])
+            except Exception:  # noqa: BLE001
+                rank = None
+            what = f"{stat} to {data.get('position', 'his position')}s" if sport == "NFL" else "points"
+            rk = (f" — {rank[0]}{'st' if rank[0] == 1 else 'nd' if rank[0] == 2 else 'rd' if rank[0] == 3 else 'th'}"
+                  f" most generous of {rank[1]}") if rank else ""
+            tag = "OVER" if opp_now > usual * 1.03 else "UNDER" if opp_now < usual * 0.97 else "•"
+            why(tag, f"Matchup: {opponent} allows {opp_now:.1f} {what} per game{rk} "
+                     f"(his opponents usually allow {usual:.1f})", "matchup")
+    if len(vs):
+        why(ou(vs.mean()) if len(vs) >= 2 else "•",
+            f"vs {opponent} before: avg {vs.mean():.1f} in {len(vs)} game(s), over the line {(vs > line).sum()}x", "h2h")
+    rest_now = int(up["rest_days"])
+    if sport in ("NBA", "CBB") and rest_now <= 1:
+        why("UNDER", "He's on a back-to-back (tired legs, sometimes fewer minutes)", "rest")
+    else:
+        why("•", f"Rest: {rest_now} day(s) since his last game")
+    ctx_me = ctx_op = {}
+    if g is not None:
+        ctx_me = team_context(sport, team_info["id"], when, other_team["id"])
+        ctx_op = team_context(sport, other_team["id"], when, team_info["id"])
+        if ctx_me.get("games"):
+            why("•", f"His team: {ctx_me['record']} (last 10 {ctx_me['last10']}, streak {ctx_me['streak']}), "
+                     f"scoring {ctx_me['ppg']:.1f} a game")
+        if ctx_op.get("games"):
+            trend = ""
+            if ctx_op["games"] >= 6:
+                l5_allowed = ctx_op["opp_ppg"] + (ctx_op["margin"] - ctx_op["last5_margin"])
+                trend = f"; allowing about {l5_allowed:.1f} lately"
+            why("•", f"Opponent: {ctx_op['record']} (road {ctx_op['away_record']}, home {ctx_op['home_record']}), "
+                     f"allows {ctx_op['opp_ppg']:.1f} a game{trend}")
+            if sport in ("NBA", "CBB") and ctx_op["rest"] <= 1:
+                why("OVER", f"{opponent} is on a back-to-back — tired defense", "opp_rest")
+        opp_inj = _team_injuries(sport, other_team)
+        opp_out = opp_inj[opp_inj["status"].str.lower().isin(["out", "doubtful"])] if len(opp_inj) else opp_inj
+        if len(opp_out):
+            why("OVER" if len(opp_out) >= 2 else "•",
+                f"{opponent} missing: " + ", ".join(f"{r.player}{' (' + r.pos + ')' if r.pos else ''}"
+                                                    for r in opp_out.head(5).itertuples()), "opp_injuries")
+    if tm_detail:
+        why("OVER" if tm_f > 1 else "UNDER", "Teammates out: " + "; ".join(tm_detail), "teammates")
+    for label, f in adj:
+        if label.startswith("Vegas"):
+            why("OVER" if f > 1.005 else "UNDER" if f < 0.995 else "•",
+                label + " (how many points Vegas expects his team to score)", "vegas")
+        elif label.startswith("blowout"):
+            why("UNDER", label.capitalize(), "blowout")
+        elif label.startswith("game script"):
+            why("OVER" if f > 1 else "UNDER", label.capitalize(), "script")
+    if sport in OUTDOOR_SPORTS and g is not None:
+        if wx:
+            why("UNDER" if any(f < 1 for l_, f in adj if l_.startswith("weather")) else "•",
+                f"Weather: {wx['temp']:.0f}°F, wind {wx['wind']:.0f} mph, precip chance {wx['precip_prob']:.0f}%",
+                "weather")
+        else:
+            why("•", "Weather: indoors / roof" if g.get("indoor") else "Weather: no forecast yet")
+        v = venue_info(sport, g["id"], g.get("venue_id", ""))
+        if v.get("grass") is not None:
+            why("•", f"Field: {'grass' if v['grass'] else 'turf'} at {v.get('name') or g.get('venue') or 'the stadium'}"
+                     " (turf plays a bit faster; small effect)")
+    if g is not None and sport in ("NBA",) and not home:
+        v = venue_info(sport, g["id"], g.get("venue_id", ""))
+        if v.get("elevation_ft") and v["elevation_ft"] >= 4000:
+            why("UNDER", f"Road game at altitude ({v['elevation_ft']:,} ft) — visitors tend to tire", "altitude")
+    for label, f in health:
+        why("UNDER", f"⚠️ Health: {label} (×{f:.2f})", "health")
+    for label, f in role:
+        why("OVER" if f > 1 else "UNDER", f"Role change: {label} (×{f:.2f})", "starter")
+    for n_ in sev_notes:
+        why("•", f"Injury read: {n_}")
+    if missed >= 1:
+        why("•", f"⚠️ Hasn't played in his team's last {missed} game(s) (last played {last_played.date()}) — "
+                 "his numbers are from before that")
+    why(ou(mean, abs(line) * 0.02), f"Model projection {mean:.1f} vs line {line}", "model")
+    sanity = ""
+    ref = [x for x in (cur_vals.mean(), recent.mean()) if x and not np.isnan(x)]
+    if ref and not health and all(abs(model_mean / r_ - 1) > 0.35 for r_ in ref):
+        sanity = (f"Projection {model_mean:.1f} is far from his averages ({', '.join(f'{r_:.1f}' for r_ in ref)}) "
+                  "with no injury to explain it — double-check before betting.")
+        why("•", "⚠️ " + sanity)
+    n_over = sum(1 for t, _ in reasons if t == "OVER")
+    n_under = sum(1 for t, _ in reasons if t == "UNDER")
+
+    # ------------------------------------------------- verdict
+    if status.lower() in ("out", "doubtful"):
+        verdict = "SKIP — he's listed out/doubtful."
+    elif missed >= INACTIVE_GAMES and not returning:
+        verdict = (f"SKIP — he's missed his team's last {missed} games (last played {last_played.date()}) and "
+                   "isn't on the injury report. Check he's active before betting.")
+    elif prob >= BREAK_EVEN["2-pick power"] + 0.03:
+        verdict = f"LEAN {side_pick}. Model sees value."
+    elif prob >= BREAK_EVEN["2-pick power"]:
+        verdict = f"Thin lean {side_pick}. Barely clears break-even."
+    else:
+        verdict = "PASS. Not enough edge to beat the payout."
+    skip = verdict.startswith("SKIP")
+
+    bt_summary = None
+    if show_backtest and len(feats) > 35:
+        bt = backtest(feats)
+        conf = bt[bt["confident"]]
+        bt_summary = {"n": len(bt), "right": float(bt["correct"].mean()),
+                      "conf_right": float(conf["correct"].mean()) if len(conf) else None,
+                      "conf_n": len(conf), "miss": float(bt["error"].mean())}
+
+    # ------------------------------------------------- text report
+    say(f"\n[{sport}] {player} — {stat} {line}   ({'vs' if home else '@'} {opponent})")
+    say("-" * 64)
+    if status:
+        say(f"⚠️  Injury report: {status.upper()} — {me['detail'].iloc[0][:70]}")
+    if missed >= 1:
+        say(f"⚠️  Hasn't played in his team's last {missed} game(s) — last played {last_played.date()}"
+            + ("" if status else " (not on the injury report — could be rest, suspension or a demotion)"))
+    say(f"Season avg {cur_vals.mean():.1f} ({len(cur_vals)} g)   last 5: {l5:.1f}"
+        f"   last 10: {recent.mean():.1f}   over {line} in {hits} of last {len(recent)}")
+    if len(vs):
+        say(f"vs {opponent}: avg {vs.mean():.1f} in {len(vs)} games, over the line {(vs > line).sum()}x")
+    say(f"Rest days: {rest_now}" + ("  (back-to-back)" if sport in ("NBA", "CBB") and rest_now <= 1 else ""))
+    if wx:
+        say(f"Kickoff weather: {wx['temp']:.0f}°F, wind {wx['wind']:.0f} mph, precip chance {wx['precip_prob']:.0f}%")
+    say(f"\nModel projection:      {base_mean:.1f}   (ML {parts['ml']:.1f} · recent form {parts['simple']:.1f}"
+        + (f" · per-{'minute' if sport in ('NBA', 'CBB') else 'touch'} × usage {parts['rate']:.1f}" if not np.isnan(parts['rate']) else "")
+        + ")" if not np.isnan(parts["ml"]) else f"\nModel projection:      {base_mean:.1f}")
+    for label, f in adj:
+        say(f"  × {f:.3f}  {label}")
+        if label.startswith("teammates out"):
+            for d in tm_detail:
+                say(f"           {d}")
+    if total_f != raw_f:
+        say(f"  (these together were ×{raw_f:.3f}; capped at ×{total_f:.3f} so small tweaks can't stack up)")
+    if role:
+        say("  Role change (not capped):")
+        for label, f in role:
+            say(f"  × {f:.3f}  {label}")
+    if health:
+        say("  Health (not capped):")
+        for label, f in health:
+            say(f"  × {f:.3f}  {label}")
+        for n_ in sev_notes:
+            say(f"           {n_}")
+        if risky:
+            say("           range widened 15% — he could leave early")
+    say(f"After adjustments:     {model_mean:.1f}")
+    say(f"Blended with the line: {mean:.1f}   ({PROP_MARKET_WEIGHT:.0%} toward {line} — the line knows things too)")
+    say(f"Typical swing:         ±{spread:.1f}")
+    if not quiet:
+        _print_reasons(reasons, f"WHY  ({n_over} point OVER, {n_under} point UNDER)")
+    say(f"\nSimulated {SIMULATIONS:,} games →  OVER {p_over:.0%}   UNDER {1 - p_over:.0%}   (calibrated"
+        + (f"; {push:.0%} push chance on a whole-number line" if push > 0.005 else "") + ")")
+    say("Nearby lines:  " + "   ".join(f"{L:g}: O {po:.0%}" for L, po in ladder))
+    say("Underdog break-even per leg:")
+    for name, need in BREAK_EVEN.items():
+        say(f"  {name:13s} {need:.1%}  {'✅' if prob >= need else '❌'}")
+    say(f"\n→ {verdict}")
+    if sanity:
+        say(f"⚠️ {sanity}")
+    for n_ in notes:
+        say(f"(note: {n_})")
+    if bt_summary and not quiet:
+        say(f"\nBacktest on his last {bt_summary['n']} games (stand-in lines):")
+        say(f"  All calls right:        {bt_summary['right']:.0%}")
+        if bt_summary["conf_right"] is not None:
+            say(f"  Confident calls right:  {bt_summary['conf_right']:.0%}  ({bt_summary['conf_n']} picks)")
+        say(f"  Average miss:           {bt_summary['miss']:.1f}")
+    elif show_backtest and not quiet:
+        say("\n(Not enough games for a backtest yet.)")
+
+    recent_games = [{"date": str(pd.Timestamp(r_.GAME_DATE).date()), "opp": str(r_.OPP), "home": int(r_.HOME),
+                     "value": float(r_.TARGET), "usage": float(r_.USAGE)}
+                    for r_ in hist.tail(10).itertuples(index=False)]
+    return {"sport": sport, "player": player, "stat": stat, "line": line, "pick": side_pick,
+            "prob": prob, "projection": mean, "model_projection": model_mean, "base": base_mean,
+            "parts": parts, "spread": spread, "game_id": g["id"] if g else None,
+            "status": status, "inj_text": inj_text.strip(), "verdict": verdict, "skip": skip,
+            "raw_prob": raw_prob, "missed": missed, "last_played": str(last_played.date()),
+            "game_date": str(when.date()), "opponent": str(opponent), "home": bool(home), "team": team or "",
+            "my_team": str(my_team), "reasons": reasons, "factors": factor_keys,
+            "n_over": n_over, "n_under": n_under,
+            "agree": (n_over if side_pick == "OVER" else n_under),
+            "against": (n_under if side_pick == "OVER" else n_over),
+            "adj": adj, "raw_adj": raw_f, "total_adj": total_f, "health": health, "sev_notes": sev_notes,
+            "role": role, "pos": my_pos,
+            "series": {str(pd.Timestamp(d_).date()): float(v_) for d_, v_ in zip(hist["GAME_DATE"], hist["TARGET"])},
+            "risky": risky, "push": push, "ladder": ladder, "sanity": sanity, "backtest": bt_summary,
+            "season_avg": float(cur_vals.mean()), "l5": float(l5), "l10": float(recent.mean()),
+            "hits": hits, "n_recent": len(recent), "recent_games": recent_games, "rest": rest_now,
+            "weather": wx, "ctx_me": ctx_me, "ctx_op": ctx_op, "tm_detail": tm_detail}
+
+
+# ===================================================== ENTRY BUILDER =====
+
+def _hit_distribution(probs):
+    dist = np.zeros(len(probs) + 1)
+    dist[0] = 1.0
+    for p in probs:
+        dist[1:] = dist[1:] * (1 - p) + dist[:-1] * p
+        dist[0] *= (1 - p)
+    return dist
+
+
+def _entry_kelly(dist, n, kind, boost=1.0):
+    """Fraction of bankroll a full-Kelly bettor would stake. We use a quarter of it."""
+    if kind == "power":
+        P = POWER_PAYOUTS[n] * boost
+        q = dist[n]
+        return max(0.0, (q * P - 1) / (P - 1)) if P > 1 else 0.0
+    pays = {k: v * boost for k, v in FLEX_PAYOUTS[n].items()}
+    ev = sum(dist[k] * v for k, v in pays.items()) - 1
+    var = sum(dist[k] * (pays.get(k, 0) - 1 - ev) ** 2 for k in range(n + 1))
+    return max(0.0, ev / var) if var > 0 else 0.0
+
+
+def suggest_stake(kelly_frac):
+    """Quarter-Kelly, capped at your max % of bankroll. Returns (dollars, pct) or None."""
+    st = get_settings()
+    bank = bankroll_now()
+    if bank <= 0:
+        return None
+    pct = min(kelly_frac / 4, st["max_stake_pct"] / 100)
+    return round(bank * pct, 2), pct
+
+
+# ----- linked picks: legs from the same game don't hit independently. A QB's passing
+# yards and his receiver's yards rise and fall together; two teammates' points can
+# cut into each other. Correlations come from their shared games when there are
+# enough (shrunk toward sensible defaults), then entries are simulated jointly.
+
+_SCORE_STATS = {"PTS", "PRA", "PR", "PA", "3PM"}
+_PASS_STATS = {"PASS_YDS", "PASS_TD", "COMP", "PASS_ATT", "PASS_RUSH_YDS"}
+_REC_STATS = {"REC", "REC_YDS", "TARGETS", "REC_TD", "RUSH_REC_YDS"}
+
+
+def leg_correlation(a, b):
+    """Correlation between two legs' stat outcomes (direction handled separately)."""
+    ga, gb = a.get("game_id"), b.get("game_id")
+    if not ga or not gb or ga != gb or a.get("player") == b.get("player"):
+        return 0.0, ""
+    same_team = bool(a.get("my_team")) and a.get("my_team") == b.get("my_team")
+    sa, sb = a["stat"], b["stat"]
+    prior = 0.0
+    if same_team:
+        if a["sport"] in ("NBA", "CBB"):
+            prior = -0.08 if sa in _SCORE_STATS and sb in _SCORE_STATS else 0.0
+        elif (sa in _PASS_STATS and sb in _REC_STATS) or (sb in _PASS_STATS and sa in _REC_STATS):
+            prior = 0.35
+        elif sa in _REC_STATS and sb in _REC_STATS:
+            prior = -0.05
+    else:
+        if sa in _SCORE_STATS and sb in _SCORE_STATS:
+            prior = 0.08
+        elif (sa in _PASS_STATS | _REC_STATS) and (sb in _PASS_STATS | _REC_STATS):
+            prior = 0.12
+    rho, how = prior, "typical"
+    if same_team and a.get("series") and b.get("series"):
+        common = sorted(set(a["series"]) & set(b["series"]))
+        if len(common) >= 10:
+            xa = np.array([a["series"][d] for d in common])
+            xb = np.array([b["series"][d] for d in common])
+            if xa.std() > 0 and xb.std() > 0:
+                emp = float(np.corrcoef(xa, xb)[0, 1])
+                w = len(common) / (len(common) + 20)
+                rho, how = w * emp + (1 - w) * prior, f"{len(common)} shared games"
+    return float(np.clip(rho, -0.6, 0.6)), how
+
+
+def joint_hits(legs, n=40000, seed=5):
+    """Simulated hit/miss table (n × legs) that respects the links between legs.
+    Returns (hits, links) — links are the pairs that matter, for display."""
+    L = len(legs)
+    C = np.eye(L)
+    links = []
+    for i in range(L):
+        for j in range(i + 1, L):
+            rho, how = leg_correlation(legs[i], legs[j])
+            if rho == 0:
+                continue
+            sgn = (1 if legs[i]["pick"] == "OVER" else -1) * (1 if legs[j]["pick"] == "OVER" else -1)
+            C[i, j] = C[j, i] = rho * sgn
+            if abs(rho) >= 0.1:
+                links.append((i, j, rho * sgn, how))
+    w_, v_ = np.linalg.eigh(C)                      # keep it a valid correlation matrix
+    C = (v_ * np.clip(w_, 1e-6, None)) @ v_.T
+    d_ = np.sqrt(np.diag(C))
+    C = C / np.outer(d_, d_)
+    rng = np.random.default_rng(seed)
+    Z = rng.standard_normal((n, L)) @ np.linalg.cholesky(C).T
+    thr = norm.ppf(np.clip([l["prob"] for l in legs], 1e-4, 1 - 1e-4))
+    return Z < thr, links
+
+
+def _dist_from_hits(hits, idx):
+    n = len(idx)
+    return np.bincount(hits[:, idx].sum(axis=1), minlength=n + 1)[: n + 1] / hits.shape[0]
+
+
+def best_entries(legs, top_legs=12, show=5, allow_same_game=None):
+    """Every combo of your best legs (2 up to MAX_LEGS), scored by expected return.
+    Same-game legs are linked (one blowout sinks both), so they're left out by default."""
+    if allow_same_game is None:
+        allow_same_game = bool(get_settings().get("allow_same_game"))
+    legs = sorted(legs, key=lambda l: l["prob"], reverse=True)[:top_legs]
+    hits, links = joint_hits(legs) if len(legs) >= 2 else (None, [])
+    linked = bool(links) or any(leg_correlation(a, b)[0] for a, b in itertools.combinations(legs, 2))
+    pos = {id(l): i for i, l in enumerate(legs)}
+    rows = []
+    sizes = [n for n in range(2, min(MAX_LEGS, len(legs)) + 1) if n in POWER_PAYOUTS or n in FLEX_PAYOUTS]
+    skipped_same = 0
+    for n in sizes:
+        for combo in itertools.combinations(legs, n):
+            if len({l["player"] for l in combo}) < n:
+                continue
+            games = [l["game_id"] for l in combo if l.get("game_id")]
+            same = len(games) != len(set(games))
+            if same and not allow_same_game:
+                skipped_same += 1
+                continue
+            idx = [pos[id(l)] for l in combo]
+            dist = _dist_from_hits(hits, idx) if linked else _hit_distribution([l["prob"] for l in combo])
+            picks = " + ".join(f"{l['player']} {l['pick'][0]}{l['line']} {l['stat']}" for l in combo)
+            lk = [f"{legs[i]['player']} & {legs[j]['player']} {'move together' if r_ > 0 else 'work against each other'}"
+                  f" ({r_:+.2f}, {how})" for i, j, r_, how in links if i in idx and j in idx]
+            boost = float(np.prod([l.get("mult", 1) or 1 for l in combo]))
+            if n in POWER_PAYOUTS:
+                rows.append({"type": f"{n}-pick power", "EV per $1": dist[n] * POWER_PAYOUTS[n] * boost - 1,
+                             "win chance": dist[n], "same game": same, "picks": picks,
+                             "kelly": _entry_kelly(dist, n, "power", boost), "legs": combo, "links": lk})
+            if n in FLEX_PAYOUTS:
+                ev = sum(dist[k] * pay * boost for k, pay in FLEX_PAYOUTS[n].items()) - 1
+                cash = sum(dist[k] for k, pay in FLEX_PAYOUTS[n].items() if pay >= 1)
+                rows.append({"type": f"{n}-pick flex", "EV per $1": ev, "win chance": cash,
+                             "same game": same, "picks": picks,
+                             "kelly": _entry_kelly(dist, n, "flex", boost), "legs": combo, "links": lk})
+    if not rows:
+        if skipped_same and not allow_same_game:
+            print("\n(Every combo had two legs from the same game — trying again with same-game allowed.)")
+            return best_entries(legs, top_legs, show, allow_same_game=True)
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).sort_values("EV per $1", ascending=False).reset_index(drop=True)
+    print("\n================ Best Underdog entries (expected return) ================")
+    for r in df.head(show).itertuples():
+        flag = "  ⚠️ same-game legs" if r[4] else ""
+        stake = suggest_stake(r.kelly) if r[2] > 0 else None
+        st_txt = f"   suggested stake ${stake[0]:.2f} ({stake[1]:.1%} of bankroll)" if stake else ""
+        print(f"{r.type:13s} EV {r[2]:+.1%}   cashes {r[3]:.0%}{flag}{st_txt}\n    {r.picks}")
+        for lk_ in r.links:
+            print(f"    🔗 {lk_}")
+    safe = df[df["EV per $1"] > 0].sort_values("win chance", ascending=False)
+    if len(safe) and safe.index[0] not in df.head(show).index:
+        r = safe.iloc[0]
+        print(f"\nSafest entry that still pays off: {r['type']}  EV {r['EV per $1']:+.1%}  "
+              f"cashes {r['win chance']:.0%}\n    {r['picks']}")
+    if skipped_same and not allow_same_game:
+        print(f"\n({skipped_same} combos with two legs from the same game were left out — they're linked. "
+              "Turn this off in Settings if you want them.)")
+    if bankroll_now() <= 0:
+        print("\nSet your bankroll in Settings to get a suggested stake for each entry.")
+    print("\nEV above 0% = profitable long-run IF the probabilities are right. Most nights"
+          " nothing clears it — that's normal, and passing is a fine choice.")
+    _LAST["entries"] = df
+    return df
+
+
+def entry_check(legs, payout=None):
+    """Your exact entry with every leg: real chance it hits and what it needs to pay."""
+    n = len(legs)
+    probs = [l["prob"] for l in legs]
+    hits, links = joint_hits(legs)
+    dist = _dist_from_hits(hits, list(range(n))) if links else _hit_distribution(probs)
+    p_all = dist[n]
+    p_indep = _hit_distribution(probs)[n]
+    games = [l["game_id"] for l in legs if l.get("game_id")]
+    print(f"\n================ Your full {n}-leg entry ================")
+    for i, j, r_, how in links:
+        print(f"🔗 {legs[i]['player']} & {legs[j]['player']} "
+              f"{'move together' if r_ > 0 else 'work against each other'} ({r_:+.2f}, {how})")
+    if links:
+        print(f"   → linked legs change the all-hit chance from {p_indep:.1%} (if independent) to {p_all:.1%}")
+    print(f"Chance ALL {n} hit:        {p_all:.1%}   (about 1 in {1 / p_all:,.0f})" if p_all > 0 else "Chance all hit: ~0%")
+    if n >= 3:
+        print(f"Chance you miss by one:  {dist[n - 1]:.1%}")
+    print("Weakest legs: " + ", ".join(f"{l['player']} {l['stat']} {l['prob']:.0%}"
+                                        for l in sorted(legs, key=lambda l: l["prob"])[:3]))
+    fair = 1 / p_all if p_all > 0 else float("inf")
+    print(f"To be worth it, Underdog must pay MORE than {fair:,.1f}x")
+    pay = payout or POWER_PAYOUTS.get(n)
+    if pay:
+        ev = p_all * pay - 1
+        print(f"At {pay:g}x: expected return {ev:+.1%} per $1 → "
+              + ("✅ worth it IF the percentages are right" if ev > 0 else "❌ the payout doesn't cover the risk"))
+        if ev > 0:
+            stake = suggest_stake(max(0.0, (p_all * pay - 1) / (pay - 1)))
+            if stake:
+                print(f"Suggested stake: ${stake[0]:.2f} ({stake[1]:.1%} of your bankroll)")
+    else:
+        print("(Type the payout Underdog shows to see if it's worth it.)")
+    if len(games) != len(set(games)):
+        print("⚠️ Some legs are from the same game — their results are linked, so the real odds differ.")
+    if n >= 5:
+        print("Long entries are lottery tickets: every leg added cuts your chance a lot."
+              " Small 2-3 leg entries of your strongest picks usually do better over time.")
+    _LAST["entry_check"] = {"n": n, "p_all": p_all, "miss1": dist[n - 1] if n >= 3 else None,
+                            "fair": fair, "pay": pay, "same": len(games) != len(set(games)),
+                            "p_indep": p_indep,
+                            "links": [f"{legs[i]['player']} & {legs[j]['player']} "
+                                      f"{'move together' if r_ > 0 else 'work against each other'} ({r_:+.2f})"
+                                      for i, j, r_, _h in links]}
+
+
+def slate(picks, show_entries=True, payout=None):
+    """Run a list of picks (dicts of analyze() arguments), rank them, build entries."""
+    legs = []
+    for p in picks:
+        try:
+            legs.append(analyze(**p, show_backtest=False, quiet=True))
+        except Exception as err:  # noqa: BLE001
+            print(f"Skipped {p.get('player')}: {err}")
+    if not legs:
+        return pd.DataFrame()
+    for l in legs:
+        if l.get("skip"):
+            print(f"Dropped {l['player']}: {l['verdict']}")
+    legs = [l for l in legs if not l.get("skip")]
+    _LAST["slate"] = legs
+    table = pd.DataFrame([{"sport": l["sport"], "player": l["player"], "stat": l["stat"], "line": l["line"],
+                           "pick": l["pick"], "hit %": round(100 * l["prob"]), "proj": round(l["projection"], 1),
+                           "status": l["status"] or "", "clears 2-pick": l["prob"] >= BREAK_EVEN["2-pick power"]}
+                          for l in legs]).sort_values("hit %", ascending=False)
+    print("\n================ Your picks, ranked ================")
+    print(table.to_string(index=False))
+    if show_entries and len(legs) >= 2:
+        best_entries(legs)
+        if len(legs) <= MAX_LEGS:
+            entry_check(legs, payout)
+    return table
+
+
+# ========================================================= PICK TRACKER ===
+# Everything is saved in the storage folder (My Drive/Pythia in Colab):
+#   picks.csv    every prop and game pick — yours ("me") and the model's daily
+#                recommendations ("model") — graded automatically after the game
+#   entries.csv  your Underdog entries: legs, stake, payout, profit
+# After 30 graded picks it retunes CALIBRATION from the real results.
+
+TRACK_COLS = ["id", "logged", "kind", "source", "entry_id", "sport", "player", "stat", "line", "pick",
+              "mult", "prob", "raw_prob", "projection", "agree", "factors", "team", "opponent", "game_date",
+              "game_id", "status", "actual", "result", "close_line", "clv"]
+ENTRY_COLS = ["entry_id", "logged", "game_date", "n", "type", "stake", "payout", "legs",
+              "status", "returned", "profit"]
+_LAST = {"prop": None, "slate": [], "game": None, "best": None, "entries": None, "entry_check": None,
+         "backtest": None, "pregame": None}
+MIN_PICKS_TO_LEARN = 30
+
+
+def tracker_path():
+    if os.environ.get("PICK_LOG"):
+        return os.environ["PICK_LOG"]
+    path = _store_path("picks.csv")
+    old = "/content/drive/MyDrive/sports_edge_picks.csv"      # earlier version saved here
+    if not os.path.exists(path) and os.path.exists(old):
+        import shutil
+        shutil.copy(old, path)
+    return path
+
+
+def entries_path():
+    return os.path.join(os.path.dirname(os.path.abspath(tracker_path())), "entries.csv")
+
+
+def _read_csv(path, cols, defaults):
+    if os.path.exists(path):
+        df = pd.read_csv(path, dtype=str, keep_default_na=False)
+        for c in cols:
+            if c not in df.columns:
+                df[c] = defaults.get(c, "")
+        df = df[cols].copy()
+        for c, v in defaults.items():
+            df[c] = df[c].replace("", v)
+        return df
+    return pd.DataFrame(columns=cols)
+
+
+def load_picks():
+    return _read_csv(tracker_path(), TRACK_COLS, {"kind": "prop", "source": "me", "mult": "1"})
+
+
+def save_picks(df):
+    with _LOCK:
+        df.to_csv(tracker_path(), index=False)
+    _mark_dirty()
+
+
+def load_entries():
+    return _read_csv(entries_path(), ENTRY_COLS, {})
+
+
+def save_entries(df):
+    with _LOCK:
+        df.to_csv(entries_path(), index=False)
+    _mark_dirty()
+
+
+def _next_id(df, col="id"):
+    ids = pd.to_numeric(df[col], errors="coerce") if len(df) else pd.Series(dtype=float)
+    return int(ids.max()) + 1 if len(ids.dropna()) else 1
+
+
+def _uncalibrate(p):
+    return float(np.clip(0.5 + (p - 0.5) / max(CALIBRATION, 0.05), 0.01, 0.99))
+
+
+def _add_pick(row):
+    """Insert unless the same pick (same source) is already saved. Returns (id, is_new)."""
+    df = load_picks()
+    key = ["kind", "source", "player", "stat", "line", "pick", "game_date"]
+    if len(df):
+        same = np.ones(len(df), dtype=bool)
+        for k in key:
+            same &= df[k].astype(str).values == str(row[k])
+        if same.any():
+            idx = np.flatnonzero(same)[0]
+            if row.get("entry_id") and not df.iloc[idx]["entry_id"]:
+                df.iloc[idx, df.columns.get_loc("entry_id")] = str(row["entry_id"])
+                save_picks(df)
+            return int(df.iloc[idx]["id"]), False
+    row = {c: row.get(c, "") for c in TRACK_COLS} | {"id": _next_id(df), "logged": str(_day().date())}
+    df = pd.concat([df, pd.DataFrame([{k: str(v) for k, v in row.items()}])], ignore_index=True)
+    save_picks(df)
+    return row["id"], True
+
+
+def log_pick(r, source="me", entry_id=""):
+    """Save one analyze() result."""
+    if not r:
+        return "Nothing to save — run a pick first."
+    pid, new = _add_pick({
+        "kind": "prop", "source": source, "entry_id": entry_id, "sport": r["sport"], "player": r["player"],
+        "stat": r["stat"], "line": r["line"], "pick": r["pick"], "mult": r.get("mult", 1),
+        "prob": round(r["prob"], 4), "raw_prob": round(r.get("raw_prob", r["prob"]), 4),
+        "projection": round(r["projection"], 2), "agree": f"{r.get('agree', '')}-{r.get('against', '')}",
+        "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
+        "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
+        "game_id": r.get("game_id") or "", "status": r.get("status", "")})
+    tag = "" if source == "me" else " (model pick)"
+    return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + \
+        f"{r['player']} {r['pick']} {r['line']} {r['stat']} ({r['game_date']}){tag}"
+
+
+def log_team_bet(sport, ga, bet, source="me"):
+    """Save a game pick (spread / total / moneyline)."""
+    g = ga["game"]
+    gday = pd.Timestamp(g["date"]).tz_localize("UTC").tz_convert("America/New_York").tz_localize(None).normalize()
+    pid, new = _add_pick({
+        "kind": "team", "source": source, "sport": sport, "player": f"{ga['away']} @ {ga['home']}",
+        "stat": bet["market"], "line": bet["line"], "pick": bet["pick"], "mult": 1,
+        "prob": round(bet["prob"], 4), "raw_prob": round(_uncalibrate(bet["prob"]), 4),
+        "projection": round(ga["model"]["margin"] if bet["market"] != "TOTAL" else ga["model"]["total"], 2),
+        "agree": sum(1 for t, _ in ga["reasons"] if t == bet["pick"]),
+        "team": ga["home"], "opponent": ga["away"], "game_date": str(gday.date()), "game_id": g["id"]})
+    tag = "" if source == "me" else " (model pick)"
+    return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + \
+        f"{ga['away']} @ {ga['home']} — {bet['label']} ({bet['market']}){tag}"
+
+
+def _grade(pick, line, actual):
+    if actual == line:
+        return "PUSH"
+    return "WIN" if (actual > line) == (pick == "OVER") else "LOSS"
+
+
+def _final_score(sport, game_id, game_date):
+    gday = pd.Timestamp(game_date)
+    for d in (gday, gday + pd.Timedelta(days=1), gday - pd.Timedelta(days=1)):
+        for ev in espn_scoreboard(sport, d):
+            g = _parse_event(ev)
+            if g and g["id"] == str(game_id):
+                return g if g["completed"] else None
+    return None
+
+
+def _grade_team(r):
+    g = _final_score(r["sport"], r["game_id"], r["game_date"])
+    if g is None:
+        return None, None
+    H, A = g["home"], g["away"]
+    pick_home = r["pick"] in (_short(H), H["abbr"], H["name"])
+    margin = (H["score"] - A["score"]) * (1 if pick_home else -1)
+    line = _num(r["line"])
+    if r["stat"] == "SPREAD":
+        v = margin + line
+        return margin, "PUSH" if v == 0 else "WIN" if v > 0 else "LOSS"
+    if r["stat"] == "TOTAL":
+        total = H["score"] + A["score"]
+        return total, _grade(r["pick"], line, total)
+    return margin, "WIN" if margin > 0 else "LOSS" if margin < 0 else "PUSH"   # moneyline
+
+
+def closing_value(r):
+    """(closing line, CLV). Positive CLV = you got a better number than the market
+    settled on — the best early sign of a real edge."""
+    line = _num(r["line"])
+    if r["kind"] == "team":
+        L = historical_lines(r["sport"], r["game_id"])
+        if not L:
+            return np.nan, np.nan
+        home = r["team"]
+        if r["stat"] == "SPREAD":
+            close = L["spread_close"] if r["pick"] == home else -L["spread_close"]
+            return close, line - close            # more points than the close = good
+        if r["stat"] == "TOTAL":
+            close = L["total_close"]
+            return close, (close - line) if r["pick"] == "OVER" else (line - close)
+        close = L["ml_home_close"] if r["pick"] == home else L["ml_away_close"]
+        p_then, p_close = _american_to_prob(line), _american_to_prob(close)
+        return close, 100 * (p_close - p_then)    # price got shorter after you bet = good
+    close = closing_prop_line(r["sport"], r["player"], r["stat"], r["game_date"])
+    if np.isnan(close):
+        return np.nan, np.nan
+    return close, (close - line) if r["pick"] == "OVER" else (line - close)
+
+
+def grade_picks(verbose=True):
+    """Look up results for every pending pick whose game is over, then grade entries."""
+    fresh_memory(force=True)
+    df = load_picks()
+    today = _day()
+    notes, graded = [], 0
+    for idx in df.index[df["result"].astype(str).str.strip() == ""]:
+        r = df.loc[idx]
+        gday = pd.Timestamp(r["game_date"]).normalize()
+        if gday >= today:
+            continue
+        try:
+            if r["kind"] == "team":
+                actual, res = _grade_team(r)
+                if res is None:
+                    notes.append(f"#{r['id']} {r['player']}: final score not in yet")
+                    continue
+            else:
+                actual, st_ = _prop_actual(r["sport"], r["player"], r["stat"], r["team"].strip(), gday)
+                if st_ != "ok":
+                    if st_ == "dnp":
+                        df.loc[idx, "result"] = "VOID"
+                        notes.append(f"#{r['id']} {r['player']}: didn't play that day → VOID")
+                    else:
+                        notes.append(f"#{r['id']} {r['player']}: box score not posted yet, try later")
+                    continue
+                res = _grade(r["pick"], float(r["line"]), actual)
+            df.loc[idx, "actual"] = f"{actual:g}"
+            df.loc[idx, "result"] = res
+            try:
+                close, clv = closing_value(r)
+                if not np.isnan(close):
+                    df.loc[idx, "close_line"] = f"{close:g}"
+                    df.loc[idx, "clv"] = f"{clv:+.2f}"
+            except Exception:  # noqa: BLE001
+                pass
+            graded += 1
+            notes.append(f"#{r['id']} {r['player']} {r['pick']} {r['line']} {r['stat']}: {actual:g} → {res}")
+        except Exception as err:  # noqa: BLE001
+            notes.append(f"#{r['id']} {r['player']}: couldn't grade ({err}) — set it by hand")
+    save_picks(df)
+    ent = grade_entries()
+    learned = learn_calibration(df)
+    try:
+        n_sh = grade_shadow()
+    except Exception:  # noqa: BLE001
+        n_sh = 0
+    msg = f"Graded {graded} pick(s)." + (f" Also graded {n_sh} props the model checked (real-line record)."
+                                         if n_sh else "") + ("\n" + "\n".join(notes) if notes else "")
+    if ent:
+        msg += "\n\n" + ent
+    if learned:
+        msg += f"\n\n{learned}"
+    if verbose:
+        print(msg)
+    return msg
+
+
+def set_result(pick_id, actual):
+    df = load_picks()
+    m_ = pd.to_numeric(df["id"], errors="coerce") == int(pick_id)
+    if not m_.any():
+        return f"No pick #{pick_id}."
+    r = df[m_].iloc[0]
+    if r["kind"] == "team" and r["stat"] in ("SPREAD", "ML"):
+        v = float(actual) + (float(r["line"]) if r["stat"] == "SPREAD" else 0)
+        res = "PUSH" if v == 0 else "WIN" if v > 0 else "LOSS"
+    else:
+        res = _grade(r["pick"], float(r["line"]), float(actual))
+    df.loc[m_, "actual"] = f"{float(actual):g}"
+    df.loc[m_, "result"] = res
+    save_picks(df)
+    grade_entries()
+    learn_calibration(df)
+    return f"#{pick_id} set: {float(actual):g} → {res}" + \
+        ("  (for game picks enter the picked team's winning margin, or the total)" if r["kind"] == "team" else "")
+
+
+def delete_pick(pick_id):
+    df = load_picks()
+    keep = pd.to_numeric(df["id"], errors="coerce") != int(pick_id)
+    if keep.all():
+        return f"No pick #{pick_id}."
+    save_picks(df[keep])
+    return f"Deleted #{pick_id}."
+
+
+# ----- shadow log: EVERY prop Best bets checks is saved and graded later, not just
+# the ones it recommends — so you get a real record against real Underdog lines.
+
+SHADOW_COLS = ["ts", "sport", "player", "stat", "line", "pick", "prob", "raw_prob", "projection",
+               "agree", "factors", "team", "opponent", "game_date", "game_id", "recommended", "actual", "result"]
+
+
+def shadow_path():
+    return os.path.join(os.path.dirname(os.path.abspath(tracker_path())), "shadow.csv")
+
+
+def load_shadow():
+    return _read_csv(shadow_path(), SHADOW_COLS, {})
+
+
+def log_shadow(results, recommended_keys=()):
+    if not results:
+        return
+    with _LOCK:
+        df = load_shadow()
+        ts = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d %H:%M")
+        rows = []
+        for r in results:
+            rows.append({"ts": ts, "sport": r["sport"], "player": r["player"], "stat": r["stat"],
+                         "line": r["line"], "pick": r["pick"], "prob": round(r["prob"], 4),
+                         "raw_prob": round(r.get("raw_prob", r["prob"]), 4), "projection": round(r["projection"], 2),
+                         "agree": f"{r.get('agree', '')}-{r.get('against', '')}",
+                         "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
+                         "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
+                         "game_id": r.get("game_id") or "",
+                         "recommended": int((r["player"], r["stat"]) in recommended_keys), "actual": "", "result": ""})
+        new = pd.DataFrame([{k: str(v) for k, v in x.items()} for x in rows])
+        df = pd.concat([df, new], ignore_index=True)
+        # keep the latest check of each prop per day
+        df = df.drop_duplicates(["sport", "player", "stat", "line", "game_date"], keep="last")
+        df.to_csv(shadow_path(), index=False)
+        _mark_dirty()
+
+
+def _prop_actual(sport, player, stat, team, gday):
+    """(value, 'ok'|'dnp'|'pending') for a player's stat on a day."""
+    _, loader = SPORTS[sport]
+    data = loader(player, stat, team=team or None, date=gday + pd.Timedelta(days=1))
+    logs = data["logs"]
+    hit = logs[pd.to_datetime(logs["GAME_DATE"]).dt.normalize() == gday]
+    if hit.empty:
+        return None, ("dnp" if gday < _day() - pd.Timedelta(days=4) else "pending")
+    return float(hit["TARGET"].iloc[0]), "ok"
+
+
+def grade_shadow():
+    """Grade every checked prop whose game is over (runs in the background of Grade)."""
+    df = load_shadow()
+    if df.empty:
+        return 0
+    today = _day()
+    todo = [i for i in df.index[df["result"].astype(str).str.strip() == ""]
+            if pd.Timestamp(df.at[i, "game_date"]).normalize() < today]
+
+    def one(i):
+        r = df.loc[i]
+        try:
+            return i, _prop_actual(r["sport"], r["player"], r["stat"], r["team"].strip(),
+                                   pd.Timestamp(r["game_date"]).normalize())
+        except Exception:  # noqa: BLE001
+            return i, (None, "error")
+    n = 0
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=PROP_WORKERS) as ex:
+        for i, (val, st) in ex.map(one, todo):
+            if st == "ok":
+                df.at[i, "actual"] = f"{val:g}"
+                df.at[i, "result"] = _grade(df.at[i, "pick"], float(df.at[i, "line"]), val)
+                n += 1
+            elif st == "dnp":
+                df.at[i, "result"] = "VOID"
+    with _LOCK:
+        df.to_csv(shadow_path(), index=False)
+        _mark_dirty()
+    return n
+
+
+def shadow_report():
+    """How the model does on EVERY prop it checked, against the real Underdog line."""
+    df = load_shadow()
+    g = df[df["result"].isin(["WIN", "LOSS"])].copy()
+    out = {"checked": len(df), "graded": len(g), "pending": int((df["result"].astype(str) == "").sum())}
+    if g.empty:
+        return out
+    g["p"] = pd.to_numeric(g["prob"], errors="coerce")
+    g["win"] = (g["result"] == "WIN").astype(float)
+    out["all"] = float(g["win"].mean())
+    out["buckets"] = [(str(b_), len(grp), float(grp["p"].mean()), float(grp["win"].mean()))
+                      for b_, grp in g.groupby(pd.cut(g["p"], [0, 0.55, 0.6, 0.65, 0.7, 0.8, 1.0]), observed=True)]
+    be = BREAK_EVEN["2-pick power"]
+    for label, mask in (("57.7%+ (Normal bar)", g["p"] >= be), ("60%+", g["p"] >= 0.60), ("65%+", g["p"] >= 0.65),
+                        ("Recommended", g["recommended"].astype(str) == "1")):
+        sub = g[mask]
+        out.setdefault("cuts", []).append((label, len(sub), float(sub["win"].mean()) if len(sub) else np.nan))
+    out["by_stat"] = [(st, len(grp), float(grp["win"].mean())) for st, grp in
+                      sorted(g.groupby("stat"), key=lambda kv: -len(kv[1]))[:10]]
+    out["by_side"] = [(pk, len(grp), float(grp["win"].mean())) for pk, grp in g.groupby("pick")]
+    return out
+
+
+# ----- Underdog entries
+
+def log_entry(legs, entry_type="power", stake=0.0, payout=None):
+    """Save an Underdog entry: every leg goes into picks.csv linked to the entry."""
+    legs = [l for l in legs if l]
+    if len(legs) < 2:
+        return "An entry needs at least 2 legs — rank your picks first."
+    if len(legs) > MAX_LEGS:
+        return f"Max {MAX_LEGS} legs."
+    if entry_type.lower() == "flex" and len(legs) < 3:
+        return "Flex entries need at least 3 legs on Underdog."
+    ents = load_entries()
+    eid = _next_id(ents, "entry_id")
+    ids = []
+    for l in legs:
+        log_pick(l, source="me", entry_id=eid)
+        df = load_picks()
+        hit = df[(df["source"] == "me") & (df["player"] == l["player"]) & (df["stat"] == l["stat"])
+                 & (df["line"].astype(str) == str(l["line"])) & (df["game_date"] == l["game_date"])]
+        ids.append(str(hit["id"].iloc[-1]))
+    n = len(legs)
+    entry_type = entry_type.lower()
+    if entry_type == "flex" and len(legs) < 3:
+        return "Flex entries need at least 3 legs on Underdog."
+    pay = float(payout) if payout else (POWER_PAYOUTS.get(n) if entry_type == "power"
+                                        else FLEX_PAYOUTS.get(n, {}).get(n))
+    row = {"entry_id": eid, "logged": str(_day().date()), "game_date": min(l["game_date"] for l in legs),
+           "n": n, "type": entry_type, "stake": f"{float(stake or 0):g}", "payout": f"{pay or 0:g}",
+           "legs": ";".join(ids), "status": "pending", "returned": "", "profit": ""}
+    ents = pd.concat([ents, pd.DataFrame([{k: str(v) for k, v in row.items()}])], ignore_index=True)
+    save_entries(ents)
+    return f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win {pay or '?'}x (legs #{', #'.join(ids)})"
+
+
+def grade_entries():
+    """Settle entries whose legs are all graded (pushes/voids drop a leg, like Underdog does)."""
+    ents = load_entries()
+    if ents.empty:
+        return ""
+    picks = load_picks().set_index("id")
+    notes = []
+    for idx in ents.index[ents["status"] == "pending"]:
+        e = ents.loc[idx]
+        ids = [i for i in str(e["legs"]).split(";") if i]
+        res = [picks.loc[i, "result"] if i in picks.index else "" for i in ids]
+        if any(r_ == "" for r_ in res):
+            continue
+        stake, n = float(e["stake"] or 0), int(e["n"])
+        live = [r_ for r_ in res if r_ in ("WIN", "LOSS")]
+        wins = live.count("WIN")
+        n_eff = len(live)
+        if n_eff < 2:
+            mult = 1.0
+        elif e["type"] == "flex":
+            mult = FLEX_PAYOUTS.get(n_eff, {}).get(wins, 0.0)
+            if n_eff == n and wins == n and float(e["payout"] or 0) > 0:
+                mult = float(e["payout"])
+        else:
+            mult = (float(e["payout"]) if n_eff == n and float(e["payout"] or 0) > 0
+                    else POWER_PAYOUTS.get(n_eff, 0.0)) if wins == n_eff else 0.0
+        returned = stake * mult
+        ents.loc[idx, "returned"] = f"{returned:.2f}"
+        ents.loc[idx, "profit"] = f"{returned - stake:.2f}"
+        ents.loc[idx, "status"] = "REFUND" if n_eff < 2 else "WON" if returned > stake else \
+            "PARTIAL" if returned > 0 else "LOST"
+        notes.append(f"Entry #{e['entry_id']} ({n}-leg {e['type']}): {wins}/{n_eff} hit → "
+                     f"{ents.loc[idx, 'status']} {returned - stake:+.2f}")
+    save_entries(ents)
+    return "\n".join(notes)
+
+
+def bankroll_now():
+    """Starting bankroll from Settings plus profit from settled entries."""
+    st = get_settings()
+    start = float(st.get("bankroll") or 0)
+    if start <= 0:
+        return 0.0
+    ents = load_entries()
+    prof = pd.to_numeric(ents["profit"], errors="coerce").fillna(0).sum() if len(ents) else 0.0
+    return float(start + prof)
+
+
+def today_result():
+    """Profit/loss from entries settled for today's games (for the daily loss limit)."""
+    ents = load_entries()
+    if ents.empty:
+        return 0.0
+    today = str(_day().date())
+    mine = ents[(ents["game_date"] == today) | (ents["logged"] == today)]
+    return float(pd.to_numeric(mine["profit"], errors="coerce").fillna(0).sum())
+
+
+def loss_limit_warning():
+    lim = float(get_settings().get("daily_loss_limit") or 0)
+    res = today_result()
+    if lim > 0 and res <= -lim:
+        return (f"🛑 You're down ${-res:.2f} today — past your ${lim:.0f} daily limit. "
+                "Good time to stop for today; the picks will still be here tomorrow.")
+    return ""
+
+
+def learn_calibration(df=None):
+    """Retune how much to trust the model from graded picks (30+ of a kind).
+    Props and game picks are tuned separately — they're different models."""
+    global CALIBRATION, CALIBRATION_TEAM
+    df = load_picks() if df is None else df
+    msgs = []
+    for kind in ("prop", "team"):
+        g = df[(df["result"].isin(["WIN", "LOSS"])) & (df["kind"] == kind)].copy()
+        g["raw"] = pd.to_numeric(g["raw_prob"], errors="coerce")
+        g = g.dropna(subset=["raw"]).drop_duplicates(["kind", "player", "stat", "line", "pick", "game_date"])
+        if len(g) < MIN_PICKS_TO_LEARN:
+            continue
+        y = (g["result"] == "WIN").astype(float).values
+        raw = np.clip(g["raw"].values, 0.01, 0.99)
+        best_k, best_ll = 0.9, np.inf
+        for k in np.linspace(0.2, 1.2, 51):
+            p = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
+            ll = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+            if ll < best_ll:
+                best_k, best_ll = float(k), ll
+        new = round((len(g) * best_k + 50 * 0.9) / (len(g) + 50), 2)   # a short streak can't swing it hard
+        old = CALIBRATION if kind == "prop" else CALIBRATION_TEAM
+        if kind == "prop":
+            CALIBRATION = new
+        else:
+            CALIBRATION_TEAM = new
+        msgs.append(f"🎯 {'Props' if kind == 'prop' else 'Game picks'}: learned from {len(g)} graded — "
+                    f"confidence {old:.2f} → {new:.2f}"
+                    + (" (was overconfident, now more careful)" if new < old else
+                       " (was too cautious, now trusts itself more)" if new > old else ""))
+    return "\n".join(msgs)
+
+
+def _rate_line(label, grp, need=None):
+    w, l_ = int((grp["result"] == "WIN").sum()), int((grp["result"] == "LOSS").sum())
+    if w + l_ == 0:
+        return None
+    rate = w / (w + l_)
+    flag = "" if need is None else ("  ✅" if rate >= need else "  ❌")
+    return f"  {label:22s} {w:3d}-{l_:<3d} {rate:5.1%}{flag}"
+
+
+FACTOR_NAMES = {"form": "Last-5 form", "season": "Season average", "hitrate": "Recent hit rate",
+                "role": "Role / minutes trend", "homeaway": "Home/road split", "matchup": "Matchup defense",
+                "pace": "Game pace", "h2h": "History vs opponent", "rest": "Back-to-back",
+                "opp_rest": "Opponent back-to-back", "opp_injuries": "Opponent injuries",
+                "teammates": "Teammates out", "vegas": "Vegas team total", "blowout": "Blowout risk",
+                "script": "Game script", "weather": "Weather", "altitude": "Altitude",
+                "health": "His injury", "model": "Model projection", "starter": "Starter/bench change"}
+
+
+def factor_stats(df=None):
+    """For each factor: hit rate when it agreed with the pick vs when it disagreed."""
+    df = load_picks() if df is None else df
+    g = df[(df["kind"] == "prop") & df["result"].isin(["WIN", "LOSS"]) & (df["factors"].astype(str) != "")]
+    rows = []
+    for key, name in FACTOR_NAMES.items():
+        agree = g[g["factors"].str.contains(rf"(?:^|;){key}\+", regex=True)]
+        disagree = g[g["factors"].str.contains(rf"(?:^|;){key}-", regex=True)]
+        if len(agree) + len(disagree) < 5:
+            continue
+        rows.append({"factor": name, "agree_n": len(agree),
+                     "agree_hit": (agree["result"] == "WIN").mean() if len(agree) else np.nan,
+                     "against_n": len(disagree),
+                     "against_hit": (disagree["result"] == "WIN").mean() if len(disagree) else np.nan})
+    return pd.DataFrame(rows)
+
+
+def tracker_report():
+    df = load_picks()
+    if df.empty:
+        return "No picks saved yet. Analyze a pick or run Best bets, then save."
+    df["p"] = pd.to_numeric(df["prob"], errors="coerce")
+    pend = df[df["result"].astype(str).str.strip() == ""]
+    g = df[df["result"].isin(["WIN", "LOSS"])].copy()
+    need = BREAK_EVEN["2-pick power"]
+    out = [f"Saved picks: {len(df)}   graded: {len(g)}   pending: {len(pend)}   "
+           f"pushes/voids: {df['result'].isin(['PUSH', 'VOID']).sum()}",
+           f"(props need {need:.1%} per leg for a 2-pick power play; game picks need 52.4% at -110)"]
+    if len(g):
+        out.append("\nWHO PICKED IT")
+        for src, label in (("me", "Your picks"), ("model", "Model's daily picks")):
+            line_ = _rate_line(label, g[g["source"] == src], need)
+            if line_:
+                out.append(line_)
+        out.append("\nPROPS vs GAME PICKS")
+        for (kind, market), grp in g.groupby(["kind", g["stat"].where(g["kind"] == "team", "props")]):
+            line_ = _rate_line(f"{kind} {market}".replace("prop props", "player props"), grp,
+                               need if kind == "prop" else 0.524)
+            if line_:
+                out.append(line_)
+        out.append("\nBY SPORT")
+        out += [x for sp, grp in g.groupby("sport") if (x := _rate_line(sp, grp))]
+        props = g[g["kind"] == "prop"]
+        if len(props):
+            out.append("\nBY STAT (props)")
+            for st, grp in sorted(props.groupby("stat"), key=lambda kv: -len(kv[1]))[:10]:
+                out.append(_rate_line(st, grp, need))
+            out.append("\nOVER vs UNDER (props)")
+            out += [x for pk, grp in props.groupby("pick") if (x := _rate_line(pk, grp, need))]
+        g["bucket"] = pd.cut(g["p"], [0, 0.55, 0.60, 0.65, 0.70, 1.0],
+                             labels=["<55%", "55-60%", "60-65%", "65-70%", "70%+"])
+        out.append("\nDOES CONFIDENCE MEAN ANYTHING?  (model said → actually hit)")
+        for b, grp in g.groupby("bucket", observed=True):
+            out.append(f"  {str(b):7s} said {grp['p'].mean():.0%} → hit {(grp['result'] == 'WIN').mean():.0%}"
+                       f"   ({len(grp)} picks)")
+        if len(g) < 100:
+            out.append(f"\n(Only {len(g)} graded — records under ~100 picks are mostly luck either way.)")
+    fs = factor_stats(df)
+    if len(fs):
+        out.append("\nWHICH FACTORS ACTUALLY WORK  (hit rate when the factor agreed with your pick / disagreed)")
+        for r in fs.itertuples():
+            a = f"{r.agree_hit:.0%} ({r.agree_n})" if r.agree_n else "—"
+            d = f"{r.against_hit:.0%} ({r.against_n})" if r.against_n else "—"
+            out.append(f"  {r.factor:22s} agreed {a:12s} against {d}")
+    ents = load_entries()
+    if len(ents):
+        done = ents[ents["status"].isin(["WON", "LOST", "PARTIAL", "REFUND"])]
+        stake = pd.to_numeric(done["stake"], errors="coerce").fillna(0)
+        profit = pd.to_numeric(done["profit"], errors="coerce").fillna(0)
+        out.append(f"\nUNDERDOG ENTRIES: {len(ents)} saved, {len(done)} settled, "
+                   f"{(ents['status'] == 'pending').sum()} pending")
+        if len(done):
+            out.append(f"  Won {(done['status'] == 'WON').sum()}  ·  partial {(done['status'] == 'PARTIAL').sum()}"
+                       f"  ·  lost {(done['status'] == 'LOST').sum()}")
+            out.append(f"  Staked ${stake.sum():.2f}  ·  profit ${profit.sum():+.2f}"
+                       + (f"  ·  ROI {profit.sum() / stake.sum():+.1%}" if stake.sum() > 0 else ""))
+            for (n, t), grp in done.groupby(["n", "type"]):
+                st_ = pd.to_numeric(grp["stake"], errors="coerce").fillna(0).sum()
+                pr_ = pd.to_numeric(grp["profit"], errors="coerce").fillna(0).sum()
+                out.append(f"  {n}-leg {t:5s}  {len(grp):3d} entries  {(grp['status'] == 'WON').sum():3d} won"
+                           f"   profit ${pr_:+.2f}" + (f" ({pr_ / st_:+.0%})" if st_ else ""))
+    if bankroll_now() > 0:
+        out.append(f"\nBankroll now: ${bankroll_now():,.2f}   (today {today_result():+.2f})")
+    out.append(f"\nConfidence: props {CALIBRATION:.2f}, game picks {CALIBRATION_TEAM:.2f}   ·   files in: {os.path.dirname(os.path.abspath(tracker_path()))}")
+    return "\n".join(x for x in out if x is not None)
+
+
+# ----- payouts (saved in the storage folder)
+
+def _payouts_path():
+    return os.path.join(os.path.dirname(os.path.abspath(tracker_path())), "payouts.json")
+
+
+def payouts_text():
+    return ", ".join(f"{n}:{POWER_PAYOUTS[n]:g}" for n in sorted(POWER_PAYOUTS))
+
+
+def set_power_payouts(text, save=True):
+    """'2:3, 3:6, 4:10, 5:20, 6:37.5' — whatever Underdog shows you."""
+    global BREAK_EVEN
+    new = {}
+    for part in str(text).replace(";", ",").split(","):
+        if ":" not in part:
+            continue
+        k, v = part.split(":", 1)
+        try:
+            n, mult = int(k.strip()), float(v.strip().rstrip("xX"))
+        except ValueError:
+            continue
+        if 2 <= n <= MAX_LEGS and mult > 1:
+            new[n] = mult
+    if not new:
+        return "Couldn't read that. Use legs:payout, like  2:3, 3:6, 6:37.5"
+    POWER_PAYOUTS.clear()
+    POWER_PAYOUTS.update(new)
+    BREAK_EVEN = {f"{n}-pick power": (1 / p) ** (1 / n) for n, p in POWER_PAYOUTS.items() if n <= 4}
+    if save:
+        with open(_payouts_path(), "w") as f:
+            json.dump({str(k): v for k, v in POWER_PAYOUTS.items()}, f)
+        _mark_dirty()
+    return "✅ Payouts saved: " + payouts_text()
+
+
+def _load_saved_payouts():
+    for path in (_payouts_path(), "/content/drive/MyDrive/sports_edge_payouts.json"):
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+            set_power_payouts(", ".join(f"{k}:{v}" for k, v in saved.items()), save=False)
+            return
+        except (OSError, ValueError):
+            continue
+
+
+def _maybe_mount_drive():
+    """In Colab, connect Google Drive so everything survives between sessions."""
+    try:
+        from google.colab import drive  # noqa: F401
+    except ImportError:
+        return
+    if os.path.isdir("/content/drive/MyDrive"):
+        return
+    try:
+        print("Connecting Google Drive so your picks and downloaded games are kept "
+              "(click Allow in the popup)...")
+        drive.mount("/content/drive")
+    except Exception:  # noqa: BLE001
+        print("Drive not connected — everything saves for this session only. "
+              "Use the Storage tab's backup before closing.")
+
+
+try:
+    learn_calibration()   # pick up what past results taught it
+except Exception:  # noqa: BLE001
+    pass
+
+
+# ====================================================== PRE-GAME CHECK =====
+
+def pregame_check(date=None):
+    """Re-check your saved picks for a day (best ~1 hour before games): new injuries,
+    the model changing its mind, and line moves since you saved them."""
+    when = _day(date)
+    df = load_picks()
+    pend = df[(df["result"].astype(str).str.strip() == "") & (df["game_date"] == str(when.date()))
+              & (df["source"] == "me")]
+    if pend.empty:
+        print(f"No saved picks pending for {when.date()}.")
+        return []
+    board = {}
+    try:
+        for b in underdog_board(None, when):
+            board[(b["sport"], b["player"].lower(), b["stat"])] = b
+    except RuntimeError:
+        pass
+    out = []
+    for _, r in pend.iterrows():
+        row = {"id": r["id"], "label": f"{r['player']} {r['pick']} {r['line']} {r['stat']}", "flags": [],
+               "level": "ok", "kind": r["kind"]}
+        line = _num(r["line"])
+        try:
+            if r["kind"] == "team":
+                g = None
+                for ev in espn_scoreboard(r["sport"], when):
+                    gg = _parse_event(ev)
+                    if gg and gg["id"] == str(r["game_id"]):
+                        g = gg
+                if g is None:
+                    row["flags"].append(("•", "couldn't find the game on today's board"))
+                elif r["stat"] in ("SPREAD", "TOTAL"):
+                    if r["stat"] == "SPREAD":
+                        cur = g["home_spread"] if r["pick"] == _short(g["home"]) else -g["home_spread"]
+                        better = cur < line
+                    else:
+                        cur = g["total_line"]
+                        better = (cur > line) if r["pick"] == "OVER" else (cur < line)
+                    if not np.isnan(cur) and cur != line:
+                        row["flags"].append(("good" if better else "warn",
+                                             f"line is now {cur:+g} (you have {line:+g}) — "
+                                             + ("you got the better number" if better else "moved against you")))
+            else:
+                r2 = analyze(r["sport"], r["player"], r["stat"], float(line), team=r["team"].strip() or None,
+                             game_date=str(when.date()), show_backtest=False, quiet=True)
+                p_now = r2["prob"] if r2["pick"] == r["pick"] else 1 - r2["prob"]
+                p_then = _num(r["prob"])
+                st_now, st_then = r2["status"], str(r.get("status", ""))
+                if r2["status"].lower() in ("out", "doubtful") or r2.get("skip"):
+                    row["flags"].append(("bad", f"🚨 {r2['verdict']}"))
+                elif st_now and st_now != st_then:
+                    row["flags"].append(("warn", f"now listed {st_now.upper()} (wasn't when you saved it)"))
+                if r2["pick"] != r["pick"]:
+                    row["flags"].append(("bad", f"model now leans {r2['pick']} ({r2['prob']:.0%})"))
+                elif not np.isnan(p_then) and p_now - p_then <= -0.05:
+                    row["flags"].append(("warn", f"chance dropped {p_then:.0%} → {p_now:.0%}"))
+                elif not np.isnan(p_then) and p_now - p_then >= 0.05:
+                    row["flags"].append(("good", f"chance rose {p_then:.0%} → {p_now:.0%}"))
+                for d in r2.get("tm_detail", []):
+                    row["flags"].append(("•", f"teammate out: {d.split(':')[0]}"))
+                b = board.get((r["sport"], r["player"].lower(), r["stat"]))
+                if b and b["line"] != line:
+                    better = (b["line"] > line) if r["pick"] == "OVER" else (b["line"] < line)
+                    row["flags"].append(("good" if better else "warn",
+                                         f"Underdog line now {b['line']:g} (you have {line:g}) — "
+                                         + ("you got the better number" if better else "moved against you")))
+                row["prob_now"] = p_now
+        except Exception as err:  # noqa: BLE001
+            row["flags"].append(("warn", f"couldn't re-check: {str(err)[:80]}"))
+        levels = [lv for lv, _ in row["flags"]]
+        row["level"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
+        out.append(row)
+    for row in out:
+        mark = {"ok": "✅", "warn": "⚠️", "bad": "🚨"}[row["level"]]
+        print(f"{mark} #{row['id']} {row['label']}")
+        for lv, t in row["flags"]:
+            print(f"     {t}")
+        if not row["flags"]:
+            print("     nothing changed — still good")
+    _LAST["pregame"] = out
+    return out
+
+
+# ========================================================== DATA CHECK =====
+
+def run_checks():
+    """Test every data source and report ok / warning / problem for each."""
+    checks = []
+
+    def chk(name, fn, optional=False):
+        t0 = time.time()
+        try:
+            msg = fn()
+            lvl = "ok"
+        except Exception as err:  # noqa: BLE001
+            msg, lvl = str(err)[:140], ("warn" if optional else "fail")
+        checks.append((name, lvl, msg, time.time() - t0))
+    today = _day()
+    chk("ESPN scores & odds", lambda: f"{len(espn_scoreboard('NBA', today))} NBA games today")
+
+    def inj():
+        d = _get_json(f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_PATH['NBA']}/injuries", ttl_hours=1)
+        return f"{sum(len(t.get('injuries') or []) for t in d.get('injuries', []))} NBA players listed"
+    chk("ESPN injury report", inj)
+
+    def box():
+        t = espn_teams("NBA")[0]
+        sc = team_schedule("NBA", t["id"], _season_start(today))
+        done = sc[sc["completed"]]
+        if done.empty:
+            return f"{t['name']}: no finished games yet"
+        bx = espn_box("NBA", done["id"].iloc[-1])
+        L = historical_lines("NBA", done["id"].iloc[-1])
+        return (f"{t['name']}: {len(done)} games, box score ok ({sum(len(v) for v in bx.values())} players)"
+                + (f", closing line ok ({L['provider']})" if L else ", no closing line on that game"))
+    chk("ESPN box scores + closing lines", box)
+
+    def nfl():
+        sch = _nfl_sched(_season_start(today))
+        return f"{len(sch)} NFL games in this season's schedule"
+    chk("NFL stats (nflverse)", nfl)
+
+    def cfb():
+        if not os.environ.get("CFBD_API_KEY"):
+            raise RuntimeError("No key yet — add your free key in Settings (only needed for college football props)")
+        return f"{len(_cfbd('/games', year=_season_start(today), team='Alabama', seasonType='regular'))} Alabama games found"
+    chk("College football key", cfb, optional=True)
+    chk("Underdog board", lambda: f"{len(underdog_board(None, today))} lines up today", optional=True)
+
+    def wx():
+        geo = _get_json("https://geocoding-api.open-meteo.com/v1/search", {"name": "Buffalo", "count": 1}, ttl_hours=24)
+        return "forecasts reachable" if geo.get("results") else "reached, but no result"
+    chk("Weather (Open-Meteo)", wx)
+
+    def store():
+        path = _store_path("check.tmp")
+        with open(path, "w") as f:
+            f.write("ok")
+        os.remove(path)
+        where = os.path.abspath(data_dir())
+        return where + (" (Google Drive)" if "/content/drive/" in where else " (Hugging Face)" if _sync_cfg() else "")
+    chk("Storage", store)
+
+    def sync():
+        if not _sync_cfg():
+            raise RuntimeError("Off — only needed when hosted on Hugging Face")
+        return f"{_dataset_name()} — {_SYNC['status']}" + (f", last saved {_SYNC['last']}" if _SYNC["last"] else "")
+    chk("Online backup", sync, optional=True)
+    for name, lvl, msg, secs in checks:
+        print(f"{ {'ok': '✅', 'warn': '⚠️', 'fail': '❌'}[lvl]} {name:32s} {msg}  ({secs:.1f}s)")
+    return checks
+
+
+# ========================================================== BEST BETS =====
+
+UD_STAT_MAP = {
+    "points": "PTS", "rebounds": "REB", "assists": "AST", "three_points_made": "3PM",
+    "pts_rebs_asts": "PRA", "pts_rebs": "PR", "pts_asts": "PA", "rebs_asts": "RA",
+    "steals": "STL", "blocks": "BLK", "turnovers": "TOV", "blks_stls": "STOCKS",
+    "passing_yds": "PASS_YDS", "passing_tds": "PASS_TD", "passing_att": "PASS_ATT",
+    "passing_comps": "COMP", "passing_ints": "INT", "rushing_yds": "RUSH_YDS",
+    "rushing_att": "RUSH_ATT", "rushing_tds": "RUSH_TD", "receiving_yds": "REC_YDS",
+    "receptions": "REC", "receiving_tds": "REC_TD", "rush_rec_yds": "RUSH_REC_YDS",
+    "pass_rush_yds": "PASS_RUSH_YDS",
+}
+
+
+def underdog_board(sports=None, date=None):
+    """Today's Underdog pick'em lines. Underdog doesn't publish an official free API;
+    this reads the public feed their site uses, which may be blocked or change."""
+    data, errs = None, []
+    for url in ("https://api.underdogfantasy.com/beta/v6/over_under_lines",
+                "https://api.underdogfantasy.com/beta/v5/over_under_lines",
+                "https://api.underdogfantasy.com/v1/over_under_lines"):
+        try:
+            data = _get_json(url, ttl_hours=0.25)
+            break
+        except RuntimeError as err:
+            errs.append(str(err)[:60])
+    if not data:
+        raise RuntimeError("Couldn't load Underdog's board from here — paste the lines you want checked instead.")
+    players = {p.get("id"): p for p in data.get("players", []) or []}
+    apps = {a.get("id"): a for a in data.get("appearances", []) or []}
+    games = {g.get("id"): g for g in (data.get("games", []) or []) + (data.get("solo_games", []) or [])}
+    ous = {o.get("id"): o for o in data.get("over_unders", []) or []}
+    teams = {t.get("id"): t for t in data.get("teams", []) or []}
+    when = _day(date)
+    rows, skipped = [], 0
+    for ln in data.get("over_under_lines", []) or []:
+        if ln.get("status") not in (None, "active"):
+            continue
+        ou = ln.get("over_under") or ous.get(ln.get("over_under_id")) or {}
+        ast = ou.get("appearance_stat") or {}
+        app = apps.get(ast.get("appearance_id")) or {}
+        pl = players.get(app.get("player_id")) or {}
+        sport = str(pl.get("sport_id") or "").upper()
+        stat = UD_STAT_MAP.get(ast.get("stat"))
+        if sport not in SPORTS or not stat or (sports and sport not in sports):
+            continue
+        game = games.get(app.get("match_id")) or {}
+        start = game.get("scheduled_at")
+        if start:
+            day = pd.Timestamp(start).tz_convert("America/New_York").tz_localize(None).normalize()
+            if day != when:
+                continue
+        school = ""
+        if sport in ("CFB", "CBB"):
+            t = teams.get(app.get("team_id") or pl.get("team_id")) or {}
+            school = t.get("name") or t.get("market") or ""
+            if not school:
+                skipped += 1
+                continue
+        mult = {o.get("choice"): _num(o.get("payout_multiplier")) for o in ln.get("options", []) or []}
+        rows.append({"sport": sport, "player": f"{pl.get('first_name', '')} {pl.get('last_name', '')}".strip(),
+                     "stat": stat, "line": _num(ln.get("stat_value")), "team": school,
+                     "mult_over": mult.get("higher") if mult.get("higher") == mult.get("higher") else None,
+                     "mult_under": mult.get("lower") if mult.get("lower") == mult.get("lower") else None,
+                     "game": game.get("title") or game.get("abbreviated_title") or ""})
+    if skipped:
+        print(f"(skipped {skipped} college lines — couldn't tell the school)")
+    try:
+        archive_board(rows, when)
+    except Exception:  # noqa: BLE001
+        pass
+    return rows
+
+
+# ----- your own line history: every board load is saved, so real-line backtests grow daily
+
+def _board_path(date):
+    d = os.path.join(data_dir(), "board")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"{pd.Timestamp(date).date()}.csv")
+
+
+def board_history(date):
+    path = _board_path(date)
+    if not os.path.exists(path):
+        return pd.DataFrame(columns=["ts", "sport", "player", "stat", "line", "mult_over", "mult_under", "game"])
+    return pd.read_csv(path, dtype={"player": str, "stat": str})
+
+
+def archive_board(rows, date):
+    """Save every Underdog line (only rows that changed since the last save that day)."""
+    if not rows:
+        return 0
+    with _LOCK:
+        old = board_history(date)
+        last = {}
+        for r in old.itertuples(index=False):
+            last[(r.sport, r.player, r.stat)] = (r.line, r.mult_over, r.mult_under)
+        ts = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d %H:%M")
+        new = []
+        for r in rows:
+            k = (r["sport"], r["player"], r["stat"])
+            v = (r["line"], r.get("mult_over"), r.get("mult_under"))
+            if last.get(k) != v:
+                new.append({"ts": ts, "sport": r["sport"], "player": r["player"], "stat": r["stat"],
+                            "line": r["line"], "mult_over": r.get("mult_over"), "mult_under": r.get("mult_under"),
+                            "game": r.get("game", "")})
+        if new:
+            pd.DataFrame(new).to_csv(_board_path(date), mode="a", index=False,
+                                     header=not os.path.exists(_board_path(date)))
+            _mark_dirty()
+        return len(new)
+
+
+def closing_prop_line(sport, player, stat, date):
+    """The last line you saw on Underdog for this prop that day (your 'closing line')."""
+    h = board_history(date)
+    if h.empty:
+        return np.nan
+    h = h[(h["sport"] == sport) & (h["stat"] == stat) & _name_match(h["player"], player)]
+    return float(h["line"].iloc[-1]) if len(h) else np.nan
+
+
+def _supporting(reasons, side, k=3):
+    return [t for tag, t in reasons if tag == side][:k]
+
+
+STRICTNESS = {   # prop bar, game-pick min chance, how far off the market a game line must be
+    "Strict": {"prop": 0.60, "team": 0.55, "edge": 1.25, "ml": 0.04},
+    "Normal": {"prop": None, "team": 0.54, "edge": 1.00, "ml": 0.03},   # None = 2-pick break-even (57.7%)
+    "Loose":  {"prop": 0.55, "team": 0.53, "edge": 0.75, "ml": 0.025},
+}
+STAT_PRIORITY = ["PTS", "REB", "AST", "PRA", "PASS_YDS", "REC_YDS", "RUSH_YDS", "RUSH_REC_YDS", "REC",
+                 "3PM", "PR", "PA", "RA", "PASS_TD", "PASS_ATT", "COMP", "RUSH_ATT", "TARGETS"]
+
+
+PROP_SORTS = {
+    "Chance (highest first)": lambda r: (-r["prob"], -r.get("mult", 1)),
+    "Value (chance × payout boost)": lambda r: (-r["prob"] * r.get("mult", 1), -r["prob"]),
+    "Most reasons agreeing": lambda r: (-(r["agree"] - r["against"]), -r["prob"]),
+    "Sport, then chance": lambda r: (r["sport"], -r["prob"]),
+}
+
+
+def sort_props(props, how="Chance (highest first)"):
+    return sorted(props, key=PROP_SORTS.get(how, PROP_SORTS["Chance (highest first)"]))
+
+
+def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_props=40,
+              min_team_prob=None, deep=True, log=True, strictness="Normal", progress=None):
+    """Recommendations for a date: game picks + player props, with the reasons for each,
+    close calls that just missed, a summary of everything scanned, and a suggested
+    Underdog entry. Recommendations are saved as 'model' picks for the tracker."""
+    fresh_memory()
+    when = _day(date)
+    lvl = STRICTNESS.get(strictness, STRICTNESS["Normal"])
+    prop_bar = lvl["prop"] or BREAK_EVEN["2-pick power"]
+    min_team_prob = lvl["team"] if min_team_prob is None else min_team_prob
+    sports = [s_.upper() for s_ in sports]
+    scan = {"date": str(when.date()), "strictness": strictness, "prop_bar": prop_bar, "sports": {},
+            "board": "not used", "board_lines": 0, "props_available": 0, "props_checked": 0,
+            "is_future": when > _day()}
+    print(f"=============== BEST BETS — {when.date()} ({strictness}) ===============")
+    team_recs, team_near = [], []
+    n_sp = max(1, len(sports))
+    for si, sport in enumerate(sports):
+        _PROGRESS.update(fn=progress, lo=si / n_sp * 0.35, hi=(si + 0.6) / n_sp * 0.35)
+        info = {"games": 0, "no_lines": 0, "note": ""}
+        scan["sports"][sport] = info
+        try:
+            games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, when)) if g and not g["completed"]]
+            info["games"] = len(games)
+            if not games:
+                info["note"] = "no games that day"
+                print(f"({sport}: no games)")
+                continue
+            results = season_results(sport, when)
+            R = fit_ratings(sport, results, when)
+        except Exception as err:  # noqa: BLE001
+            info["note"] = f"skipped: {str(err)[:60]}"
+            print(f"({sport} game picks skipped: {err})")
+            continue
+        _PROGRESS.update(lo=(si + 0.6) / n_sp * 0.35, hi=(si + 1) / n_sp * 0.35)
+        prefetch_teams(sport, games, when)
+        for gi, g in enumerate(games):
+            _report(gi / len(games), f"{sport}: analyzing game {gi + 1} of {len(games)} "
+                                     f"({_short(g['away'])} @ {_short(g['home'])})")
+            if np.isnan(g["home_spread"]) and np.isnan(g["total_line"]):
+                info["no_lines"] += 1
+            try:
+                ga = game_analysis(sport, g, results, R, deep=deep and sport in ("NBA", "NFL"))
+            except Exception as err:  # noqa: BLE001
+                print(f"({sport} {_short(g['away'])} @ {_short(g['home'])} skipped: {err})")
+                continue
+            passed = []
+            for b in ga["bets"]:
+                need_gap = lvl["ml"] if b["market"] == "ML" else EDGE_TO_FLAG[sport] * lvl["edge"]
+                ok = (b["gap"] >= need_gap
+                      and b["prob"] >= (0.40 if b["market"] == "ML" else min_team_prob))
+                if ok:
+                    passed.append(b)
+                    team_recs.append({"sport": sport, "ga": ga, "bet": b})
+            if not passed and ga["bets"]:
+                b = max((x for x in ga["bets"] if x["market"] != "ML"), key=lambda x: x["prob"], default=None)
+                if b:
+                    why_not = (f"model only {b['gap']:.1f} pts off the market (needs {EDGE_TO_FLAG[sport] * lvl['edge']:.1f})"
+                               if b["gap"] < EDGE_TO_FLAG[sport] * lvl["edge"] else f"{b['prob']:.0%} — needs {min_team_prob:.0%}")
+                    team_near.append({"sport": sport, "ga": ga, "bet": b, "why_not": why_not})
+
+    _PROGRESS.update(fn=None)
+    if progress:
+        try:
+            progress(0.35, "Loading props…")
+        except Exception:  # noqa: BLE001
+            pass
+    # props: Underdog board and/or pasted lines
+    cands, notes = [], []
+    if use_board:
+        try:
+            board = underdog_board(sports, when)
+            scan["board"], scan["board_lines"] = "loaded", len(board)
+            cands += [dict(c, game_date=str(when.date())) for c in board]
+            print(f"(Underdog board: {len(board)} lines for {', '.join(sports)} on {when.date()})")
+        except RuntimeError as err:
+            scan["board"] = "blocked"
+            notes.append(str(err))
+    pasted, _bad = parse_slate(props_text)
+    for p_ in pasted:
+        p_.setdefault("game_date", str(when.date()))
+        cands.append(p_)
+    # main stats first (best data), then by player so a team's games load once
+    pri = {st: i_ for i_, st in enumerate(STAT_PRIORITY)}
+    cands.sort(key=lambda c: (0 if c in pasted else 1, pri.get(c["stat"], 99), c["player"]))
+    uniq, seen = [], set()
+    for c in cands:
+        key = (c["player"], c["stat"])
+        if key not in seen:
+            seen.add(key)
+            uniq.append(c)
+    scan["props_available"] = len(uniq)
+    prop_recs, prop_near, skipped = [], [], []
+    todo = uniq if not max_props else uniq[:max_props]
+
+    def run_one(c):
+        return analyze(c["sport"], c["player"], c["stat"], float(c["line"]), team=c.get("team") or None,
+                       game_date=c.get("game_date"), opponent=c.get("opponent"),
+                       show_backtest=False, quiet=True)
+    # analyze several props at once; results keep their order
+    from concurrent.futures import ThreadPoolExecutor
+    outcomes = [None] * len(todo)
+    done_n = [0]
+
+    net0 = NET["fetches"]
+    t_start = time.time()
+
+    def tell():
+        if not progress:
+            return
+        got = NET["fetches"] - net0
+        mins = (time.time() - t_start) / 60
+        msg = f"Checking props {done_n[0]} of {len(todo)}"
+        if got:
+            msg += f" · {got:,} games/files downloaded"
+        if done_n[0] == 0 and mins > 1:
+            msg += " · first props wait for their teams' games to download"
+        try:
+            progress(0.35 + 0.65 * done_n[0] / max(1, len(todo)), msg)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def wrapped(ix):
+        try:
+            outcomes[ix] = run_one(todo[ix])
+        except Exception as err:  # noqa: BLE001
+            outcomes[ix] = err
+        with _LOCK:
+            done_n[0] += 1
+            tell()
+    if todo:
+        print(f"(checking {len(todo)} props, {PROP_WORKERS} at a time — first run of the day downloads each team's games)")
+    stop_tick = threading.Event()
+
+    def ticker():   # keeps the bar moving while downloads run, so it never looks frozen
+        while not stop_tick.wait(3):
+            with _LOCK:
+                tell()
+    tick = threading.Thread(target=ticker, daemon=True)
+    tick.start()
+    try:
+        with ThreadPoolExecutor(max_workers=PROP_WORKERS) as ex:
+            list(ex.map(wrapped, range(len(todo))))
+    finally:
+        stop_tick.set()
+        threading.Thread(target=save_cache, daemon=True).start()
+    for c, r in zip(todo, outcomes):
+        scan["props_checked"] += 1
+        if isinstance(r, Exception) or r is None:
+            skipped.append(f"{c['player']} {c['stat']}: {str(r)[:70]}")
+            continue
+        mult = c.get(f"mult_{r['pick'].lower()}", 1) if "mult_over" in c else 1
+        if mult is None:
+            skipped.append(f"{r['player']} {r['stat']}: Underdog doesn't offer the {r['pick'].lower()}")
+            continue
+        r["mult"] = float(mult or 1)
+        if r.get("skip"):
+            skipped.append(f"{r['player']}: " + (f"listed {r['status']}" if r["status"] else
+                           f"hasn't played his team's last {r['missed']} games"))
+            continue
+        if r["prob"] >= prop_bar and r["agree"] >= r["against"]:
+            prop_recs.append(r)
+        elif r["prob"] >= 0.52:
+            r["why_not"] = (f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
+                            else f"reasons split {r['agree']} for / {r['against']} against")
+            prop_near.append(r)
+    if max_props and len(uniq) > max_props:
+        notes.append(f"Checked {max_props} of {len(uniq)} props — raise 'Max props to check' or tick "
+                     "'Check every prop' to scan them all.")
+    prop_recs = sort_props(prop_recs)
+    try:
+        checked_ok = [r for r in outcomes if isinstance(r, dict) and not r.get("skip")]
+        log_shadow(checked_ok, {(r["player"], r["stat"]) for r in prop_recs})
+    except Exception:  # noqa: BLE001
+        pass
+    prop_near.sort(key=lambda r: r["prob"], reverse=True)
+    team_recs.sort(key=lambda x: x["bet"]["prob"], reverse=True)
+    team_near.sort(key=lambda x: x["bet"]["prob"], reverse=True)
+
+    # ---- why the list might be short
+    tips = []
+    if scan["board"] == "loaded" and scan["board_lines"] == 0:
+        tips.append("Underdog had no lines up for that date yet — they usually post most lines the morning "
+                    "of the game. Run it again then, or paste lines.")
+    if scan["board"] == "blocked" and not pasted:
+        tips.append("Underdog's board couldn't be loaded, so no props were checked — paste the lines you're "
+                    "looking at into the box.")
+    for sp, info in scan["sports"].items():
+        if info["games"] and info["no_lines"]:
+            tips.append(f"{sp}: {info['no_lines']} of {info['games']} games have no betting lines posted yet — "
+                        "those can't produce game picks until they do.")
+    if (prop_near or team_near) and strictness != "Loose":
+        tips.append(f"{len(prop_near) + len(team_near)} picks just missed. 'Loose' shows more (smaller edges).")
+    scan["tips"] = tips
+
+    print("\nScanned: " + "; ".join(f"{sp} {i_['games']} games" + (f" ({i_['no_lines']} without lines)" if i_["no_lines"] else "")
+                                  for sp, i_ in scan["sports"].items())
+          + f"; props checked {scan['props_checked']} of {scan['props_available']} (board: {scan['board']})")
+    print(f"\nPLAYER PROPS  ({len(prop_recs)} clear the {prop_bar:.1%} bar)")
+    if not prop_recs:
+        print("  None. Passing is a fine result.")
+    for i_, r in enumerate(prop_recs, 1):
+        m_ = f"  ×{r['mult']:.2f} payout" if abs(r["mult"] - 1) > 0.001 else ""
+        print(f"  {i_}. [{r['sport']}] {r['player']} {r['pick']} {r['line']} {r['stat']} — {r['prob']:.0%}"
+              f"  (proj {r['projection']:.1f}, {r['agree']} reasons for / {r['against']} against){m_}")
+        for t in _supporting(r["reasons"], r["pick"]):
+            print(f"       ▸ {t}")
+    print(f"\nGAME PICKS  ({len(team_recs)})")
+    if not team_recs:
+        print("  None clear the bar.")
+    for i_, x in enumerate(team_recs, 1):
+        ga, b = x["ga"], x["bet"]
+        print(f"  {i_}. [{x['sport']}] {ga['away']} @ {ga['home']}: {b['label']} ({b['market']}) — {b['prob']:.0%}"
+              f"  · {b['why']}")
+        for t in _supporting(ga["reasons"], b["pick"]):
+            print(f"       ▸ {t}")
+    if prop_near or team_near:
+        print("\nCLOSE CALLS (didn't make it):")
+        for r in prop_near[:8]:
+            print(f"  [{r['sport']}] {r['player']} {r['pick']} {r['line']} {r['stat']} — {r['why_not']}")
+        for x in team_near[:6]:
+            print(f"  [{x['sport']}] {x['ga']['away']} @ {x['ga']['home']}: {x['bet']['label']} — {x['why_not']}")
+    if len(prop_recs) >= 2:
+        best_entries(prop_recs[:12], show=3)
+    if tips:
+        print("\nWhy the list might be short:\n  " + "\n  ".join(tips))
+    if notes or skipped:
+        print("\nNotes:\n  " + "\n  ".join((notes + skipped)[:12]))
+    print("\nThese are model leans, not sure things. Check injury news right before you bet.")
+    if log:
+        for r in prop_recs:
+            log_pick(r, source="model")
+        for x in team_recs:
+            log_team_bet(x["sport"], x["ga"], x["bet"], source="model")
+    _LAST["best"] = {"props": prop_recs, "team": team_recs, "near_props": prop_near, "near_team": team_near,
+                     "scan": scan, "skipped": skipped, "notes": notes}
+    return _LAST["best"]
+
+
+# ================================================================ APP =====
+# Point-and-click version. Run the file and it opens with a link you can use
+# on your phone. Needs:  !pip install gradio
+
+def _capture(fn, *args, want_result=False, **kwargs):
+    import contextlib
+    import io
+    buf, result = io.StringIO(), None
+    try:
+        with contextlib.redirect_stdout(buf):
+            result = fn(*args, **kwargs)
+    except Exception as err:  # noqa: BLE001
+        buf.write(f"\n❌ {err}")
+    text = buf.getvalue().strip() or "(nothing to show)"
+    return (text, result) if want_result else text
+
+
+def _blank(v):
+    return None if v is None or str(v).strip() == "" else str(v).strip()
+
+
+def parse_slate(text):
+    """One pick per line:  NBA, Ty Jerome, PTS, 24.5   (+ optional team=Duke, date=2026-12-02)"""
+    picks, bad = [], []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 4:
+            bad.append(line)
+            continue
+        pick = {"sport": parts[0].upper(), "player": parts[1], "stat": parts[2].upper()}
+        try:
+            pick["line"] = float(parts[3])
+        except ValueError:
+            bad.append(line)
+            continue
+        for extra in parts[4:]:
+            if "=" in extra:
+                k, v = [x.strip() for x in extra.split("=", 1)]
+                k = {"date": "game_date", "school": "team", "vs": "opponent"}.get(k.lower(), k.lower())
+                if k in ("team", "game_date", "opponent"):
+                    pick[k] = v
+        picks.append(pick)
+    return picks, bad
+
+
+# ----------------------------------------------------------- visual cards
+
+THEME_PRESETS = {"Purple": "#7c3aed", "Blue": "#2563eb", "Teal": "#0d9488", "Green": "#16a34a",
+                 "Orange": "#ea580c", "Red": "#dc2626", "Pink": "#db2777", "Gold": "#ca8a04"}
+
+
+def _css(accent):
+    return """
+:root { --se-accent: %s; }
+:root, .dark, .gradio-container {
+  --button-primary-background-fill: var(--se-accent) !important;
+  --button-primary-background-fill-hover: color-mix(in srgb, var(--se-accent) 82%%, black) !important;
+  --button-primary-border-color: var(--se-accent) !important;
+  --button-primary-text-color: #fff !important;
+  --color-accent: var(--se-accent) !important;
+  --color-accent-soft: color-mix(in srgb, var(--se-accent) 16%%, transparent) !important;
+  --checkbox-background-color-selected: var(--se-accent) !important;
+  --checkbox-border-color-selected: var(--se-accent) !important;
+  --slider-color: var(--se-accent) !important;
+  --loader-color: var(--se-accent) !important;
+  --link-text-color: var(--se-accent) !important;
+  --border-color-accent: var(--se-accent) !important;
+}
+.se { color: var(--body-text-color); font-size: 14px; }
+.se .card { border: 1px solid var(--border-color-primary); border-radius: 14px; padding: 14px;
+            margin: 10px 0; background: var(--block-background-fill); }
+.se .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.se .tile { flex: 1 1 90px; border-radius: 10px; padding: 8px 10px; background: var(--background-fill-secondary); }
+.se .tile .k { font-size: 11px; opacity: .7; text-transform: uppercase; letter-spacing: .04em; }
+.se .tile .v { font-size: 20px; font-weight: 700; }
+.se .verdict { border-radius: 12px; padding: 12px 14px; color: #fff; margin: 8px 0; }
+.se .verdict .big { font-size: 28px; font-weight: 800; line-height: 1.15; }
+.se .v-lean { background: linear-gradient(135deg, #16a34a, #15803d); }
+.se .v-thin { background: linear-gradient(135deg, #d97706, #b45309); }
+.se .v-pass { background: linear-gradient(135deg, #6b7280, #4b5563); }
+.se .v-skip { background: linear-gradient(135deg, #dc2626, #b91c1c); }
+.se .chip { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; margin: 2px;
+            background: var(--background-fill-secondary); }
+.se .good { color: #16a34a; } .se .bad { color: #dc2626; } .se .warn { color: #d97706; }
+.se .chip.good { background: rgba(22,163,74,.14); } .se .chip.bad { background: rgba(220,38,38,.12); }
+.se .chip.warn { background: rgba(217,119,6,.14); }
+.se .chip.acc { background: color-mix(in srgb, var(--se-accent) 18%%, transparent); color: var(--se-accent); font-weight: 600; }
+.se ul.why { list-style: none; padding: 0; margin: 6px 0; }
+.se ul.why li { padding: 6px 0; border-bottom: 1px solid var(--border-color-primary); line-height: 1.35; }
+.se ul.why li:last-child { border-bottom: none; }
+.se .mark { display: inline-block; width: 18px; font-weight: 800; }
+.se table { width: 100%%; border-collapse: collapse; font-size: 13px; border: none !important; }
+.se table tr { border: none !important; background: transparent !important; }
+.se table th, .se table td { border: none !important; border-bottom: 1px solid var(--border-color-primary) !important;
+                             background: transparent !important; }
+.se th, .se td { padding: 6px 5px; border-bottom: 1px solid var(--border-color-primary); text-align: left; vertical-align: top; }
+.se th { font-size: 11px; text-transform: uppercase; opacity: .65; letter-spacing: .03em; }
+.se h3 { margin: 0 0 4px 0; font-size: 19px; } .se h4 { margin: 4px 0 6px 0; font-size: 15px; }
+.se .sub { opacity: .7; font-size: 13px; }
+.se .acc { color: var(--se-accent); }
+.se .banner { border-radius: 10px; padding: 10px 12px; margin: 8px 0; font-weight: 600; }
+.se .banner.red { background: rgba(220,38,38,.12); color: #dc2626; }
+.se .banner.amber { background: rgba(217,119,6,.13); color: #b45309; }
+.se .banner.blue { background: color-mix(in srgb, var(--se-accent) 12%%, transparent); }
+.se details summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
+.se .projbar { position: relative; height: 38px; margin: 18px 4px 22px 4px; }
+.se .projbar .track { position: absolute; top: 16px; left: 0; right: 0; height: 6px; border-radius: 3px;
+                      background: var(--background-fill-secondary); }
+.se .projbar .band { position: absolute; top: 13px; height: 12px; border-radius: 6px;
+                     background: color-mix(in srgb, var(--se-accent) 30%%, transparent); }
+.se .projbar .pin { position: absolute; top: 6px; width: 3px; height: 26px; border-radius: 2px; }
+.se .projbar .lbl { position: absolute; font-size: 11px; white-space: nowrap; transform: translateX(-50%%); }
+""" % accent
+
+
+def _e(x):
+    import html as _h
+    return _h.escape(str(x))
+
+
+def _pct(p):
+    return "—" if p is None or (isinstance(p, float) and np.isnan(p)) else f"{p:.0%}"
+
+
+def _tile(k, v, cls=""):
+    return f'<div class="tile"><div class="k">{_e(k)}</div><div class="v {cls}">{v}</div></div>'
+
+
+def _verdict_cls(verdict):
+    v = verdict.upper()
+    return "v-skip" if v.startswith("SKIP") else "v-lean" if v.startswith("LEAN") else \
+        "v-thin" if v.startswith("THIN") else "v-pass"
+
+
+def _bars_svg(games, line):
+    """Last-10 games as bars against the line."""
+    if not games:
+        return ""
+    vals = [g_["value"] for g_ in games]
+    top = max(max(vals), line) * 1.15 or 1
+    W, H, pad = 320, 130, 16
+    bw = (W - 2 * pad) / len(vals)
+    ly = H - 22 - (line / top) * (H - 40)
+    out = [f'<svg viewBox="0 0 {W} {H}" width="100%" style="max-width:520px;display:block">']
+    for i_, g_ in enumerate(games):
+        v = g_["value"]
+        h = (v / top) * (H - 40)
+        x = pad + i_ * bw + 3
+        y = H - 22 - h
+        col = "#16a34a" if v > line else "#dc2626" if v < line else "#9ca3af"
+        out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw - 6:.1f}" height="{max(h, 1):.1f}" rx="3" fill="{col}" opacity=".85"/>')
+        out.append(f'<text x="{x + (bw - 6) / 2:.1f}" y="{y - 3:.1f}" font-size="10" text-anchor="middle" '
+                   f'fill="currentColor">{v:g}</text>')
+        out.append(f'<text x="{x + (bw - 6) / 2:.1f}" y="{H - 8}" font-size="8.5" text-anchor="middle" '
+                   f'fill="currentColor" opacity=".6">{"" if g_["home"] else "@"}{_e(str(g_["opp"])[:4])}</text>')
+    out.append(f'<line x1="{pad}" x2="{W - pad}" y1="{ly:.1f}" y2="{ly:.1f}" stroke="var(--se-accent)" '
+               f'stroke-width="2" stroke-dasharray="5 4"/>')
+    out.append(f'<text x="{W - pad}" y="{ly - 4:.1f}" font-size="10" text-anchor="end" fill="var(--se-accent)" '
+               f'font-weight="700">line {line:g}</text></svg>')
+    return "".join(out)
+
+
+def _projbar(r):
+    lo_v = max(0.0, min(r["projection"] - 1.6 * r["spread"], r["line"] * 0.6))
+    hi_v = max(r["projection"] + 1.6 * r["spread"], r["line"] * 1.4)
+    span = (hi_v - lo_v) or 1
+
+    def pos(x):
+        return max(0.0, min(100.0, (x - lo_v) / span * 100))
+    b1, b2 = pos(r["projection"] - r["spread"]), pos(r["projection"] + r["spread"])
+    return (f'<div class="projbar"><div class="track"></div>'
+            f'<div class="band" style="left:{b1:.1f}%;width:{b2 - b1:.1f}%"></div>'
+            f'<div class="pin" style="left:{pos(r["line"]):.1f}%;background:#9ca3af"></div>'
+            f'<div class="lbl" style="left:{pos(r["line"]):.1f}%;top:-12px">line {r["line"]:g}</div>'
+            f'<div class="pin" style="left:{pos(r["projection"]):.1f}%;background:var(--se-accent)"></div>'
+            f'<div class="lbl acc" style="left:{pos(r["projection"]):.1f}%;top:34px;font-weight:700">'
+            f'projection {r["projection"]:.1f}</div></div>'
+            f'<div class="sub" style="text-align:center">shaded = his typical range (±{r["spread"]:.1f})</div>')
+
+
+def _reason_list(reasons, side, other_label="OVER/UNDER"):
+    """reasons: [(tag, text)] — split into for / against / info relative to `side`."""
+    pro = [t for tag, t in reasons if tag == side]
+    con = [t for tag, t in reasons if tag not in ("•", side)]
+    info = [t for tag, t in reasons if tag == "•"]
+    h = ""
+    if pro:
+        h += f'<h4 class="good">Why {_e(side)} ({len(pro)})</h4><ul class="why">' + "".join(
+            f'<li><span class="mark good">▲</span>{_e(t)}</li>' for t in pro) + "</ul>"
+    if con:
+        h += f'<h4 class="bad">Against it ({len(con)})</h4><ul class="why">' + "".join(
+            f'<li><span class="mark bad">▼</span>{_e(t)}</li>' for t in con) + "</ul>"
+    if info:
+        h += f'<details><summary>Other context ({len(info)})</summary><ul class="why">' + "".join(
+            f'<li><span class="mark info">•</span>{_e(t)}</li>' for t in info) + "</ul></details>"
+    return h
+
+
+def render_prop(r):
+    if not r:
+        return ""
+    vs = "vs" if r["home"] else "@"
+    head = (f'<div class="card"><h3>{_e(r["player"])} <span class="acc">{_e(r["stat"])} {r["line"]:g}</span></h3>'
+            f'<div class="sub">{_e(r["sport"])} · {vs} {_e(r["opponent"])} · {_e(r["game_date"])}'
+            + (f' · <span class="chip warn">⚠️ {_e(r["status"])}</span>' if r["status"] else "")
+            + (f' · <span class="chip acc">×{r["mult"]:.2f} payout</span>' if abs(r.get("mult", 1) - 1) > 0.001 else "")
+            + "</div>")
+    v = (f'<div class="verdict {_verdict_cls(r["verdict"])}"><div class="big">{_e(r["pick"])} {r["prob"]:.0%}</div>'
+         f'<div>{_e(r["verdict"])}</div></div>')
+    warns = ""
+    if r.get("missed"):
+        warns += (f'<div class="banner amber">Hasn\'t played his team\'s last {r["missed"]} game(s) — '
+                  f'last played {_e(r["last_played"])}.</div>')
+    if r.get("sanity"):
+        warns += f'<div class="banner amber">⚠️ {_e(r["sanity"])}</div>'
+    tiles = '<div class="row">' + "".join([
+        _tile("Season", f'{r["season_avg"]:.1f}'), _tile("Last 5", f'{r["l5"]:.1f}'),
+        _tile("Last 10", f'{r["l10"]:.1f}'),
+        _tile("Hit rate L10", f'{r["hits"]}/{r["n_recent"]}', "good" if r["hits"] >= 6 else "bad" if r["hits"] <= 4 else ""),
+        _tile("Rest", f'{r["rest"]}d', "bad" if r["rest"] <= 1 and r["sport"] in ("NBA", "CBB") else ""),
+        _tile("Reasons", f'<span class="good">{r["agree"]}</span>–<span class="bad">{r["against"]}</span>')]) + "</div>"
+    chart = (f'<div class="card"><h4>Last {len(r["recent_games"])} games vs the line</h4>'
+             f'{_bars_svg(r["recent_games"], r["line"])}{_projbar(r)}</div>')
+    # adjustments
+    rows = [("Model (ML · form · per-minute)", f'{r["base"]:.1f}', "")]
+    for label, f in r["adj"]:
+        rows.append((label, f"×{f:.3f}", "good" if f > 1 else "bad"))
+    if r["total_adj"] != r["raw_adj"]:
+        rows.append((f"(game factors capped at ×{r['total_adj']:.3f})", "", "warn"))
+    for label, f in r.get("role", []):
+        rows.append(("🔁 " + label, f"×{f:.3f}", "good" if f > 1 else "bad"))
+    for label, f in r["health"]:
+        rows.append(("🩹 " + label, f"×{f:.3f}", "bad"))
+    for n_ in r.get("sev_notes", []):
+        rows.append(("   " + n_, "", "warn"))
+    rows.append(("After adjustments", f'{r["model_projection"]:.1f}', ""))
+    rows.append((f"Blended {PROP_MARKET_WEIGHT:.0%} with the line", f'<b>{r["projection"]:.1f}</b>', "acc"))
+    adj_tbl = '<div class="card"><h4>How the number was built</h4><table>' + "".join(
+        f'<tr><td>{_e(a)}</td><td class="{c}" style="text-align:right">{b}</td></tr>' for a, b, c in rows) + "</table></div>"
+    ladder = '<div class="card"><h4>Nearby lines (chance of OVER)</h4><div>' + "".join(
+        f'<span class="chip {"acc" if abs(L - r["line"]) < 1e-9 else ""}">{L:g}: {po:.0%}</span>' for L, po in r["ladder"]) \
+        + '</div><div class="sub" style="margin-top:6px">Break-even per leg: ' + " · ".join(
+            f'{_e(k)} {v_:.1%} {"✅" if r["prob"] >= v_ else "❌"}' for k, v_ in BREAK_EVEN.items()) \
+        + (f' · push chance {r["push"]:.0%}' if r.get("push", 0) > 0.005 else "") + "</div></div>"
+    why = f'<div class="card">{_reason_list(r["reasons"], r["pick"])}</div>'
+    bt = ""
+    if r.get("backtest"):
+        b = r["backtest"]
+        bt = (f'<div class="card"><h4>Backtest — his last {b["n"]} games</h4><div class="row">'
+              + _tile("Calls right", _pct(b["right"])) + _tile("Confident calls", f'{_pct(b["conf_right"])} ({b["conf_n"]})')
+              + _tile("Avg miss", f'{b["miss"]:.1f}') + '</div><div class="sub">Graded against stand-in lines '
+              '(old Underdog lines aren\'t free), so treat it as a rough check.</div></div>')
+    return f'<div class="se">{head}{v}{warns}{tiles}</div>{chart}{adj_tbl}{why}{ladder}{bt}</div>'
+
+
+def render_game(ga, sport):
+    if not ga:
+        return ""
+    g, m = ga["game"], ga["model"]
+    hn, an = ga["home"], ga["away"]
+    ph = m["p_home_win"]
+    head = (f'<div class="se"><div class="card"><h3>{_e(g["away"]["name"])} @ {_e(g["home"]["name"])}</h3>'
+            f'<div class="sub">{_e(sport)} · {_e(g.get("venue") or "")}{" · neutral site" if g["neutral"] else ""}</div>'
+            f'<div class="row" style="margin-top:8px">'
+            + _tile(f"{an} model", f'{m["away_pts"]:.1f}') + _tile(f"{hn} model", f'{m["home_pts"]:.1f}')
+            + _tile("Total", f'{m["total"]:.1f}') + _tile("Margin (blend)", f'{hn} {m["margin_blend"]:+.1f}') + "</div>"
+            f'<div style="margin-top:10px;display:flex;height:26px;border-radius:13px;overflow:hidden;font-size:12px;font-weight:700;color:#fff">'
+            f'<div style="width:{(1 - ph) * 100:.0f}%;background:#6b7280;display:flex;align-items:center;padding-left:8px">{_e(an)} {1 - ph:.0%}</div>'
+            f'<div style="width:{ph * 100:.0f}%;background:var(--se-accent);display:flex;align-items:center;justify-content:flex-end;padding-right:8px">{_e(hn)} {ph:.0%}</div>'
+            f'</div></div>')
+    bets = '<div class="card"><h4>Bets</h4><table><tr><th>Market</th><th>Pick</th><th>Chance</th><th>Why</th></tr>' + "".join(
+        f'<tr><td>{_e(b["market"])}</td><td><b>{_e(b["label"])}</b> {"✅" if b["ok"] else ""}</td>'
+        f'<td class="{"good" if b["ok"] else ""}">{b["prob"]:.0%}</td><td class="sub">{_e(b["why"])}</td></tr>'
+        for b in ga["bets"]) + "</table>" + ("" if ga["bets"] else '<div class="sub">No lines posted yet.</div>')
+    best = [b for b in ga["bets"] if b["ok"]]
+    if best:
+        b = max(best, key=lambda x: x["prob"])
+        bets += f'<div class="verdict v-lean"><div class="big">{_e(b["label"])}</div><div>{_e(b["market"])} · {b["prob"]:.0%}</div></div>'
+    else:
+        bets += '<div class="verdict v-pass"><div class="big">Pass</div><div>No bet clears the bar here.</div></div>'
+    bets += "</div>"
+    groups = {}
+    for tag, t in ga["reasons"]:
+        groups.setdefault(tag, []).append(t)
+    why = '<div class="card"><h4>Why</h4>'
+    for tag in [hn, an, "OVER", "UNDER", "•"]:
+        if tag in groups:
+            title = "Other context" if tag == "•" else f"Points to {tag}"
+            cls = "info" if tag == "•" else "acc"
+            why += f'<div style="margin-top:6px"><b class="{cls}">{_e(title)}</b><ul class="why">' + "".join(
+                f"<li>{_e(t)}</li>" for t in groups[tag]) + "</ul></div>"
+    why += "</div>"
+    return head + bets + why + "</div>"
+
+
+def render_table(df, title=""):
+    if df is None or len(df) == 0:
+        return f'<div class="se"><div class="card sub">{_e(title or "Nothing to show")}</div></div>'
+    cols = list(df.columns)
+    rows = "".join("<tr>" + "".join(
+        f'<td>{_e(v) if not str(v).endswith("★") else "<b class=good>" + _e(v) + "</b>"}</td>' for v in r) + "</tr>"
+        for r in df.astype(str).values)
+    return (f'<div class="se"><div class="card"><h4>{_e(title)}</h4><div style="overflow-x:auto"><table><tr>'
+            + "".join(f"<th>{_e(c)}</th>" for c in cols) + f"</tr>{rows}</table></div></div></div>")
+
+
+def _entries_html(df, top=3):
+    if df is None or len(df) == 0:
+        return ""
+    h = '<div class="card"><h4>Best Underdog entries</h4>'
+    for r in df.head(top).itertuples():
+        stake = suggest_stake(r.kelly) if r[2] > 0 else None
+        h += (f'<div style="padding:8px 0;border-bottom:1px solid var(--border-color-primary)">'
+              f'<b>{_e(r.type)}</b> <span class="chip {"good" if r[2] > 0 else "bad"}">EV {r[2]:+.0%}</span>'
+              f'<span class="chip">cashes {r[3]:.0%}</span>'
+              + ('<span class="chip warn">same game</span>' if r[4] else "")
+              + (f'<span class="chip acc">stake ${stake[0]:.2f}</span>' if stake else "")
+              + f'<div class="sub">{_e(r.picks)}</div>'
+              + "".join(f'<div class="sub">🔗 {_e(x)}</div>' for x in (r.links or [])) + "</div>")
+    return h + "</div>"
+
+
+def render_best(b, sort_by="Chance (highest first)"):
+    if not b:
+        return ""
+    b = dict(b, props=sort_props(b["props"], sort_by))
+    be = BREAK_EVEN["2-pick power"]
+    warn = loss_limit_warning()
+    h = '<div class="se">' + (f'<div class="banner red">{_e(warn)}</div>' if warn else "")
+    h += ('<div class="row">' + _tile("Props", len(b["props"])) + _tile("Game picks", len(b["team"]))
+          + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
+    if b["props"]:
+        h += f'<div class="card"><h4>Player props</h4><div class="sub">Sorted by {_e(sort_by.lower())}</div>'
+        for rank, r in enumerate(b["props"], 1):
+            sup = _supporting(r["reasons"], r["pick"], 3)
+            h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
+                  f'<b class="acc">#{rank}</b> <b>{_e(r["player"])}</b> <span class="sub">{_e(r["sport"])}</span><br>'
+                  f'<span class="chip acc">{_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</span>'
+                  f'<span class="chip good"><b>{r["prob"]:.1%}</b></span>'
+                  f'<span class="chip">+{(r["prob"] - be) * 100:.1f} pts over break-even</span>'
+                  f'<span class="chip">proj {r["projection"]:.1f}</span>'
+                  f'<span class="chip">{r["agree"]} for / {r["against"]} against</span>'
+                  + (f'<span class="chip warn">{_e(r["status"])}</span>' if r["status"] else "")
+                  + (f'<span class="chip acc">×{r["mult"]:.2f}</span>' if abs(r.get("mult", 1) - 1) > 0.001 else "")
+                  + '<ul class="why">' + "".join(f'<li><span class="mark good">▲</span>{_e(t)}</li>' for t in sup)
+                  + "</ul></div>")
+        h += "</div>"
+    else:
+        h += '<div class="card"><h4>Player props</h4><div class="sub">Nothing clears the bar today. Passing is a fine result.</div></div>'
+    if b["team"]:
+        h += '<div class="card"><h4>Game picks</h4><div class="sub">Sorted by chance, highest first</div>'
+        for rank, x in enumerate(sorted(b["team"], key=lambda x: -x["bet"]["prob"]), 1):
+            ga, bet = x["ga"], x["bet"]
+            sup = _supporting(ga["reasons"], bet["pick"], 3)
+            h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
+                  f'<span class="sub">{_e(x["sport"])} · {_e(ga["away"])} @ {_e(ga["home"])}</span><br>'
+                  f'<b class="acc">#{rank}</b> <b>{_e(bet["label"])}</b> <span class="chip">{_e(bet["market"])}</span>'
+                  f'<span class="chip good"><b>{bet["prob"]:.1%}</b></span><div class="sub">{_e(bet["why"])}</div>'
+                  + '<ul class="why">' + "".join(f'<li><span class="mark good">▲</span>{_e(t)}</li>' for t in sup)
+                  + "</ul></div>")
+        h += "</div>"
+    if len(b["props"]) >= 2:
+        h += _entries_html(_LAST.get("entries"))
+    near = b.get("near_props", [])[:8]
+    tnear = b.get("near_team", [])[:6]
+    if near or tnear:
+        h += '<div class="card"><h4>Close calls — just missed</h4><table>'
+        for r in near:
+            h += (f'<tr><td><b>{_e(r["player"])}</b> {_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</td>'
+                  f'<td class="warn">{r["prob"]:.0%}</td><td class="sub">{_e(r["why_not"])}</td></tr>')
+        for x in tnear:
+            h += (f'<tr><td><b>{_e(x["bet"]["label"])}</b> <span class="sub">{_e(x["ga"]["away"])} @ '
+                  f'{_e(x["ga"]["home"])}</span></td><td class="warn">{x["bet"]["prob"]:.0%}</td>'
+                  f'<td class="sub">{_e(x["why_not"])}</td></tr>')
+        h += "</table></div>"
+    sc = b.get("scan")
+    if sc:
+        rows_ = "".join(f'<tr><td>{_e(sp)}</td><td>{i_["games"]} games'
+                        + (f' · <span class="warn">{i_["no_lines"]} without lines</span>' if i_["no_lines"] else "")
+                        + (f' · <span class="sub">{_e(i_["note"])}</span>' if i_["note"] else "") + "</td></tr>"
+                        for sp, i_ in sc["sports"].items())
+        board = {"loaded": f'loaded — {sc["board_lines"]} lines for {sc["date"]}', "blocked": "couldn\'t load (paste lines instead)",
+                 "not used": "not used"}[sc["board"]]
+        h += (f'<div class="card"><h4>What was scanned</h4><table>{rows_}'
+              f'<tr><td>Underdog board</td><td>{board}</td></tr>'
+              f'<tr><td>Props checked</td><td>{sc["props_checked"]} of {sc["props_available"]}</td></tr>'
+              f'<tr><td>Bar</td><td>{_e(sc["strictness"])} — props {sc["prop_bar"]:.1%}+</td></tr></table>'
+              + "".join(f'<div class="banner amber" style="font-weight:500">{_e(t)}</div>' for t in sc.get("tips", []))
+              + (f'<details><summary>Skipped ({len(b["skipped"])})</summary><ul class="why">'
+                 + "".join(f"<li>{_e(x)}</li>" for x in b["skipped"][:20]) + "</ul></details>" if b.get("skipped") else "")
+              + "</div>")
+    h += ('<div class="sub">These are model leans, not sure things. Check injury news right before you bet. '
+          "Recommendations are saved as the model's picks so My picks can grade them.</div></div>")
+    return h
+
+
+def render_slate():
+    legs = _LAST.get("slate") or []
+    if not legs:
+        return ""
+    h = '<div class="se"><div class="card"><h4>Your picks, ranked</h4><table><tr><th>Pick</th><th>Chance</th><th>Proj</th><th></th></tr>'
+    for l in sorted(legs, key=lambda x: x["prob"], reverse=True):
+        ok = l["prob"] >= BREAK_EVEN["2-pick power"]
+        h += (f'<tr><td><b>{_e(l["player"])}</b> {_e(l["pick"])} {l["line"]:g} {_e(l["stat"])}</td>'
+              f'<td class="{"good" if ok else "bad"}">{l["prob"]:.0%}</td><td>{l["projection"]:.1f}</td>'
+              f'<td>{"⚠️ " + _e(l["status"]) if l["status"] else ""}</td></tr>')
+    h += "</table></div>" + _entries_html(_LAST.get("entries"))
+    ec = _LAST.get("entry_check")
+    if ec and ec["n"] == len(legs):
+        h += (f'<div class="card"><h4>Your full {ec["n"]}-leg entry</h4><div class="row">'
+              + _tile("All hit", f'{ec["p_all"]:.1%}') + (_tile("Miss by one", f'{ec["miss1"]:.0%}') if ec["miss1"] is not None else "")
+              + _tile("Needs to pay", f'{ec["fair"]:.1f}x+')
+              + (_tile("At payout", f'{ec["pay"]:g}x', "good" if ec["pay"] and ec["pay"] > ec["fair"] else "bad") if ec["pay"] else "")
+              + "</div>" + "".join(f'<div class="sub">🔗 {_e(x)}</div>' for x in ec.get("links", []))
+              + (f'<div class="sub">Linked legs change the all-hit chance from {ec["p_indep"]:.1%} (if independent) '
+                 f'to {ec["p_all"]:.1%}.</div>' if ec.get("links") else "")
+              + "</div>")
+    return h + "</div>"
+
+
+def _bankroll_svg():
+    ents = load_entries()
+    done = ents[ents["status"].isin(["WON", "LOST", "PARTIAL", "REFUND"])].copy() if len(ents) else ents
+    if len(done) < 2:
+        return ""
+    done["p"] = pd.to_numeric(done["profit"], errors="coerce").fillna(0)
+    done = done.sort_values(["game_date", "entry_id"])
+    start = float(get_settings().get("bankroll") or 0)
+    ys = list(start + done["p"].cumsum())
+    ys = [start] + ys
+    W, H, pad = 320, 120, 10
+    lo, hi = min(ys), max(ys)
+    span = (hi - lo) or 1
+    pts = " ".join(f"{pad + i_ * (W - 2 * pad) / (len(ys) - 1):.1f},{H - pad - (y - lo) / span * (H - 2 * pad):.1f}"
+                   for i_, y in enumerate(ys))
+    col = "#16a34a" if ys[-1] >= ys[0] else "#dc2626"
+    return (f'<div class="card"><h4>{"Bankroll" if start else "Profit"} over your entries</h4>'
+            f'<svg viewBox="0 0 {W} {H}" width="100%" style="max-width:520px">'
+            f'<polyline points="{pts}" fill="none" stroke="{col}" stroke-width="2.5"/></svg>'
+            f'<div class="sub">{"$" + format(ys[0], ",.0f") + " → $" + format(ys[-1], ",.0f") if start else f"{ys[-1]:+.2f}"}</div></div>')
+
+
+def render_tracker():
+    df = load_picks()
+    if df.empty:
+        return '<div class="se"><div class="card sub">No picks saved yet. Analyze a pick or run Best bets, then save.</div></div>'
+    g = df[df["result"].isin(["WIN", "LOSS"])].copy()
+    w = int((g["result"] == "WIN").sum())
+    rate = w / len(g) if len(g) else None
+    ents = load_entries()
+    done = ents[ents["status"].isin(["WON", "LOST", "PARTIAL", "REFUND"])] if len(ents) else ents
+    stake = pd.to_numeric(done["stake"], errors="coerce").fillna(0).sum() if len(done) else 0
+    prof = pd.to_numeric(done["profit"], errors="coerce").fillna(0).sum() if len(done) else 0
+    need = BREAK_EVEN["2-pick power"]
+    h = '<div class="se">'
+    warn = loss_limit_warning()
+    if warn:
+        h += f'<div class="banner red">{_e(warn)}</div>'
+    h += ('<div class="row">' + _tile("Record", f"{w}-{len(g) - w}")
+          + _tile("Hit rate", _pct(rate), "good" if rate and rate >= need else "bad" if rate is not None else "")
+          + _tile("Pending", int((df["result"].astype(str).str.strip() == "").sum()))
+          + _tile("Profit", f"${prof:+,.2f}", "good" if prof > 0 else "bad" if prof < 0 else "")
+          + _tile("ROI", f"{prof / stake:+.0%}" if stake else "—", "good" if prof > 0 else "bad" if prof < 0 else "")
+          + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
+    if len(g) and len(g) < 100 and False:
+        h += f'<div class="banner amber">Only {len(g)} graded — under ~100 picks, records are mostly luck either way.</div>'
+    h += _bankroll_svg()
+
+    def table(title, rows_):
+        if not rows_:
+            return ""
+        return (f'<div class="card"><h4>{_e(title)}</h4><table><tr><th></th><th>Record</th><th>Hit</th></tr>'
+                + "".join(f'<tr><td>{_e(a)}</td><td>{b_}</td><td class="{c}">{d}</td></tr>' for a, b_, c, d in rows_)
+                + "</table></div>")
+
+    def rr(label, grp, nd):
+        ww, ll = int((grp["result"] == "WIN").sum()), int((grp["result"] == "LOSS").sum())
+        if ww + ll == 0:
+            return None
+        r_ = ww / (ww + ll)
+        return (label, f"{ww}-{ll}", ("good" if r_ >= nd else "bad") if nd else "", f"{r_:.0%}")
+    if len(g):
+        h += table("Who picked it", [x for x in (rr("Your picks", g[g["source"] == "me"], need),
+                                                 rr("Model's daily picks", g[g["source"] == "model"], need)) if x])
+        h += table("Props vs game picks", [x for x in (
+            [rr("Player props", g[g["kind"] == "prop"], need)]
+            + [rr(f"Game {m_.lower()}", g[(g["kind"] == "team") & (g["stat"] == m_)], 0.524) for m_ in ("SPREAD", "TOTAL", "ML")]) if x])
+        h += table("By sport", [x for sp, grp in g.groupby("sport") if (x := rr(sp, grp, need))])
+        props = g[g["kind"] == "prop"]
+        if len(props):
+            h += table("By stat", [x for st, grp in sorted(props.groupby("stat"), key=lambda kv: -len(kv[1]))[:10]
+                                   if (x := rr(st, grp, need))])
+            h += table("Over vs under", [x for pk, grp in props.groupby("pick") if (x := rr(pk, grp, need))])
+        g["p"] = pd.to_numeric(g["prob"], errors="coerce")
+        g["bucket"] = pd.cut(g["p"], [0, 0.55, 0.60, 0.65, 0.70, 1.0], labels=["<55%", "55-60%", "60-65%", "65-70%", "70%+"])
+        cal = [(str(b_), f"said {grp['p'].mean():.0%}", "good" if abs((grp["result"] == "WIN").mean() - grp["p"].mean()) < 0.08 else "warn",
+                f"hit {(grp['result'] == 'WIN').mean():.0%} ({len(grp)})") for b_, grp in g.groupby("bucket", observed=True)]
+        if cal:
+            h += ('<div class="card"><h4>Does confidence mean anything?</h4><table><tr><th>Bucket</th><th>Model said</th><th>Actually hit</th></tr>'
+                  + "".join(f'<tr><td>{a}</td><td>{b_}</td><td class="{c}">{d}</td></tr>' for a, b_, c, d in cal) + "</table></div>")
+        fs = factor_stats(df)
+        if len(fs):
+            h += ('<div class="card"><h4>Which factors actually work</h4><div class="sub">Hit rate when the factor agreed '
+                  'with your pick vs when it pointed the other way.</div><table><tr><th>Factor</th><th>Agreed</th><th>Against</th></tr>'
+                  + "".join(f'<tr><td>{_e(r_.factor)}</td><td>{_pct(r_.agree_hit)} ({r_.agree_n})</td>'
+                            f'<td>{_pct(r_.against_hit)} ({r_.against_n})</td></tr>' for r_ in fs.itertuples())
+                  + "</table></div>")
+    if len(ents):
+        h += ('<div class="card"><h4>Underdog entries</h4><table><tr><th>#</th><th>Date</th><th>Entry</th><th>Stake</th><th>Result</th></tr>'
+              + "".join(f'<tr><td>{_e(e.entry_id)}</td><td>{_e(e.game_date)}</td><td>{_e(e.n)}-leg {_e(e.type)} @ {_e(e.payout)}x</td>'
+                        f'<td>${_e(e.stake)}</td><td class="{"good" if e.status == "WON" else "bad" if e.status == "LOST" else ""}">'
+                        f'{_e(e.status)} {_e(e.profit)}</td></tr>' for e in ents.iloc[::-1].head(25).itertuples())
+              + "</table></div>")
+    h += _clv_html() + _shadow_html()
+    h += f'<div class="sub">Confidence: props {CALIBRATION:.2f}, game picks {CALIBRATION_TEAM:.2f}</div></div>'
+    return h
+
+
+def clv_stats(df=None):
+    df = load_picks() if df is None else df
+    g = df[pd.to_numeric(df["clv"], errors="coerce").notna()].copy()
+    if g.empty:
+        return []
+    g["c"] = pd.to_numeric(g["clv"], errors="coerce")
+    out = []
+    for label, grp in (("All picks", g), ("Player props", g[g["kind"] == "prop"]), ("Game picks", g[g["kind"] == "team"])):
+        if len(grp):
+            out.append((label, len(grp), float((grp["c"] > 0).mean()), float((grp["c"] < 0).mean()), float(grp["c"].mean())))
+    return out
+
+
+def _clv_html():
+    rows = clv_stats()
+    if not rows:
+        return ('<div class="card"><h4>Beat the closing line?</h4><div class="sub">Once graded picks have a '
+                'closing line to compare (props: from Underdog lines the app saw later that day; games: ESPN\'s '
+                'close), this shows how often you got a better number than the market settled on — the best early '
+                'sign of a real edge.</div></div>')
+    return ('<div class="card"><h4>Beat the closing line?</h4><table><tr><th></th><th>Picks</th><th>Better</th>'
+            '<th>Worse</th><th>Avg</th></tr>' + "".join(
+                f'<tr><td>{_e(a)}</td><td>{n}</td><td class="good">{b_:.0%}</td><td class="bad">{w:.0%}</td>'
+                f'<td class="{"good" if m_ > 0 else "bad"}">{m_:+.2f}</td></tr>' for a, n, b_, w, m_ in rows)
+            + '</table><div class="sub">Getting a better number than the close more than half the time usually '
+              'means real skill, even before the win-loss record catches up.</div></div>')
+
+
+def _shadow_html():
+    sr = shadow_report()
+    if not sr.get("graded"):
+        return (f'<div class="card"><h4>Props vs real Underdog lines</h4><div class="sub">Every prop Best bets checks '
+                f'is saved and graded after the games ({sr.get("checked", 0)} saved so far, {sr.get("pending", 0)} waiting '
+                'on games). This becomes a true backtest against real lines as it fills up — tap Grade on My picks '
+                'after games finish.</div></div>')
+    h = ('<div class="card"><h4>Props vs real Underdog lines</h4><div class="row">'
+         + _tile("Props graded", sr["graded"]) + _tile("Model\'s side hit", f'{sr["all"]:.1%}')
+         + _tile("Waiting", sr["pending"]) + "</div><table><tr><th>If you only took…</th><th>Picks</th><th>Hit</th></tr>")
+    be = BREAK_EVEN["2-pick power"]
+    for label, n, rate in sr["cuts"]:
+        h += (f'<tr><td>{_e(label)}</td><td>{n}</td><td class="{"good" if rate >= be else "bad"}">'
+              f'{_pct(rate)}</td></tr>' if n else f'<tr><td>{_e(label)}</td><td>0</td><td>—</td></tr>')
+    h += '</table><h4 style="margin-top:10px">Said vs actually hit</h4><table><tr><th>Bucket</th><th>Said</th><th>Hit</th><th>n</th></tr>'
+    for b_, n, said, hit in sr["buckets"]:
+        h += f'<tr><td>{_e(b_)}</td><td>{said:.0%}</td><td class="{"good" if abs(hit - said) < 0.06 else "warn"}">{hit:.0%}</td><td>{n}</td></tr>'
+    h += "</table>"
+    if sr.get("by_stat"):
+        h += '<details><summary>By stat & side</summary><table>' + "".join(
+            f'<tr><td>{_e(st)}</td><td>{n}</td><td>{r_:.0%}</td></tr>' for st, n, r_ in sr["by_stat"] + sr["by_side"]) \
+            + "</table></details>"
+    return h + "</div>"
+
+
+def render_backtest(sm):
+    if not sm:
+        return ""
+    h = (f'<div class="se"><div class="card"><h3>Real backtest — {_e(sm["sport"])}</h3>'
+         f'<div class="sub">{_e(sm["from"])} to {_e(sm["to"])} · graded against the sportsbook\'s real closing lines · '
+         f'{sm["with_lines"]} of {sm["games"]} games had lines · {_e(sm["strictness"])} bar · break-even 52.4% at -110</div></div>')
+    for mk, v in sm["markets"].items():
+        name = {"SPREAD": "Spread picks", "TOTAL": "Over/under picks", "ML": "Moneyline picks"}[mk]
+        if not v["picks"]:
+            h += f'<div class="card"><h4>{name}</h4><div class="sub">No picks cleared the bar.</div></div>'
+            continue
+        good = v["roi"] > 0
+        h += (f'<div class="card"><h4>{name}</h4><div class="row">'
+              + _tile("Record", f'{v["wins"]}-{v["losses"]}' + (f'-{v["pushes"]}' if v["pushes"] else ""))
+              + _tile("Win %", f'{v["win_pct"]:.1%}', "good" if v["win_pct"] >= 0.524 or mk == "ML" and good else "bad")
+              + _tile("Units", f'{v["units"]:+.1f}', "good" if good else "bad")
+              + _tile("ROI", f'{v["roi"]:+.1%}', "good" if good else "bad") + "</div>"
+              + f'<div class="sub" style="margin-top:6px">Model\'s side on every game: {_pct(v["all_games_win_pct"])} '
+                f'of {v["all_games"]}'
+              + (f' · line moved toward the pick {v["moved_with"]:.0%} of the time ({v["moved_n"]})' if v["moved_n"] else "")
+              + "</div>")
+        if sm["buckets"].get(mk):
+            h += ('<table style="margin-top:8px"><tr><th>Model vs line gap</th><th>Games</th><th>Hit</th></tr>'
+                  + "".join(f'<tr><td>{_e(b_)} pts</td><td>{n}</td><td class="{"good" if r_ >= 0.524 else "bad"}">'
+                            f'{r_:.0%}</td></tr>' for b_, n, r_ in sm["buckets"][mk]) + "</table>")
+        h += "</div>"
+    h += ('<div class="sub">Injuries aren\'t in this replay (old injury reports aren\'t saved). A real edge shows up '
+          'as win % above 52.4% on a few hundred picks — and bigger gaps hitting more often.</div></div>')
+    return h
+
+
+def render_pregame(rows):
+    if not rows:
+        return '<div class="se"><div class="card sub">No saved picks waiting on today\'s games.</div></div>'
+    h = '<div class="se"><div class="card"><h4>Pre-game check</h4>'
+    for r in rows:
+        mark, cls = {"ok": ("✅", "good"), "warn": ("⚠️", "warn"), "bad": ("🚨", "bad")}[r["level"]]
+        h += (f'<div style="padding:8px 0;border-bottom:1px solid var(--border-color-primary)">'
+              f'<b class="{cls}">{mark}</b> <b>#{_e(r["id"])} {_e(r["label"])}</b>'
+              + (f' <span class="chip">now {r["prob_now"]:.0%}</span>' if r.get("prob_now") is not None else "")
+              + '<ul class="why">' + ("".join(f'<li class="{lv if lv != "•" else ""}">{_e(t)}</li>' for lv, t in r["flags"])
+                                      or '<li class="sub">Nothing changed — still good.</li>') + "</ul></div>")
+    return h + '</div><div class="sub">Run this about an hour before games — that\'s when late injury news lands.</div></div>'
+
+
+def render_checks(checks):
+    icon = {"ok": "✅", "warn": "⚠️", "fail": "❌"}
+    h = '<div class="se"><div class="card"><h4>Data check</h4><table>'
+    for name, lvl, msg, secs in checks:
+        h += (f'<tr><td>{icon[lvl]}</td><td><b>{_e(name)}</b><div class="sub">{_e(msg)}</div></td>'
+              f'<td class="sub">{secs:.1f}s</td></tr>')
+    bad = [c for c in checks if c[1] == "fail"]
+    h += "</table>" + (f'<div class="banner red">{len(bad)} source(s) not working — picks that need them will be '
+                       'missing or less accurate. Send me the message if it keeps happening.</div>' if bad else
+                       '<div class="banner blue">Everything it needs is reachable.</div>')
+    return h + "</div></div>"
+
+
+# ---------------------------------------------------------------- the app
+
+def launch_app(share=True):
+    import gradio as gr
+    import inspect
+    try:
+        gr.close_all()        # re-running the Colab cell replaces the old app instead of stacking
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        learn_calibration()   # re-check now that Drive (and your log) may be connected
+        _load_saved_payouts()
+    except Exception:  # noqa: BLE001
+        pass
+    pd.set_option("display.width", 250)
+    pd.set_option("display.max_columns", 30)
+    sports = list(SPORTS)
+    accent = get_settings().get("theme") or "#7c3aed"
+    css = _css(accent)
+    theme = gr.themes.Soft()
+    blocks_kw, launch_kw = {"title": "Pythia"}, {}
+    if "css" in inspect.signature(gr.Blocks.__init__).parameters:
+        blocks_kw.update(css=css, theme=theme)
+    else:
+        launch_kw.update(css=css, theme=theme)
+
+    def err_html(text):
+        last = text.strip().splitlines()[-1] if text.strip() else "Something went wrong."
+        return f'<div class="se"><div class="banner red">{_e(last.lstrip("❌ "))}</div></div>'
+
+    def run_prop(sport, player, stat, line, school, opponent, where, date, outs, backtest):
+        if not _blank(player) or line is None:
+            return '<div class="se"><div class="banner amber">Enter a player and a line.</div></div>', ""
+        home = {"Home": True, "Away": False}.get(where)
+        tm = [x.strip() for x in str(outs or "").split(",") if x.strip()] or None
+        text, r = _capture(analyze, sport, player.strip(), stat, float(line), opponent=_blank(opponent),
+                           home=home, team=_blank(school), game_date=_blank(date),
+                           teammates_out=tm, show_backtest=bool(backtest), want_result=True)
+        _LAST["prop"] = r
+        return (render_prop(r) if r else err_html(text)), text
+
+    def run_slate(text, payout):
+        picks, bad = parse_slate(text)
+        if not picks:
+            return '<div class="se"><div class="banner amber">Add at least one pick, one per line: NBA, Ty Jerome, PTS, 24.5</div></div>', ""
+        if len(picks) > 14:
+            return '<div class="se"><div class="banner amber">Keep it to 14 picks or fewer.</div></div>', ""
+        _LAST["entries"], _LAST["entry_check"] = None, None
+        out = _capture(slate, picks, payout=float(payout) if payout else None)
+        note = ""
+        if bad:
+            note += '<div class="banner amber">Couldn\'t read: ' + _e(" | ".join(bad)) + "</div>"
+        if len(picks) > MAX_LEGS:
+            note += f'<div class="banner blue">Entries max out at {MAX_LEGS} legs — it picks the best combos from your {len(picks)}.</div>'
+        warn = loss_limit_warning()
+        if warn:
+            note += f'<div class="banner red">{_e(warn)}</div>'
+        html_ = render_slate()
+        return (f'<div class="se">{note}</div>' + html_) if html_ else err_html(out), out
+
+    def run_board(sport, date, deep, progress=gr.Progress()):
+        _PROGRESS.update(fn=progress, lo=0.0, hi=0.9)
+        progress(0, "Downloading scores…")
+        text, df = _capture(team_picks, sport, _blank(date), deep=bool(deep), want_result=True)
+        _PROGRESS.update(fn=None)
+        if df is None or len(df) == 0:
+            return err_html(text), text
+        return render_table(df, f"{sport} game picks — ★ clears the bar"), text
+
+    def run_game(sport, team, opp, date, backtest, progress=gr.Progress()):
+        if not _blank(team):
+            return '<div class="se"><div class="banner amber">Enter a team.</div></div>', ""
+        _PROGRESS.update(fn=progress, lo=0.0, hi=0.9)
+        progress(0, "Downloading scores…")
+        text, ga = _capture(predict_game, sport, team.strip(), _blank(opp), _blank(date), bool(backtest),
+                            want_result=True)
+        _PROGRESS.update(fn=None)
+        return (render_game(ga, sport.upper()) if ga else err_html(text)), text
+
+    def run_best(sports_, date, use_board, props_text, max_props, deep, strict="Normal", every=False,
+                 sort_by="Chance (highest first)", progress=gr.Progress()):
+        if not sports_:
+            return '<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', ""
+        _LAST["entries"] = None
+        progress(0, "Scanning games…")
+        text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
+                           0 if every else int(max_props or 100), deep=bool(deep), strictness=strict or "Normal",
+                           progress=lambda f, d: progress(f, d), want_result=True)
+        return (render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text
+
+    def save_best_mine():
+        b = _LAST.get("best")
+        if not b:
+            return "Run Best bets first."
+        msgs = [log_pick(r, source="me") for r in b["props"]]
+        msgs += [log_team_bet(x["sport"], x["ga"], x["bet"], source="me") for x in b["team"]]
+        return "\n\n".join(msgs) or "Nothing to save."
+
+    def save_game_bet():
+        last = _LAST.get("game")
+        if not last:
+            return "Break down a game first."
+        ok = [b for b in last["ga"]["bets"] if b["ok"]] or last["ga"]["bets"]
+        if not ok:
+            return "No lines posted for this game yet."
+        return log_team_bet(last["sport"], last["ga"], max(ok, key=lambda x: x["prob"]), source="me")
+
+    def save_entry(etype, stake, payout):
+        return log_entry(_LAST.get("slate") or [], etype, stake or 0, payout or None)
+
+    def save_key(key):
+        if _blank(key):
+            os.environ["CFBD_API_KEY"] = key.strip()
+            return "✅ College football key saved for this session."
+        return "Paste your key from collegefootballdata.com/key"
+
+    def stats_for(sport):
+        return gr.update(choices=STATS[sport], value=STATS[sport][0])
+
+    def players_for(sport):
+        if sport != "NBA":
+            return gr.update(choices=[], value=None)
+        try:
+            return gr.update(choices=nba_player_list())
+        except Exception:  # noqa: BLE001
+            return gr.update(choices=[])
+
+    def tracker_view():
+        df = load_picks()
+        view = df[["id", "game_date", "source", "sport", "player", "stat", "line", "pick", "prob",
+                   "actual", "result", "entry_id"]].copy()
+        view["prob"] = (pd.to_numeric(view["prob"], errors="coerce") * 100).round().astype("Int64").astype(str) + "%"
+        return render_tracker(), view.iloc[::-1], tracker_report()
+
+    def do_grade():
+        msg = grade_picks(verbose=False)
+        html_, view, rep_ = tracker_view()
+        return (f'<div class="se"><div class="banner blue" style="white-space:pre-line;font-weight:400">{_e(msg)}</div></div>'
+                + html_), view, rep_
+
+    def restore(f):
+        if f is None:
+            return "No file."
+        path = f if isinstance(f, str) else getattr(f, "name", None)
+        df = pd.read_csv(path, dtype=str, keep_default_na=False)
+        missing = [c for c in ("player", "stat", "line", "pick") if c not in df.columns]
+        if missing:
+            return f"That file is missing columns: {missing}"
+        for c in TRACK_COLS:
+            if c not in df.columns:
+                df[c] = ""
+        save_picks(df[TRACK_COLS])
+        learn_calibration()
+        return f"✅ Restored {len(df)} picks."
+
+    def save_money(bank, maxpct, limit, same):
+        st = save_settings(bankroll=float(bank or 0), max_stake_pct=float(maxpct or 3),
+                           daily_loss_limit=float(limit or 0), allow_same_game=bool(same))
+        return (f"✅ Saved. Bankroll ${st['bankroll']:,.2f} · max {st['max_stake_pct']:g}% per entry"
+                + (f" · daily limit ${st['daily_loss_limit']:,.0f}" if st["daily_loss_limit"] else "")
+                + (" · same-game combos allowed" if st["allow_same_game"] else ""))
+
+    def run_pregame():
+        text, rows = _capture(pregame_check, want_result=True)
+        return render_pregame(rows) if isinstance(rows, list) else err_html(text)
+
+    def run_backtest(sport_, last, strict, progress=gr.Progress()):
+        progress(0, "Starting…")
+        text, sm = _capture(backtest_real, sport_, bool(last), strict or "Normal",
+                            lambda f, d: progress(f, d), want_result=True)
+        threading.Thread(target=save_cache, daemon=True).start()
+        return (render_backtest(sm) if sm else err_html(text)), text
+
+    def save_theme(color):
+        save_settings(theme=color)
+        return f"✅ Theme color saved ({color}). It'll be used every time you open the app."
+
+    st0 = get_settings()
+    set_accent_js = "(c) => { document.documentElement.style.setProperty('--se-accent', c); return c; }"
+
+    with gr.Blocks(**blocks_kw) as demo:
+        gr.HTML('<div class="se"><h3 style="font-size:24px">🏛️ Pythia <span style="font-size:12px;'
+                f'font-weight:400;opacity:.6">v{VERSION}</span></h3>'
+                '<div class="sub">Props & game picks with the reasons behind them. The first look-up for a team '
+                'downloads its games; after that it\'s quick.</div></div>')
+        update_banner = gr.HTML()
+        with gr.Tab("⭐ Best bets"):
+            with gr.Row():
+                bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports")
+                bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
+            with gr.Row():
+                bboard = gr.Checkbox(value=True, label="Try Underdog's board")
+                bdeep = gr.Checkbox(value=True, label="Injury impact")
+                bmax = gr.Slider(10, 400, value=100, step=10, label="Max props to check")
+                ball = gr.Checkbox(value=False, label="Check every prop (slower the first time each day)")
+                bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
+                                      info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
+            bprops = gr.Textbox(lines=3, label="Or paste lines (sport, player, stat, line — one per line)",
+                                placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5")
+            gob = gr.Button("Find best bets", variant="primary")
+            bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
+            outb = gr.HTML()
+            saveb = gr.Button("💾 I'm betting these — save as MY picks")
+            saveb_msg = gr.Markdown()
+            with gr.Accordion("Full text", open=False):
+                outb_t = gr.Code(language=None, lines=20)
+            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort], [outb, outb_t])
+            bsort.change(lambda how: render_best(_LAST.get("best"), how) if _LAST.get("best") else "", bsort, outb)
+            saveb.click(save_best_mine, None, saveb_msg)
+
+        with gr.Tab("Player prop"):
+            with gr.Row():
+                sport = gr.Dropdown(sports, value="NBA", label="Sport")
+                player = gr.Dropdown(choices=[], value=None, label="Player (type to search)",
+                                     allow_custom_value=True, filterable=True)
+                stat = gr.Dropdown(STATS["NBA"], value="PTS", label="Stat")
+                line = gr.Number(label="Line", value=None)
+            with gr.Accordion("More options", open=False):
+                with gr.Row():
+                    school = gr.Textbox(label="School — college only", placeholder="Duke")
+                    opponent = gr.Textbox(label="Opponent (auto if blank)")
+                    where = gr.Dropdown(["Auto", "Home", "Away"], value="Auto", label="Home/Away")
+                    date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-01")
+                with gr.Row():
+                    outs = gr.Textbox(label="Teammates out (blank = injury report)", placeholder="Name, Name")
+                    backtest = gr.Checkbox(value=True, label="Show backtest")
+            go = gr.Button("Analyze", variant="primary")
+            out = gr.HTML()
+            save1 = gr.Button("💾 Save this pick to My picks")
+            save1_msg = gr.Markdown()
+            with gr.Accordion("Full text", open=False):
+                out_t = gr.Code(language=None, lines=24)
+            sport.change(stats_for, sport, stat).then(players_for, sport, player)
+            go.click(run_prop, [sport, player, stat, line, school, opponent, where, date, outs, backtest], [out, out_t])
+            save1.click(lambda: log_pick(_LAST["prop"]), None, save1_msg)
+
+        with gr.Tab("Build an entry"):
+            gr.Markdown("One pick per line: **sport, player, stat, line** — college adds `team=School`, "
+                        "other days add `date=2026-12-06`.")
+            slate_box = gr.Textbox(lines=6, label="Picks", value=(
+                "NBA, Ty Jerome, PTS, 24.5\nNBA, Onyeka Okongwu, REB, 6.5\nNBA, Kevin Durant, PTS, 26.5"))
+            entry_pay = gr.Number(label="Payout Underdog shows for your entry (optional)", value=None)
+            go2 = gr.Button("Rank picks + best entry", variant="primary")
+            out2 = gr.HTML()
+            with gr.Row():
+                etype = gr.Dropdown(["power", "flex"], value="power", label="Entry type")
+                estake = gr.Number(label="Stake $", value=None)
+                epay = gr.Number(label="Payout x (blank = standard)", value=None)
+            with gr.Row():
+                save2 = gr.Button("💾 Save picks")
+                save3 = gr.Button("🎟️ Save as Underdog entry", variant="primary")
+            save2_msg = gr.Markdown()
+            with gr.Accordion("Full text", open=False):
+                out2_t = gr.Code(language=None, lines=20)
+            go2.click(run_slate, [slate_box, entry_pay], [out2, out2_t])
+            save2.click(lambda: "\n\n".join(log_pick(l) for l in _LAST["slate"]) or "Rank some picks first.",
+                        None, save2_msg)
+            save3.click(save_entry, [etype, estake, epay], save2_msg)
+
+        with gr.Tab("Game picks"):
+            with gr.Row():
+                gsport = gr.Dropdown(sports, value="NBA", label="Sport")
+                gdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
+                gdeep = gr.Checkbox(value=False, label="Injury impact for every game (slower)")
+            go3 = gr.Button("All games — best edges first", variant="primary")
+            with gr.Row():
+                gteam = gr.Textbox(label="Team", placeholder="PHX or Alabama")
+                gopp = gr.Textbox(label="Opponent (optional)", placeholder="LAC")
+                gbt = gr.Checkbox(value=True, label="Show backtest")
+            go4 = gr.Button("Break down this game")
+            out3 = gr.HTML()
+            save4 = gr.Button("💾 Save this game's best bet")
+            save4_msg = gr.Markdown()
+            with gr.Accordion("Full text", open=False):
+                out3_t = gr.Code(language=None, lines=24)
+            go3.click(run_board, [gsport, gdate, gdeep], [out3, out3_t])
+            go4.click(run_game, [gsport, gteam, gopp, gdate, gbt], [out3, out3_t])
+            save4.click(save_game_bet, None, save4_msg)
+
+        with gr.Tab("My picks"):
+            with gr.Row():
+                grade_btn = gr.Button("Grade finished picks", variant="primary")
+                pre_btn = gr.Button("⏱️ Pre-game check (today's picks)")
+                refresh_btn = gr.Button("Refresh")
+            pre_out = gr.HTML()
+            dash = gr.HTML()
+            with gr.Accordion("All saved picks", open=False):
+                table = gr.Dataframe(interactive=False, wrap=True)
+            with gr.Accordion("Fix or remove a pick", open=False):
+                with gr.Row():
+                    fix_id = gr.Number(label="Pick #", precision=0)
+                    fix_val = gr.Number(label="Actual stat (game picks: picked team's margin, or total)")
+                with gr.Row():
+                    fix_btn = gr.Button("Set result")
+                    del_btn = gr.Button("Delete pick")
+                fix_msg = gr.Markdown()
+            with gr.Accordion("Full text report", open=False):
+                report_t = gr.Code(language=None, lines=24)
+            with gr.Accordion("Backup / restore", open=False):
+                dl = gr.File(label="Download your pick log")
+                gr.Button("Make download").click(lambda: tracker_path() if os.path.exists(tracker_path()) else None,
+                                                 None, dl)
+                up = gr.File(label="Restore a pick log (.csv)", file_types=[".csv"])
+                up_msg = gr.Markdown()
+            grade_btn.click(do_grade, None, [dash, table, report_t])
+            pre_btn.click(run_pregame, None, pre_out)
+            refresh_btn.click(tracker_view, None, [dash, table, report_t])
+            fix_btn.click(lambda i, v: set_result(i, v) if i is not None and v is not None else "Enter both.",
+                          [fix_id, fix_val], fix_msg)
+            del_btn.click(lambda i: delete_pick(i) if i is not None else "Enter a pick #.", fix_id, fix_msg)
+            up.upload(restore, up, up_msg)
+
+        with gr.Tab("🧪 Backtest"):
+            gr.Markdown("Replays the season day by day — the game model only knows games before each day — and "
+                        "grades its picks against the **real closing lines** from the sportsbook. Free, no guessing.")
+            with gr.Row():
+                tsport = gr.Dropdown(sports, value="NBA", label="Sport")
+                tlast = gr.Checkbox(value=False, label="Include last season (slower the first time)")
+                tstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky")
+            gobt = gr.Button("Run backtest", variant="primary")
+            outt = gr.HTML()
+            with gr.Accordion("Full text", open=False):
+                outt_t = gr.Code(language=None, lines=16)
+            gr.Markdown("### Player props vs real Underdog lines")
+            shadow_out = gr.HTML()
+            gobt.click(run_backtest, [tsport, tlast, tstrict], [outt, outt_t])
+
+        with gr.Tab("Settings"):
+            gr.Markdown("### ✅ Data check")
+            chk_btn = gr.Button("Check every data source")
+            chk_out = gr.HTML()
+            chk_btn.click(lambda: render_checks(run_checks()), None, chk_out)
+            gr.Markdown("### 🎨 Theme color")
+            with gr.Row():
+                preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
+                                                                      if v == accent), None), label="Preset")
+                picker = gr.ColorPicker(value=accent, label="Or pick any color")
+            theme_msg = gr.Markdown()
+            preset.change(lambda k: THEME_PRESETS.get(k, accent), preset, picker)
+            picker.change(save_theme, picker, theme_msg).then(None, picker, None, js=set_accent_js)
+            gr.Markdown("Light/dark follows your phone or browser setting.")
+
+            gr.Markdown("### 💵 Bankroll & limits")
+            with gr.Row():
+                bank = gr.Number(label="Starting bankroll $", value=st0["bankroll"] or None)
+                maxpct = gr.Number(label="Max % per entry", value=st0["max_stake_pct"])
+                limit = gr.Number(label="Daily loss limit $ (0 = off)", value=st0["daily_loss_limit"] or None)
+            same = gr.Checkbox(value=bool(st0["allow_same_game"]), label="Allow same-game legs in suggested entries")
+            money_msg = gr.Markdown()
+            gr.Button("Save").click(save_money, [bank, maxpct, limit, same], money_msg)
+            gr.Markdown("Suggested stakes use a quarter of the Kelly amount, never more than your max %. "
+                        "Your bankroll updates as entries settle.")
+
+            gr.Markdown("### Underdog payouts")
+            pay_box = gr.Textbox(label="Power payouts (legs:payout) — update if the app shows different numbers",
+                                 value=payouts_text())
+            pay_msg = gr.Markdown()
+            gr.Button("Save payouts").click(set_power_payouts, pay_box, pay_msg)
+
+            gr.Markdown("### College football key")
+            key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
+            key_msg = gr.Markdown()
+            gr.Button("Save key").click(save_key, key, key_msg)
+
+            if _sync_cfg():
+                gr.Markdown("### ☁️ Online backup (Hugging Face)")
+                sync_msg = gr.Markdown(f"Saving to **{_dataset_name()}** automatically.")
+                with gr.Row():
+                    gr.Button("Save now").click(lambda: push_data(), None, sync_msg)
+                    gr.Button("Reload saved data").click(lambda: pull_data(), None, sync_msg)
+            gr.Markdown("### 🔄 Updates")
+            upd_msg = gr.Markdown(f"You're on version **{VERSION}**. Updates come from GitHub "
+                                  f"(`{UPDATE_REPO}`) and never touch your picks or settings.")
+            with gr.Row():
+                gr.Button("Check for updates").click(lambda: check_for_update()[1], None, upd_msg)
+                gr.Button("Install update", variant="primary").click(install_update, None, upd_msg)
+            gr.Markdown("### Storage")
+            store_box = gr.Code(label="Where your data lives", language=None, lines=8)
+            with gr.Row():
+                gr.Button("Refresh").click(storage_report, None, store_box)
+                gr.Button("Clear today's downloads").click(lambda: clear_cache() + "\n\n" + storage_report(),
+                                                           None, store_box)
+            zip_file = gr.File(label="Backup (picks, entries, settings)")
+            gr.Button("Make backup zip").click(backup_zip, None, zip_file)
+            gr.Markdown("**Stats by sport:**\n\n" + "\n\n".join(f"**{k}:** {', '.join(v)}" for k, v in STATS.items()))
+
+        demo.load(tracker_view, None, [dash, table, report_t])
+        demo.load(lambda: '<div class="se">' + _shadow_html() + "</div>", None, shadow_out)
+        demo.load(storage_report, None, store_box)
+
+        def update_notice():
+            new, msg = check_for_update()
+            return (f'<div class="se"><div class="banner blue">{_e(msg)} Go to Settings → Updates → '
+                    'Install update.</div></div>') if new else ""
+        demo.load(update_notice, None, update_banner)
+        demo.load(players_for, sport, player)
+
+    pw = os.environ.get("APP_PASSWORD")
+    if pw:
+        launch_kw["auth"] = (os.environ.get("APP_USER", "me"), pw)
+    if os.environ.get("SPACE_ID"):                      # hosted on Hugging Face
+        demo.queue().launch(server_name="0.0.0.0", server_port=7860, **launch_kw)
+    else:
+        demo.queue().launch(share=share, **launch_kw)
+    return demo
+
+
+# ============================================================ EXAMPLES ====
+if __name__ == "__main__":
+    try:
+        import gradio  # noqa: F401
+        _maybe_mount_drive()  # keeps your saved picks between Colab sessions
+        launch_app()          # opens the point-and-click app + a phone link
+    except ImportError:
+        print("For the point-and-click app run:  !pip install gradio   then run this file again.")
+        print("Or type commands, e.g.  analyze('NBA', 'Ty Jerome', 'PTS', 24.5)")
+        print("Stats you can use:", STATS)
+
+    # Typed commands still work in any cell:
+    # analyze("NBA", "Ty Jerome", "PTS", 24.5)
+    # team_picks("NBA")                         # every game today, best edges first
+    # predict_game("NBA", "PHX", "LAC")         # one game, full breakdown + backtest
+    # slate([{"sport": "NBA", "player": "Onyeka Okongwu", "stat": "REB", "line": 6.5},
+    #        {"sport": "CBB", "player": "Some Guard", "stat": "PTS", "line": 15.5, "team": "Duke"}])

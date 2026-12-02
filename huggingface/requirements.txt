@@ -1,0 +1,8 @@
+nflreadpy
+pyarrow
+scikit-learn
+scipy
+pandas
+numpy
+requests
+huggingface_hub
