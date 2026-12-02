@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.4"     # bumped with every update
+VERSION = "2026.12.02.5"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -6759,11 +6759,11 @@ def launch_app(share=True):
                     bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
                     bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
                                           info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
-            with gr.Accordion("More options", open=False):
                 with gr.Row():
                     bmax = gr.Slider(10, 400, value=100, step=10, label="Max props to check",
                                      info="Underdog posts hundreds — more = slower, but nothing missed")
                     ball = gr.Checkbox(value=False, label="Check every prop (ignores the max)")
+            with gr.Accordion("More options", open=False):
                 with gr.Row():
                     bboard = gr.Checkbox(value=True, label="Load Underdog's board automatically")
                     bdeep = gr.Checkbox(value=True, label="Injury impact on game picks")
