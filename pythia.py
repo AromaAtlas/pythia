@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.2"     # bumped with every update
+VERSION = "2026.12.02.3"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -697,8 +697,14 @@ def _american_to_prob(ml):
     return -ml / (-ml + 100) if ml < 0 else 100 / (ml + 100)
 
 
-def _calibrate(p, kind="prop"):
-    k = CALIBRATION_TEAM if kind == "team" else CALIBRATION
+TEAM_CAL_BY_SPORT = {}     # learned from the automatic daily backtest (see auto_backtest)
+
+
+def _calibrate(p, kind="prop", sport=None):
+    if kind == "team":
+        k = TEAM_CAL_BY_SPORT.get(sport, CALIBRATION_TEAM)
+    else:
+        k = CALIBRATION
     return 0.5 + (p - 0.5) * k
 
 
@@ -1113,10 +1119,10 @@ def _game_probs(sport, g, ph, pa):
     p_win = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
     out = {"home_pts": ph, "away_pts": pa, "margin": margin, "total": total,
            "margin_blend": b_margin, "total_blend": b_total,
-           "p_home_win": _calibrate(p_win, "team"), "p_home_win_model": p_model, "mkt_home_win": mkt}
-    out["p_home_cover"] = _calibrate(norm.cdf((b_margin + g["home_spread"]) / MARGIN_SD[sport]), "team") \
+           "p_home_win": _calibrate(p_win, "team", sport), "p_home_win_model": p_model, "mkt_home_win": mkt}
+    out["p_home_cover"] = _calibrate(norm.cdf((b_margin + g["home_spread"]) / MARGIN_SD[sport]), "team", sport) \
         if not np.isnan(g["home_spread"]) else np.nan
-    out["p_over"] = _calibrate(norm.cdf((b_total - g["total_line"]) / TOTAL_SD[sport]), "team") \
+    out["p_over"] = _calibrate(norm.cdf((b_total - g["total_line"]) / TOTAL_SD[sport]), "team", sport) \
         if not np.isnan(g["total_line"]) else np.nan
     return out
 
@@ -3854,8 +3860,17 @@ def learn_calibration(df=None):
     global CALIBRATION, CALIBRATION_TEAM
     df = load_picks() if df is None else df
     msgs = []
+    try:   # every prop the app checked and graded (not just saved picks) — a much bigger sample
+        sh = load_shadow()
+        sh = sh[sh["result"].isin(["WIN", "LOSS"])].assign(kind="prop")
+    except Exception:  # noqa: BLE001
+        sh = pd.DataFrame()
     for kind in ("prop", "team"):
         g = df[(df["result"].isin(["WIN", "LOSS"])) & (df["kind"] == kind)].copy()
+        if kind == "prop" and len(sh):
+            g = pd.concat([g, sh[[c for c in sh.columns if c in ("kind", "player", "stat", "line", "pick",
+                                                                  "game_date", "raw_prob", "result")]]],
+                          ignore_index=True)
         g["raw"] = pd.to_numeric(g["raw_prob"], errors="coerce")
         g = g.dropna(subset=["raw"]).drop_duplicates(["kind", "player", "stat", "line", "pick", "game_date"])
         if len(g) < MIN_PICKS_TO_LEARN:
@@ -4224,6 +4239,87 @@ def run_checks():
     return checks
 
 
+# ----- automatic backtest: once a day (in the background when the app opens) it grades
+# yesterday's checked props, replays this season's game picks against the real closing
+# lines, and uses the results to tune how confident each sport's game picks are. A market
+# (e.g. NBA totals) that has LOST in the replay over enough picks stops being recommended.
+
+AUTO_BT = {"state": "not run", "msg": ""}
+AUTO_BT_MIN_PICKS = 60          # replay picks needed before a market can be switched off
+AUTO_BT_SHRINK = 200            # how hard the learned confidence is pulled toward the default
+
+
+def auto_backtest(sports=("NBA", "NFL"), force=False):
+    today = str(_day().date())
+    st = get_settings()
+    saved = dict(st.get("auto_bt") or {})
+    AUTO_BT.update(state="running", msg="grading yesterday's props…")
+    msgs = []
+    try:
+        n = grade_shadow()
+        if n:
+            msgs.append(f"graded {n} props")
+        lc = learn_calibration()
+        if lc:
+            msgs.append(lc.replace("\n", " · "))
+    except Exception as err:  # noqa: BLE001
+        msgs.append(f"prop grading skipped ({str(err)[:60]})")
+    for sport in sports:
+        if not force and (saved.get(sport) or {}).get("date") == today:
+            continue
+        AUTO_BT["msg"] = f"replaying the {sport} season…"
+        try:
+            sm = backtest_real(sport, include_last=False)
+        except Exception as err:  # noqa: BLE001
+            msgs.append(f"{sport}: {str(err)[:80]}")
+            continue
+        df = sm["df"]
+        k0 = CALIBRATION_TEAM
+        g = df[df["market"].isin(["SPREAD", "TOTAL"]) & df["result"].isin(["WIN", "LOSS"])]
+        k_new = k0
+        if len(g) >= 40:
+            y = (g["result"] == "WIN").astype(float).values
+            raw = np.clip(0.5 + (g["prob"].astype(float).values - 0.5) / max(k0, 0.05), 0.01, 0.99)
+            best_k, best_ll = k0, np.inf
+            for k in np.linspace(0.1, 1.0, 46):   # never MORE confident than the raw model
+                p_ = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
+                ll = -np.mean(y * np.log(p_) + (1 - y) * np.log(1 - p_))
+                if ll < best_ll:
+                    best_k, best_ll = float(k), ll
+            k_new = round((len(g) * best_k + AUTO_BT_SHRINK * k0) / (len(g) + AUTO_BT_SHRINK), 3)
+        saved[sport] = {"date": today, "k": k_new, "n": int(len(g)), "from": sm["from"], "to": sm["to"],
+                        "markets": {mk: {kk: (None if isinstance(vv, float) and np.isnan(vv) else vv)
+                                         for kk, vv in v.items()} for mk, v in sm["markets"].items()}}
+        msgs.append(f"{sport}: replayed {sm['from']}–{sm['to']}, confidence {k0:.2f} → {k_new:.2f}")
+    save_settings(auto_bt=saved)
+    _apply_auto_bt(saved)
+    AUTO_BT.update(state="done", msg=" · ".join(msgs) or "already up to date today")
+    return AUTO_BT["msg"]
+
+
+def _apply_auto_bt(saved=None):
+    saved = saved if saved is not None else (get_settings().get("auto_bt") or {})
+    for sport, v in saved.items():
+        if v.get("k"):
+            TEAM_CAL_BY_SPORT[sport] = float(v["k"])
+
+
+def market_record(sport, market):
+    """What the replay says about one kind of game pick: (win %, picks) or None."""
+    v = ((get_settings().get("auto_bt") or {}).get(sport) or {}).get("markets", {}).get(market)
+    if not v or not v.get("picks"):
+        return None
+    wl = (v.get("wins") or 0) + (v.get("losses") or 0)
+    return ((v["wins"] / wl) if wl else None, wl)
+
+
+def start_auto_backtest():
+    if not get_settings().get("auto_backtest", True) or AUTO_BT["state"] == "running":
+        return
+    sports = [s_ for s_ in (get_settings().get("warm_sports") or ["NBA", "NFL"]) if s_ in ("NBA", "NFL", "CBB", "CFB")]
+    threading.Thread(target=auto_backtest, args=(tuple(sports),), daemon=True).start()
+
+
 # ----- warm-up: when the app opens, quietly download the games of every team playing
 # today (in the background, gently), so the first Best bets run doesn't start cold.
 
@@ -4270,6 +4366,12 @@ def warm_up(sports=("NBA", "NFL"), date=None):
         save_cache()
     except Exception:  # noqa: BLE001
         pass
+    if odds_key():
+        try:
+            odds_events(sports[0] if sports[0] in ODDS_SPORT else "NBA")   # free — tells us credits left
+        except Exception:  # noqa: BLE001
+            pass
+    start_auto_backtest()
 
 
 def start_warm_up():
@@ -4360,11 +4462,17 @@ def _odds_get(path, params, ttl_hours):
     key = odds_key()
     if not key:
         raise RuntimeError("no Odds API key")
+    if _MKT.get("out"):
+        raise RuntimeError(_MKT["out"])
     ck = hashlib.md5((path + json.dumps(params, sort_keys=True)).encode()).hexdigest()
     cpath = os.path.join(cache_dir(), "odds_" + ck + ".json")
     if os.path.exists(cpath) and time.time() - os.path.getmtime(cpath) < ttl_hours * 3600:
         with open(cpath) as f:
             return json.load(f)
+    left0 = _MKT["credits_left"]
+    if left0 is not None and left0 <= 0 and not path.endswith("/events"):
+        _MKT["out"] = "out of sportsbook credits for this month — using the model alone until they reset"
+        raise RuntimeError(_MKT["out"])
     with _HTTP_SLOTS:
         r = requests.get(ODDS_API + path, params=dict(params, apiKey=key), timeout=30)
     left, used = r.headers.get("x-requests-remaining"), r.headers.get("x-requests-used")
@@ -4374,9 +4482,13 @@ def _odds_get(path, params, ttl_hours):
             _MKT["credits_used"] = int(float(used or 0))
         _MKT["spent_run"] += int(float(r.headers.get("x-requests-last") or 0))
     if r.status_code == 401:
-        raise RuntimeError("the Odds API key was rejected — check it in Settings")
+        msg = "the Odds API key was rejected — check it in Settings (or this month's credits are used up)"
+        if "quota" in r.text.lower() or "usage" in r.text.lower():
+            msg = "out of sportsbook credits for this month — using the model alone until they reset"
+        _MKT["out"] = msg
+        raise RuntimeError(msg)
     if r.status_code == 429:
-        raise RuntimeError("out of Odds API credits for this month (or too many requests)")
+        raise RuntimeError("the odds site is busy (too many requests) — try again in a minute")
     if r.status_code == 422:
         raise RuntimeError("market not offered")
     r.raise_for_status()
@@ -4413,6 +4525,13 @@ def _match_espn_game(sport, ev):
         if same(g["home"], an) and same(g["away"], hn):
             return g
     return None
+
+
+ODDS_RESERVE = 6   # never spend the last few credits on props — keeps game lines working
+
+
+def credits_left():
+    return _MKT["credits_left"]
 
 
 def book_game_lines(sport):
@@ -4655,6 +4774,8 @@ def market_status():
     """One line for the Settings tab and the data check."""
     if not odds_key():
         return "Sportsbook odds: off — add a free key from the-odds-api.com in Settings."
+    if _MKT.get("out"):
+        return f"Sportsbook odds: paused — {_MKT['out']}."
     left = _MKT["credits_left"]
     return ("Sportsbook odds: on" + (f" · {left} credits left this month" if left is not None else "")
             + (f" · last problem: {_MKT['errors'][-1]}" if _MKT["errors"] else ""))
@@ -4846,6 +4967,14 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                 need_gap = lvl["ml"] if b["market"] == "ML" else EDGE_TO_FLAG[sport] * lvl["edge"]
                 ok = (b["gap"] >= need_gap
                       and b["prob"] >= (0.40 if b["market"] == "ML" else min_team_prob))
+                rec = market_record(sport, b["market"])
+                if rec and rec[0] is not None:
+                    b["bt"] = f"this kind of pick went {rec[0]:.0%} over {rec[1]} picks in the season replay"
+                if ok and rec and rec[0] is not None and rec[1] >= AUTO_BT_MIN_PICKS and rec[0] < 0.5:
+                    team_near.append({"sport": sport, "ga": ga, "bet": b,
+                                      "why_not": f"{sport} {b['market'].lower()} picks lost in the season replay "
+                                                 f"({rec[0]:.0%} over {rec[1]}) — switched off for now"})
+                    continue
                 if ok:
                     passed.append(b)
                     team_recs.append({"sport": sport, "ga": ga, "bet": b})
@@ -4950,6 +5079,10 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
             except Exception:  # noqa: BLE001
                 pass
         budget = int(get_settings().get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN)
+        if _MKT["credits_left"] is not None:            # keep a small reserve for game lines
+            budget = max(0, min(budget, _MKT["credits_left"] - ODDS_RESERVE))
+        if _MKT.get("out"):
+            budget = 0
         strong = sorted((ix for ix, r in enumerate(outcomes) if isinstance(r, dict) and not r.get("skip")
                          and r["prob"] >= 0.55 and not (r.get("market") or {}).get("n_books")
                          and r["stat"] in ODDS_MARKET.get(r["sport"], {})),
@@ -4978,9 +5111,16 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                         pass
         left = _MKT["credits_left"]
         scan["odds_credits"] = spent
-        notes.append(f"Sportsbook odds: used {spent} credit(s) this run"
-                     + (f", {left} left this month." if left is not None else ".")
-                     + ("" if spent else " (nothing strong enough to check, or already checked today.)"))
+        if _MKT.get("out"):
+            notes.append(f"Sportsbook odds: {_MKT['out']}. Props were judged on the model (and PrizePicks) only.")
+        elif budget == 0 and left is not None:
+            notes.append(f"Sportsbook odds: only {left} credits left — saving them for game lines, so props "
+                         "were judged on the model (and PrizePicks) only.")
+        else:
+            notes.append(f"Sportsbook odds: used {spent} credit(s) this run"
+                         + (f", {left} left this month." if left is not None else ".")
+                         + ("" if spent else " (nothing strong enough to check, or already checked today.)"))
+        scan["credits_left"] = left
     for c, r in zip(todo, outcomes):
         scan["props_checked"] += 1
         if isinstance(r, Exception) or r is None:
@@ -5190,6 +5330,27 @@ def _css(accent):
                      background: color-mix(in srgb, var(--se-accent) 30%%, transparent); }
 .se .projbar .pin { position: absolute; top: 6px; width: 3px; height: 26px; border-radius: 2px; }
 .se .projbar .lbl { position: absolute; font-size: 11px; white-space: nowrap; transform: translateX(-50%%); }
+.gradio-container { max-width: 1120px !important; margin: 0 auto !important; }
+.se .hero { border-radius: 18px; padding: 18px 20px; color: #fff; margin: 4px 0 6px 0;
+            background: linear-gradient(135deg, var(--se-accent), color-mix(in srgb, var(--se-accent) 55%%, #0f172a)); }
+.se .hero, .se .hero * { color: #fff !important; }
+.se .hero-top { display: flex; gap: 14px; align-items: center; }
+.se .hero .logo { font-size: 34px; width: 54px; height: 54px; border-radius: 14px; display: flex;
+                  align-items: center; justify-content: center; background: rgba(255,255,255,.16); }
+.se .hero .title { font-size: 26px; font-weight: 800; letter-spacing: .01em; line-height: 1.1; }
+.se .hero .tag { opacity: .9; font-size: 13.5px; margin-top: 2px; }
+.se .hchips { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.se .hchip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.18); }
+.se .hchip.warn { background: rgba(251,191,36,.35); } .se .hchip.dim { opacity: .75; }
+.se .guide { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 4px 0; }
+.se .guide .step { flex: 1 1 200px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+                   border-radius: 12px; background: var(--background-fill-secondary); font-size: 13px; line-height: 1.35; }
+.se .guide .num { flex: 0 0 22px; height: 22px; border-radius: 50%%; display: flex; align-items: center;
+                  justify-content: center; font-weight: 800; font-size: 12px; color: #fff; background: var(--se-accent); }
+.se .guide .tip { flex: 1 1 100%%; font-size: 12.5px; opacity: .8; padding: 0 4px; }
+.se .section { font-size: 15px; font-weight: 700; margin: 14px 0 2px 0; }
+button.lg, button.primary { border-radius: 12px !important; }
+.tab-nav button, button[role="tab"] { font-weight: 600 !important; }
 """ % accent
 
 
@@ -5449,8 +5610,13 @@ def render_best(b, sort_by="Chance (highest first)"):
     be = BREAK_EVEN["2-pick power"]
     warn = loss_limit_warning()
     h = '<div class="se">' + (f'<div class="banner red">{_e(warn)}</div>' if warn else "")
-    h += ('<div class="row">' + _tile("Props", len(b["props"])) + _tile("Game picks", len(b["team"]))
+    sc0 = b.get("scan") or {}
+    h += ('<div class="row">' + _tile("Props ⭐", len(b["props"])) + _tile("Game picks ⭐", len(b["team"]))
+          + _tile("Props checked", sc0.get("props_checked", "—"))
+          + (_tile("Sportsbook credits", sc0["credits_left"]) if sc0.get("credits_left") is not None else "")
           + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
+    h += ('<div class="sub" style="margin:4px 2px">How to read it: the green % is the chance the pick wins; '
+          f'anything above {be:.1%} beats a 2-pick power entry. ▲ lines are the strongest reasons for it.</div>')
     if b["props"]:
         h += f'<div class="card"><h4>Player props</h4><div class="sub">Sorted by {_e(sort_by.lower())}</div>'
         for rank, r in enumerate(b["props"], 1):
@@ -5458,9 +5624,10 @@ def render_best(b, sort_by="Chance (highest first)"):
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
                   f'<b class="acc">#{rank}</b> <b>{_e(r["player"])}</b> <span class="sub">{_e(r["sport"])}</span><br>'
                   f'<span class="chip acc">{_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</span>'
-                  f'<span class="chip good"><b>{r["prob"]:.1%}</b></span>'
+                  f'<span class="chip good"><b>{r["prob"]:.1%} chance</b></span>'
                   f'<span class="chip">+{(r["prob"] - be) * 100:.1f} pts over break-even</span>'
-                  f'<span class="chip">proj {r["projection"]:.1f}</span>'
+                  + (f'<span class="chip">📈 {_e(r["market"]["source"])}</span>' if r.get("market") else "")
+                  + f'<span class="chip">proj {r["projection"]:.1f}</span>'
                   f'<span class="chip">{r["agree"]} for / {r["against"]} against</span>'
                   + (f'<span class="chip warn">{_e(r["status"])}</span>' if r["status"] else "")
                   + (f'<span class="chip acc">×{r["mult"]:.2f}</span>' if abs(r.get("mult", 1) - 1) > 0.001 else "")
@@ -5477,7 +5644,8 @@ def render_best(b, sort_by="Chance (highest first)"):
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
                   f'<span class="sub">{_e(x["sport"])} · {_e(ga["away"])} @ {_e(ga["home"])}</span><br>'
                   f'<b class="acc">#{rank}</b> <b>{_e(bet["label"])}</b> <span class="chip">{_e(bet["market"])}</span>'
-                  f'<span class="chip good"><b>{bet["prob"]:.1%}</b></span><div class="sub">{_e(bet["why"])}</div>'
+                  f'<span class="chip good"><b>{bet["prob"]:.1%} chance</b></span><div class="sub">{_e(bet["why"])}</div>'
+                  + (f'<div class="sub">🧪 {_e(bet["bt"])}</div>' if bet.get("bt") else "")
                   + '<ul class="why">' + "".join(f'<li><span class="mark good">▲</span>{_e(t)}</li>' for t in sup)
                   + "</ul></div>")
         h += "</div>"
@@ -5752,6 +5920,192 @@ def render_checks(checks):
 
 # ---------------------------------------------------------------- the app
 
+# ================================================================ HELP / FAQ =====
+# Plain-English guide shown in the app's ❓ Help tab. Edit freely — it's just text.
+
+FAQ = [
+    ("🚀 Getting started — a normal day", [
+        ("What should I do each day?",
+         "1. **⭐ Best bets** → pick your sports → **Find best bets**. Wait for the bar to finish "
+         "(the first run of the day is the slow one).\n"
+         "2. Read the picks. Each one shows its **chance**, its **reasons**, and a ⭐ if it clears the bar.\n"
+         "3. Tick **only the bets you actually play** → **Save the ticked bets as MY picks**.\n"
+         "4. Right before games start: **📒 My picks → ⏱️ Pre-game check** (catches late injury news).\n"
+         "5. Next day: **📒 My picks → Grade finished picks** to see how you did."),
+        ("Why is the first run slow?",
+         "The first time the app looks at a team each day it downloads that team's games from ESPN. After "
+         "that they're saved (in your Google Drive in Colab), so later runs are much faster. When the app "
+         "opens it also starts downloading today's NBA/NFL teams in the background — if you wait a few "
+         "minutes before your first scan, it starts warm."),
+        ("Which tab do I use for what?",
+         "**⭐ Best bets** — let the app find the best props and game picks for the day.\n\n"
+         "**🔎 Player prop** — check ONE prop you're curious about (a player, a stat, a line).\n\n"
+         "**🧩 Build an entry** — paste the picks you're thinking of; it ranks them and finds the best "
+         "2–6 pick Underdog entry.\n\n"
+         "**🏟️ Game picks** — spreads, totals and moneylines for every game, or one game in detail.\n\n"
+         "**📒 My picks** — your record, profit, what's working, and the pre-game check.\n\n"
+         "**🧪 Backtest** — how the model would have done this season against real lines.\n\n"
+         "**⚙️ Settings** — data check, keys, bankroll, payouts, colors, updates."),
+    ]),
+    ("📖 Words you'll see", [
+        ("Line / prop / over / under",
+         "A **prop** is a bet on one player's stat. The **line** is the number to beat — e.g. *Ty Jerome "
+         "points 21.5*. **Over** wins if he scores 22+; **under** wins at 21 or fewer. A .5 line can't tie."),
+        ("Chance (the big %)",
+         "The app's estimate of how often this pick wins — **64%** means it should hit about 64 times out "
+         "of 100 picks like it. It's an estimate, not a promise; even 70% picks lose 3 times in 10."),
+        ("Break-even",
+         "The hit rate you need just to not lose money. Underdog's 2-pick power pays 3x, so each leg must hit "
+         "**57.7%** of the time to break even (3-pick 6x: 55.0%; 6-pick 37.5x: 54.7%). The app only stars "
+         "picks above the bar you choose in **How picky**."),
+        ("“+3.2 pts over break-even”",
+         "How far the chance is above break-even. Bigger = more edge. 1–3 points is a small edge, 5+ is big "
+         "(and big edges deserve a second look for news the model might be missing)."),
+        ("Projection",
+         "The app's best guess for his actual number tonight, after every adjustment. If the projection is "
+         "23.4 and the line is 21.5, the model leans over."),
+        ("Power vs flex",
+         "**Power**: every pick must hit, bigger payout. **Flex**: you can miss one (sometimes two) and still "
+         "get paid something, smaller top payout. The entry builder tells you which pays better for your picks."),
+        ("Spread / total / moneyline",
+         "**Spread** — the favorite must win by more than the number (−4.5 = win by 5+); the underdog can lose "
+         "by less and still win the bet. **Total** — combined points of both teams, over or under. "
+         "**Moneyline (ML)** — just pick the winner; the odds say how much it pays."),
+        ("American odds (−110, +150)",
+         "**−110**: bet $110 to win $100 (a favorite or normal price). **+150**: bet $100 to win $150 (an "
+         "underdog). The app turns these into chances for you."),
+        ("Vig / no-vig / consensus",
+         "Sportsbooks build a cut into their odds (the **vig**), so both sides add up to more than 100%. The "
+         "app removes it (**no-vig**) to get the books' true opinion, then averages ~10 books (**consensus**)."),
+        ("Market check",
+         "On each prop, the app compares its own number with the sportsbooks' odds (and PrizePicks' line). "
+         "Sportsbooks are hard to beat, so they get a big vote. If the model and the books disagree "
+         "**sharply**, the pick becomes a PASS — that usually means news the model can't see."),
+        ("Calibration / confidence",
+         "Models are usually overconfident, so the app shrinks every chance toward 50%. As your picks get "
+         "graded (and the season replay runs each day), it learns how much to shrink — the **confidence** "
+         "number in My picks and Settings."),
+        ("Backtest",
+         "Replaying the past to see how the model WOULD have done. The 🧪 tab replays this season's game "
+         "picks against the real closing lines. Props are graded against the real Underdog lines the app "
+         "saw (that record grows every day you use it). It now also runs automatically once a day."),
+        ("Closing line value (CLV)",
+         "If the line moves toward your pick after you bet (e.g. you took over 21.5 and it closed at 23.5), "
+         "you 'beat the close'. Doing that often is the best early sign of a real edge — better than "
+         "win-loss over a small sample."),
+        ("Push / void",
+         "A **push** is a tie with the line (whole-number lines): that leg is removed, like Underdog does. "
+         "**Void**: the player didn't play."),
+        ("Kelly stake / bankroll / units / ROI",
+         "**Bankroll** = the money you set aside for betting. The suggested **stake** is a quarter of the "
+         "Kelly formula (a careful sizing rule) and never more than your max % per entry. **Units** = "
+         "profit counted in bets of 1. **ROI** = profit ÷ amount staked."),
+        ("How picky (Strict / Normal / Loose)",
+         "**Strict** stars only 60%+ picks (fewer, stronger). **Normal** 57.7%+ (the 2-pick break-even). "
+         "**Loose** 55%+ (more picks, smaller edges — fine for 5–6 pick entries)."),
+        ("Same-game / linked legs",
+         "Two picks from the same game move together (if the game is a blowout, starters sit). The entry "
+         "builder accounts for that instead of pretending they're independent."),
+    ]),
+    ("🔎 Reading a prop card", [
+        ("What's on the card?",
+         "**Top**: the pick, the chance, and the verdict (LEAN / thin lean / PASS / SKIP).\n\n"
+         "**Tiles**: season, last 5, last 10 averages, how many of his last 10 went over, rest days.\n\n"
+         "**Chart**: his last 10 games vs the line (green = over).\n\n"
+         "**Market check**: model vs sportsbooks vs final.\n\n"
+         "**How the number was built**: every adjustment (defense, pace, injuries, role, blowout risk, "
+         "weather…) with its multiplier — ×1.05 means +5%.\n\n"
+         "**Reasons**: ▲ for the pick, ▼ against. **Nearby lines**: the chance at other lines."),
+        ("What do LEAN / PASS / SKIP mean?",
+         "**LEAN** — clears break-even with room to spare. **Thin lean** — barely clears it. **PASS** — not "
+         "enough edge, or the model and sportsbooks disagree sharply. **SKIP** — he's out/doubtful or hasn't "
+         "been playing; don't bet it."),
+    ]),
+    ("📒 Tracking", [
+        ("Which picks get tracked?",
+         "**Your picks**: only the ones you tick and save. That's your record, profit and ROI.\n\n"
+         "**The model's picks**: everything it recommends is saved separately and automatically, so you can "
+         "see the model's own record next to yours.\n\n"
+         "**Every prop it checks** is also logged against the real line — that's the props backtest."),
+        ("How many picks before I trust the numbers?",
+         "Honestly, a few hundred. Under ~100 graded picks, a record is mostly luck either way. Watch the hit "
+         "rate vs break-even and whether you beat the closing line."),
+    ]),
+    ("💳 Sportsbook credits (The Odds API)", [
+        ("What uses credits?",
+         "Game lines: 3 credits per sport, saved for 6 hours. Props: 1 credit per stat per game, and Best "
+         "bets only buys them for its strongest candidates, up to your per-run limit (Settings). Checking "
+         "one prop in the Player prop tab costs 1. Seeing how many you have left is free."),
+        ("What happens when I run out?",
+         "Nothing breaks. Props are judged by the model (and PrizePicks' line, when available), and game "
+         "picks use ESPN's single sportsbook — the same as before you had a key. The app keeps the last few "
+         "credits in reserve for game lines and tells you when it's paused. Credits reset monthly."),
+        ("How do I make them last?",
+         "Run Best bets once a day, pick only the sports you'll bet, and lower 'Max credits per Best bets "
+         "run' in Settings. The paid plan (about $30/month) covers checking everything."),
+    ]),
+    ("🛠️ Troubleshooting", [
+        ("The progress bar seems stuck",
+         "It's usually downloading — the bar shows how many games/files have come in. College basketball "
+         "with 'Check every prop' is the slowest. Tomorrow's run is much faster."),
+        ("“Couldn't load Underdog's board”",
+         "Underdog sometimes blocks servers. Paste the lines you're looking at into the box instead "
+         "(sport, player, stat, line — one per line)."),
+        ("PrizePicks shows as blocked in the data check",
+         "Normal — PrizePicks often blocks Colab. It's an optional extra."),
+        ("How do I update the app?",
+         "In Colab, just press ▶ on the cell again — it always downloads the newest version. Or Settings → "
+         "Updates → Install update. Your picks and settings are never touched."),
+        ("The phone link stopped working",
+         "Colab links last while the Colab tab is running. Press ▶ again for a new link."),
+    ]),
+    ("⚠️ The honest part", [
+        ("Will this make me money?",
+         "Maybe — but most models, even good ones, end up near break-even against sportsbooks. The app's job "
+         "is to find the softest lines and show its reasoning; the tracker's job is to tell you, honestly, "
+         "whether it's working. Give it a few hundred picks before trusting it, and only bet what you're fine "
+         "losing."),
+        ("What can't it see?",
+         "Late scratches announced after you run it, coaching decisions, motivation, and injury news that "
+         "hasn't reached ESPN yet. Always run the pre-game check before games start."),
+        ("Need help with gambling?",
+         "If betting stops being fun, call or text **1-800-GAMBLER** (free, 24/7)."),
+    ]),
+]
+
+
+def _guide(steps, tip=None):
+    """The small 'how to use this tab' card at the top of each tab."""
+    return ('<div class="se"><div class="guide">' + "".join(
+        f'<div class="step"><span class="num">{i}</span><span>{s_}</span></div>' for i, s_ in enumerate(steps, 1))
+        + (f'<div class="tip">💡 {tip}</div>' if tip else "") + "</div></div>")
+
+
+def hero_html():
+    """Header with live status chips (credits, warm-up, daily backtest)."""
+    chips = [f'<span class="hchip">v{_e(VERSION)}</span>']
+    if odds_key():
+        if _MKT.get("out"):
+            chips.append('<span class="hchip warn">📈 Sportsbook credits used up — model only</span>')
+        elif _MKT["credits_left"] is not None:
+            chips.append(f'<span class="hchip">📈 {_MKT["credits_left"]} sportsbook credits left</span>')
+        else:
+            chips.append('<span class="hchip">📈 Sportsbook odds on</span>')
+    else:
+        chips.append('<span class="hchip dim">📈 Sportsbook odds off (Settings)</span>')
+    if WARM["state"] == "running":
+        chips.append(f'<span class="hchip">⏳ Warming up {WARM["teams_done"]}/{WARM["teams"]}</span>')
+    elif WARM["state"] == "done":
+        chips.append('<span class="hchip">✅ Today\'s teams loaded</span>')
+    if AUTO_BT["state"] == "running":
+        chips.append(f'<span class="hchip">🧪 Daily backtest: {_e(AUTO_BT["msg"])}</span>')
+    elif AUTO_BT["state"] == "done":
+        chips.append('<span class="hchip">🧪 Daily backtest done</span>')
+    return ('<div class="se"><div class="hero"><div class="hero-top"><div class="logo">🏛️</div><div>'
+            '<div class="title">Pythia</div><div class="tag">Props & game picks — with the reasons, the odds, '
+            'and an honest record.</div></div></div><div class="hchips">' + "".join(chips) + "</div></div></div>")
+
+
 def launch_app(share=True):
     import gradio as gr
     import inspect
@@ -5763,6 +6117,7 @@ def launch_app(share=True):
         learn_calibration()   # re-check now that Drive (and your log) may be connected
         _load_saved_payouts()
         load_saved_keys()
+        _apply_auto_bt()
         start_warm_up()       # download today's teams in the background
     except Exception:  # noqa: BLE001
         pass
@@ -5791,7 +6146,8 @@ def launch_app(share=True):
         kw = dict(opponent=_blank(opponent), home=home, team=_blank(school), game_date=_blank(date),
                   teammates_out=tm, show_backtest=bool(backtest), want_result=True)
         text, r = _capture(*args, **kw)
-        if r and odds_key() and not (r.get("market") or {}).get("n_books") \
+        if r and odds_key() and not (r.get("market") or {}).get("n_books") and not _MKT.get("out") \
+                and (credits_left() is None or credits_left() > ODDS_RESERVE) \
                 and r["stat"] in ODDS_MARKET.get(r["sport"], {}):
             try:   # one prop = 1 Odds API credit, then re-run with the sportsbook view (fast, cached)
                 if fetch_book_props(r["sport"], r.get("team_name"), r["game_date"], [r["stat"]], budget=1) \
@@ -5995,45 +6351,60 @@ def launch_app(share=True):
     set_accent_js = "(c) => { document.documentElement.style.setProperty('--se-accent', c); return c; }"
 
     with gr.Blocks(**blocks_kw) as demo:
-        gr.HTML('<div class="se"><h3 style="font-size:24px">🏛️ Pythia <span style="font-size:12px;'
-                f'font-weight:400;opacity:.6">v{VERSION}</span></h3>'
-                '<div class="sub">Props & game picks with the reasons behind them. The first look-up for a team '
-                'downloads its games; after that it\'s quick.</div></div>')
+        hero = gr.HTML(hero_html())
         update_banner = gr.HTML()
         with gr.Tab("⭐ Best bets"):
-            with gr.Row():
-                bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports")
-                bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
-            with gr.Row():
-                bboard = gr.Checkbox(value=True, label="Try Underdog's board")
-                bdeep = gr.Checkbox(value=True, label="Injury impact")
-                bmax = gr.Slider(10, 400, value=100, step=10, label="Max props to check")
-                ball = gr.Checkbox(value=False, label="Check every prop (slower the first time each day)")
-                bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
-                                      info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
-            bprops = gr.Textbox(lines=3, label="Or paste lines (sport, player, stat, line — one per line)",
-                                placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5")
-            gob = gr.Button("Find best bets", variant="primary")
-            bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
+            gr.HTML(_guide(["Pick your sports (and a date if it isn't today).",
+                            "Press <b>Find best bets</b> — the first run of the day is the slow one.",
+                            "Tick the bets you're actually playing and press <b>Save</b>."],
+                           "New here? The ❓ Help tab explains every word on this screen."))
+            with gr.Group():
+                with gr.Row():
+                    bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports",
+                                               info="Each extra sport adds time on its first run of the day")
+                    bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
+                    bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
+                                          info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
+            with gr.Accordion("More options", open=False):
+                with gr.Row():
+                    bmax = gr.Slider(10, 400, value=100, step=10, label="Max props to check",
+                                     info="Underdog posts hundreds — more = slower, but nothing missed")
+                    ball = gr.Checkbox(value=False, label="Check every prop (ignores the max)")
+                with gr.Row():
+                    bboard = gr.Checkbox(value=True, label="Load Underdog's board automatically")
+                    bdeep = gr.Checkbox(value=True, label="Injury impact on game picks")
+                bprops = gr.Textbox(lines=3, label="Or paste lines yourself (sport, player, stat, line — one per line)",
+                                    placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5",
+                                    info="Use this if Underdog's board won't load, or to check specific lines")
+            gob = gr.Button("🔍 Find best bets", variant="primary", size="lg")
+            bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by",
+                                visible=False)
             outb = gr.HTML()
-            gr.Markdown("**Which ones are you playing?** Tick only those, then save — so My picks tracks "
-                        "your real bets, not everything the scan found. (The model's own record is kept "
-                        "separately and automatically.)")
-            bpick = gr.CheckboxGroup(choices=[], value=[], label="Bets found (⭐ = clears the bar)")
-            with gr.Row():
-                gr.Button("Select all ⭐").click(
-                    lambda: gr.update(value=[k for k in current_choices() if "⭐" in k]), None, bpick)
-                gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
-                saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
-            saveb_msg = gr.Markdown()
+            with gr.Column(visible=False) as bres:
+                gr.HTML('<div class="se"><div class="section">✅ Which ones are you playing?</div><div class="sub">'
+                        'Tick only those, then save — My picks tracks your real bets, not everything the scan found. '
+                        "(The model's own record is kept separately and automatically.)</div></div>")
+                bpick = gr.CheckboxGroup(choices=[], value=[], label="Bets found (⭐ = clears the bar)")
+                with gr.Row():
+                    gr.Button("Select all ⭐").click(
+                        lambda: gr.update(value=[k for k in current_choices() if "⭐" in k]), None, bpick)
+                    gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
+                    saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
+                saveb_msg = gr.Markdown()
             with gr.Accordion("Full text", open=False):
                 outb_t = gr.Code(language=None, lines=20)
             gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort],
-                      [outb, outb_t, bpick])
+                      [outb, outb_t, bpick]).then(
+                lambda: (gr.update(visible=bool(_LAST.get("best"))), gr.update(visible=bool(_LAST.get("best")))),
+                None, [bres, bsort])
             bsort.change(lambda how: render_best(_LAST.get("best"), how) if _LAST.get("best") else "", bsort, outb)
             saveb.click(save_best_mine, bpick, saveb_msg)
 
-        with gr.Tab("Player prop"):
+        with gr.Tab("🔎 One prop"):
+            gr.HTML(_guide(["Choose the sport, start typing the player, pick the stat.",
+                            "Type the line Underdog shows (e.g. 21.5) and press <b>Analyze</b>.",
+                            "Read the verdict, the reasons and the market check. Save it if you play it."],
+                           "College players: open More options and type the school."))
             with gr.Row():
                 sport = gr.Dropdown(sports, value="NBA", label="Sport")
                 player = gr.Dropdown(choices=[], value=None, label="Player (type to search)",
@@ -6049,7 +6420,7 @@ def launch_app(share=True):
                 with gr.Row():
                     outs = gr.Textbox(label="Teammates out (blank = injury report)", placeholder="Name, Name")
                     backtest = gr.Checkbox(value=True, label="Show backtest")
-            go = gr.Button("Analyze", variant="primary")
+            go = gr.Button("🔎 Analyze", variant="primary", size="lg")
             out = gr.HTML()
             save1 = gr.Button("💾 Save this pick to My picks")
             save1_msg = gr.Markdown()
@@ -6059,9 +6430,11 @@ def launch_app(share=True):
             go.click(run_prop, [sport, player, stat, line, school, opponent, where, date, outs, backtest], [out, out_t])
             save1.click(lambda: log_pick(_LAST["prop"]), None, save1_msg)
 
-        with gr.Tab("Build an entry"):
-            gr.Markdown("One pick per line: **sport, player, stat, line** — college adds `team=School`, "
-                        "other days add `date=2026-12-06`.")
+        with gr.Tab("🧩 Entry"):
+            gr.HTML(_guide(["Paste the picks you're considering — one per line: <b>sport, player, stat, line</b>.",
+                            "Press <b>Rank picks + best entry</b>: it ranks them and finds the best 2–6 pick combo.",
+                            "Save the entry with your stake so My picks can track profit."],
+                           "College adds <code>team=School</code>; another day adds <code>date=2026-12-06</code>."))
             slate_box = gr.Textbox(lines=6, label="Picks", value=(
                 "NBA, Ty Jerome, PTS, 24.5\nNBA, Onyeka Okongwu, REB, 6.5\nNBA, Kevin Durant, PTS, 26.5"))
             entry_pay = gr.Number(label="Payout Underdog shows for your entry (optional)", value=None)
@@ -6082,7 +6455,10 @@ def launch_app(share=True):
                         None, save2_msg)
             save3.click(save_entry, [etype, estake, epay], save2_msg)
 
-        with gr.Tab("Game picks"):
+        with gr.Tab("🏟️ Games"):
+            gr.HTML(_guide(["Pick a sport and press <b>All games</b> to rank every game by edge.",
+                            "Or type a team and press <b>Break down this game</b> for the full reasoning.",
+                            "★ marks picks that clear the bar. Save the one you play."]))
             with gr.Row():
                 gsport = gr.Dropdown(sports, value="NBA", label="Sport")
                 gdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
@@ -6102,7 +6478,10 @@ def launch_app(share=True):
             go4.click(run_game, [gsport, gteam, gopp, gdate, gbt], [out3, out3_t])
             save4.click(save_game_bet, None, save4_msg)
 
-        with gr.Tab("My picks"):
+        with gr.Tab("📒 My picks"):
+            gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news.",
+                            "After games: <b>Grade finished picks</b> fills in results automatically.",
+                            "The cards show your record, profit and which kinds of picks actually work."]))
             with gr.Row():
                 grade_btn = gr.Button("Grade finished picks", variant="primary")
                 pre_btn = gr.Button("⏱️ Pre-game check (today's picks)")
@@ -6136,6 +6515,9 @@ def launch_app(share=True):
             up.upload(restore, up, up_msg)
 
         with gr.Tab("🧪 Backtest"):
+            gr.HTML(_guide(["This also runs by itself once a day — you don't have to press anything.",
+                            "Press <b>Run backtest</b> to see the full season replay for a sport.",
+                            "Above 52.4% on spreads/totals beats the sportsbook's cut."]))
             gr.Markdown("Replays the season day by day — the game model only knows games before each day — and "
                         "grades its picks against the **real closing lines** from the sportsbook. Free, no guessing.")
             with gr.Row():
@@ -6150,11 +6532,29 @@ def launch_app(share=True):
             shadow_out = gr.HTML()
             gobt.click(run_backtest, [tsport, tlast, tstrict], [outt, outt_t])
 
-        with gr.Tab("Settings"):
+        with gr.Tab("❓ Help"):
+            gr.HTML('<div class="se"><div class="section">Everything explained in plain English</div>'
+                    '<div class="sub">Tap a question to open it.</div></div>')
+            for sec, qas in FAQ:
+                gr.HTML(f'<div class="se"><div class="section">{_e(sec)}</div></div>')
+                for q_, a_ in qas:
+                    with gr.Accordion(q_, open=False):
+                        gr.Markdown(a_)
+
+        with gr.Tab("⚙️ Settings"):
             gr.Markdown("### ✅ Data check")
             chk_btn = gr.Button("Check every data source")
             chk_out = gr.HTML()
             chk_btn.click(lambda: render_checks(run_checks()), None, chk_out)
+            gr.Markdown("### 🧪 Daily automatic backtest")
+            abt = gr.Checkbox(value=bool(st0.get("auto_backtest", True)),
+                              label="Once a day, grade yesterday's props and replay the season to tune confidence")
+            abt_msg = gr.Markdown(lambda: AUTO_BT["msg"] or "")
+            with gr.Row():
+                gr.Button("Run it now").click(lambda: auto_backtest(tuple(get_settings().get("warm_sports")
+                                                                          or ["NBA", "NFL"]), force=True),
+                                              None, abt_msg)
+            abt.change(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1], abt, abt_msg)
             gr.Markdown("### 🎨 Theme color")
             with gr.Row():
                 preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
@@ -6231,6 +6631,11 @@ def launch_app(share=True):
             return (f'<div class="se"><div class="banner blue">{_e(msg)} Go to Settings → Updates → '
                     'Install update.</div></div>') if new else ""
         demo.load(update_notice, None, update_banner)
+        demo.load(hero_html, None, hero)
+        try:
+            gr.Timer(15).tick(hero_html, None, hero)
+        except Exception:  # noqa: BLE001
+            pass
         demo.load(players_for, sport, player)
 
     pw = os.environ.get("APP_PASSWORD")
