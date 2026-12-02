@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.3"     # bumped with every update
+VERSION = "2026.12.02.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -2848,11 +2848,20 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     # ------------------------------------------------- final number + odds
     model_mean = base_mean * total_f * health_f * role_f
     mean = (1 - PROP_MARKET_WEIGHT) * model_mean + PROP_MARKET_WEIGHT * line
+    try:
+        bias_adj, bias_note = stat_bias(sport, stat, line)     # fix stats the model keeps missing
+    except Exception:  # noqa: BLE001
+        bias_adj, bias_note = 0.0, ""
+    mean = max(mean + bias_adj, 0.0)
     spread = spread * total_f * health_f * role_f * (1.15 if risky else 1.0)
     draws = sim_draws(mean, spread)
     o_, u_, push = line_probs(draws, line)
     p_raw = o_ / (o_ + u_) if o_ + u_ > 0 else 0.5
-    p_over = _calibrate(p_raw)
+    try:
+        lean, lean_note = side_lean(sport)                     # learned over/under tendency
+    except Exception:  # noqa: BLE001
+        lean, lean_note = 0.0, ""
+    p_over = float(np.clip(_calibrate(p_raw) + lean, 0.01, 0.99))
     model_p_over = p_over
     # outside markets: sportsbooks (odds already bought) and PrizePicks' line
     try:
@@ -2863,6 +2872,22 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     if mkt:
         p_over = (1 - mkt["w"]) * p_over + mkt["w"] * mkt["p_over"]
     side_pick, prob = ("OVER", p_over) if p_over >= 0.5 else ("UNDER", 1 - p_over)
+
+    def p_over_at(L):    # the same recipe at any line (for line shopping)
+        o2, u2, _ = line_probs(draws, L)
+        po = float(np.clip(_calibrate(o2 / (o2 + u2) if o2 + u2 > 0 else 0.5) + lean, 0.01, 0.99))
+        if mkt:
+            po = (1 - mkt["w"]) * po + mkt["w"] * float(1 - norm.cdf((L - mkt["mu"]) / max(spread, 0.5)))
+        return po
+    shop, middle_p = None, None
+    if mkt and mkt.get("pp_line") is not None and abs(mkt["pp_line"] - line) > 1e-9:
+        L2 = float(mkt["pp_line"])
+        p2 = p_over_at(L2)
+        p2_side = p2 if side_pick == "OVER" else 1 - p2
+        if p2_side > prob + 0.005:
+            shop = {"site": "PrizePicks", "line": L2, "prob": p2_side}
+        lo_, hi_ = sorted([line, L2])
+        middle_p = float(((draws > lo_) & (draws < hi_)).mean())
     raw_prob = p_raw if side_pick == "OVER" else 1 - p_raw
     ladder = []
     for d in (-2, -1, 0, 1, 2):
@@ -2871,6 +2896,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             continue
         o2, u2, _ = line_probs(draws, L)
         po = _calibrate(o2 / (o2 + u2)) if o2 + u2 > 0 else 0.5
+        po = float(np.clip(po + lean, 0.01, 0.99))
         if mkt:
             po = (1 - mkt["w"]) * po + mkt["w"] * float(1 - norm.cdf((L - mkt["mu"]) / max(spread, 0.5)))
         ladder.append((L, po))
@@ -2999,6 +3025,31 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         why("•", f"⚠️ Hasn't played in his team's last {missed} game(s) (last played {last_played.date()}) — "
                  "his numbers are from before that")
     why(ou(mean, abs(line) * 0.02), f"Model projection {mean:.1f} vs line {line}", "model")
+    if bias_note:
+        why("OVER" if bias_adj > 0 else "UNDER", bias_note[0].upper() + bias_note[1:], "selfcorrect")
+    if abs(lean) >= 0.005:
+        why("OVER" if lean > 0 else "UNDER", f"Over/under tendency: {lean_note} → leans {'OVER' if lean > 0 else 'UNDER'} "
+                                             f"by {abs(lean) * 100:.1f} pts", "side")
+    timing, stale = None, []
+    if when.normalize() >= _day().normalize():
+        try:
+            timing = line_timing(sport, player, stat, line, when)
+        except Exception:  # noqa: BLE001
+            timing = None
+    if timing:
+        if timing["new"]:
+            why("•", f"🆕 Fresh line — Underdog posted it at {timing['first_seen']}. New lines are the softest "
+                     "before money moves them.")
+        if abs(timing["line_now"] - timing["first_line"]) > 1e-9:
+            up_ = timing["line_now"] > timing["first_line"]
+            why("OVER" if up_ else "UNDER", f"Underdog moved this line {timing['first_line']:g} → {timing['line_now']:g} "
+                                            f"since {timing['first_seen']} — money/news has been on the "
+                                            f"{'OVER' if up_ else 'UNDER'}", "move")
+        elif g is not None:
+            stale = news_since_line(sport, g[side]["name"], timing["first_seen"], when)
+            if stale:
+                why("•", f"⚡ {', '.join(stale)} ruled out today and Underdog hasn't moved this line since "
+                         f"{timing['first_seen']} — possible stale line (the projection already counts it)")
     if mkt:
         tag = "OVER" if mkt["p_over"] >= 0.53 else "UNDER" if mkt["p_over"] <= 0.47 else "•"
         if mkt["n_books"]:
@@ -3123,7 +3174,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "role": role, "pos": my_pos,
             "series": {str(pd.Timestamp(d_).date()): float(v_) for d_, v_ in zip(hist["GAME_DATE"], hist["TARGET"])},
             "market": mkt, "model_p_over": model_p_over, "clash": clash,
+            "shop": shop, "middle_p": middle_p, "timing": timing, "stale": stale, "lean": lean,
+            "bias_adj": bias_adj,
             "team_name": (g[side]["name"] if g is not None else str(my_team)),
+            "steady": steady_score({"recent_games": recent_games}),
             "risky": risky, "push": push, "ladder": ladder, "sanity": sanity, "backtest": bt_summary,
             "season_avg": float(cur_vals.mean()), "l5": float(l5), "l10": float(recent.mean()),
             "hits": hits, "n_recent": len(recent), "recent_games": recent_games, "rest": rest_now,
@@ -3254,10 +3308,13 @@ def best_entries(legs, top_legs=12, show=5, allow_same_game=None):
                 continue
             games = [l["game_id"] for l in combo if l.get("game_id")]
             same = len(games) != len(set(games))
-            if same and not allow_same_game:
-                skipped_same += 1
-                continue
             idx = [pos[id(l)] for l in combo]
+            if same and not allow_same_game:
+                # same-game legs are fine when they HELP each other (a stack), not when they fight
+                pair_links = [r_ for i, j, r_, _ in links if i in idx and j in idx]
+                if not pair_links or min(pair_links) < 0:
+                    skipped_same += 1
+                    continue
             dist = _dist_from_hits(hits, idx) if linked else _hit_distribution([l["prob"] for l in combo])
             picks = " + ".join(f"{l['player']} {l['pick'][0]}{l['line']} {l['stat']}" for l in combo)
             lk = [f"{legs[i]['player']} & {legs[j]['player']} {'move together' if r_ > 0 else 'work against each other'}"
@@ -3673,7 +3730,7 @@ def log_shadow(results, recommended_keys=()):
         for r in results:
             rows.append({"ts": ts, "sport": r["sport"], "player": r["player"], "stat": r["stat"],
                          "line": r["line"], "pick": r["pick"], "prob": round(r["prob"], 4),
-                         "raw_prob": round(r.get("raw_prob", r["prob"]), 4), "projection": round(r["projection"], 2),
+                         "raw_prob": round(r.get("raw_prob", r["prob"]), 4), "projection": round(r["projection"] - r.get("bias_adj", 0.0), 2),
                          "agree": f"{r.get('agree', '')}-{r.get('against', '')}",
                          "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
                          "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
@@ -4238,6 +4295,220 @@ def run_checks():
         print(f"{ {'ok': '✅', 'warn': '⚠️', 'fail': '❌'}[lvl]} {name:32s} {msg}  ({secs:.1f}s)")
     return checks
 
+
+# ================================================ EDGE TOOLS (learned + timing) =====
+# Things most bettors skip. Each one is learned from YOUR graded data where possible,
+# shrunk hard toward "no effect" until there's enough of it, and capped.
+
+SIDE_PRIOR = -0.01        # starting lean: 1 point toward the UNDER (pick'em lines tend to shade
+                          # up because people love overs) — real results replace this over time
+SIDE_SHRINK = 300         # graded props needed before the data outweighs the prior
+SIDE_CAP = 0.04           # the under/over lean never moves a chance more than 4 points
+BIAS_SHRINK = 40          # graded props of one stat before its self-correction is half-trusted
+BIAS_CAP = 0.08           # a stat's self-correction never moves a projection more than 8%
+NEW_LINE_MINUTES = 90     # a line first seen this recently is "new"
+STACK_MIN = 0.15          # how linked two legs must be to count as a stack
+_EDGE = {"t": 0, "side": {}, "bias": {}}
+
+
+def _edge_stats():
+    """Over/under lean and per-stat projection bias, from every graded prop the app checked.
+    Recomputed at most every 10 minutes."""
+    if time.time() - _EDGE["t"] < 600:
+        return _EDGE
+    side, bias = {}, {}
+    try:
+        sh = load_shadow()
+        g = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])].copy()
+        g["a"] = pd.to_numeric(g["actual"], errors="coerce")
+        g["L"] = pd.to_numeric(g["line"], errors="coerce")
+        g["P"] = pd.to_numeric(g["projection"], errors="coerce")
+        g = g.dropna(subset=["a", "L"]).drop_duplicates(["sport", "player", "stat", "line", "game_date"])
+        g = g[g["a"] != g["L"]]
+        for sp, grp in list(g.groupby("sport")) + [("ALL", g)]:
+            n = len(grp)
+            if n:
+                rate = float((grp["a"] > grp["L"]).mean())
+                lean = (n * (rate - 0.5) + SIDE_SHRINK * SIDE_PRIOR) / (n + SIDE_SHRINK)
+                side[sp] = {"n": n, "over_rate": rate, "lean": float(np.clip(lean, -SIDE_CAP, SIDE_CAP))}
+        gp = g.dropna(subset=["P"])
+        for (sp, st), grp in gp.groupby(["sport", "stat"]):
+            n = len(grp)
+            if n >= 10:
+                err = float((grp["a"] - grp["P"]).mean())
+                bias[(sp, st)] = {"n": n, "err": err, "adj": err * n / (n + BIAS_SHRINK)}
+    except Exception:  # noqa: BLE001
+        pass
+    _EDGE.update(t=time.time(), side=side, bias=bias)
+    return _EDGE
+
+
+def side_lean(sport):
+    """(lean, note): + leans OVER, − leans UNDER, in probability points."""
+    e = _edge_stats()["side"]
+    s = e.get(sport) or e.get("ALL")
+    if not s:
+        return SIDE_PRIOR, "no graded props yet — using a small starting lean toward unders"
+    return s["lean"], f"overs hit {s['over_rate']:.0%} of {s['n']} graded lines"
+
+
+def stat_bias(sport, stat, line):
+    """Projection correction for a stat the model keeps missing in one direction."""
+    b = _edge_stats()["bias"].get((sport, stat))
+    if not b:
+        return 0.0, ""
+    cap = BIAS_CAP * max(abs(line), 1.0)
+    adj = float(np.clip(b["adj"], -cap, cap))
+    if abs(adj) < 0.05:
+        return 0.0, ""
+    return adj, (f"self-correction: the model has {'under' if b['err'] > 0 else 'over'}-projected {stat} by "
+                 f"{abs(b['err']):.1f} on {b['n']} graded props")
+
+
+def line_timing(sport, player, stat, line, date):
+    """When Underdog first showed this prop today and whether they've moved it."""
+    try:
+        h = board_history(date)
+    except Exception:  # noqa: BLE001
+        return None
+    if h.empty:
+        return None
+    h = h[(h["sport"] == sport) & (h["stat"] == stat) & _name_match(h["player"], player)]
+    if h.empty:
+        return None
+    first, last = h.iloc[0], h.iloc[-1]
+    ts0 = pd.Timestamp(first["ts"])
+    now = pd.Timestamp.now(tz="America/New_York").tz_localize(None)
+    return {"first_seen": str(first["ts"])[11:16], "first_line": float(first["line"]),
+            "line_now": float(last["line"]), "moves": int(h["line"].astype(float).diff().fillna(0).ne(0).sum()),
+            "minutes_old": max(0, int((now - ts0).total_seconds() // 60)),
+            "new": (now - ts0).total_seconds() < NEW_LINE_MINUTES * 60 and len(h) == 1}
+
+
+def news_since_line(sport, team_name, first_seen_ts, date):
+    """Teammates listed OUT on today's injury report while the line hasn't moved."""
+    try:
+        inj = espn_injuries(sport)
+    except Exception:  # noqa: BLE001
+        return []
+    if inj.empty or not team_name:
+        return []
+    today = str(pd.Timestamp(date).date())
+    t = inj[(inj["team"].map(_norm_name) == _norm_name(team_name))
+            & inj["status"].astype(str).str.lower().isin(["out", "doubtful"]) & (inj["date"] == today)]
+    return list(t["player"])[:4]
+
+
+def steady_score(r):
+    """How steady his minutes/touches are (1 = rock solid). Steadier = safer leg."""
+    us = [g_["usage"] for g_ in r.get("recent_games", []) if g_.get("usage")]
+    if len(us) < 5:
+        return None
+    m = float(np.mean(us))
+    return float(np.clip(1 - np.std(us) / m, 0, 1)) if m > 0 else None
+
+
+def find_middles(results, min_gap=None):
+    """Props where Underdog and PrizePicks disagree enough that OVER the lower line and
+    UNDER the higher one can BOTH win."""
+    out = []
+    for r in results:
+        mk = r.get("market") or {}
+        pp = mk.get("pp_line")
+        if pp is None or r.get("middle_p") is None:
+            continue
+        lo, hi = sorted([r["line"], pp])
+        gap = hi - lo
+        need = min_gap if min_gap is not None else max(1.0, 0.05 * abs(r["line"]))
+        if gap < need:
+            continue
+        p_mid = r["middle_p"]
+        if p_mid < 0.08:
+            continue
+        over_site = "Underdog" if r["line"] <= pp else "PrizePicks"
+        under_site = "PrizePicks" if over_site == "Underdog" else "Underdog"
+        out.append({"r": r, "lo": lo, "hi": hi, "p_mid": p_mid, "over_site": over_site, "under_site": under_site})
+    return sorted(out, key=lambda x: -x["p_mid"])
+
+
+def find_stacks(results, min_prob=0.53, top=8):
+    """Pairs of legs that tend to win together (same game) — each makes the other likelier."""
+    legs = [r for r in results if r.get("prob", 0) >= min_prob and r.get("game_id")]
+    out = []
+    for a, b in itertools.combinations(legs, 2):
+        if a["player"] == b["player"]:
+            continue
+        rho, how = leg_correlation(a, b)
+        if not rho:
+            continue
+        sgn = (1 if a["pick"] == "OVER" else -1) * (1 if b["pick"] == "OVER" else -1)
+        eff = rho * sgn
+        if eff < STACK_MIN:
+            continue
+        hits, _ = joint_hits([a, b], n=20000)
+        both = float(hits.all(axis=1).mean())
+        out.append({"a": a, "b": b, "rho": eff, "how": how, "both": both,
+                    "lift": both - a["prob"] * b["prob"]})
+    return sorted(out, key=lambda x: -x["both"])[:top]
+
+
+def exposure_warnings(day=None):
+    """Too much riding on one player or one game across today's saved entries/picks."""
+    day = str(_day(day).date())
+    df = load_picks()
+    mine = df[(df["source"] == "me") & (df["game_date"] == day) & (df["kind"] == "prop")]
+    out = []
+    if mine.empty:
+        return out
+    ents = load_entries()
+    ents = ents[ents["game_date"] == day] if len(ents) else ents
+    if len(ents) >= 2:
+        legs_by_entry = [set(str(x).split(";")) for x in ents["legs"]]
+        id2player = dict(zip(mine["id"].astype(str), mine["player"]))
+        count = {}
+        for legs in legs_by_entry:
+            for pl in {id2player.get(i) for i in legs if id2player.get(i)}:
+                count[pl] = count.get(pl, 0) + 1
+        for pl, c in count.items():
+            if c >= 3 and c / len(ents) >= 0.5:
+                out.append(f"{pl} is in {c} of your {len(ents)} entries today — if he has a bad night, they all lose.")
+    by_game = mine.groupby("game_id").size()
+    for gid, c in by_game.items():
+        if gid and c >= 4 and c / len(mine) >= 0.5:
+            names = ", ".join(mine[mine["game_id"] == gid]["player"].unique()[:3])
+            out.append(f"{c} of your {len(mine)} picks today are from one game ({names}…) — "
+                       "one blowout or slow pace hits them all.")
+    return out
+
+
+def tilt_warning():
+    """Signs of chasing losses: bigger stakes after a losing day, or lots of entries after losses."""
+    ents = load_entries()
+    if len(ents) < 3:
+        return ""
+    ents = ents.copy()
+    ents["stake_f"] = pd.to_numeric(ents["stake"], errors="coerce").fillna(0)
+    ents["profit_f"] = pd.to_numeric(ents["profit"], errors="coerce")
+    today = str(_day().date())
+    past = ents[ents["logged"] < today]
+    now = ents[ents["logged"] == today]
+    if past.empty or now.empty:
+        return ""
+    last_day = past["logged"].max()
+    last = past[past["logged"] == last_day]
+    lost_last = last["profit_f"].sum() < 0 if last["profit_f"].notna().any() else False
+    usual = past["stake_f"][past["stake_f"] > 0].median() if (past["stake_f"] > 0).any() else 0
+    big = usual and now["stake_f"].max() >= 2 * usual
+    many = len(now) >= max(4, 2 * past.groupby("logged").size().median())
+    if lost_last and (big or many):
+        return ("⚠️ Yesterday was a losing day and today's entries are "
+                + ("bigger than usual" if big else "more than usual")
+                + ". That's the classic chase. Same-size stakes win back losses — bigger ones dig deeper.")
+    return ""
+
+
+# (shadow log keeps the UNcorrected projection so the self-correction measures the raw model
+#  and doesn't chase its own tail)
 
 # ----- automatic backtest: once a day (in the background when the app opens) it grades
 # yesterday's checked props, replays this season's game picks against the real closing
@@ -5131,14 +5402,17 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
             skipped.append(f"{r['player']} {r['stat']}: Underdog doesn't offer the {r['pick'].lower()}")
             continue
         r["mult"] = float(mult or 1)
+        r["eff_prob"] = r["prob"] * r["mult"]   # a 0.85x leg has to hit more often to be worth it
         if r.get("skip"):
             skipped.append(f"{r['player']}: " + (f"listed {r['status']}" if r["status"] else
                            f"hasn't played his team's last {r['missed']} games"))
             continue
-        if r["prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash"):
+        if r["eff_prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash"):
             prop_recs.append(r)
         elif r["prob"] >= 0.52:
-            r["why_not"] = (f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
+            r["why_not"] = (f"{r['prob']:.0%} but pays ×{r['mult']:.2f} — counts as {r['eff_prob']:.0%}, needs {prop_bar:.1%}"
+                            if r["prob"] >= prop_bar > r["eff_prob"]
+                            else f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
                             else "model and sportsbooks disagree sharply" if r.get("clash")
                             else f"reasons split {r['agree']} for / {r['against']} against")
             prop_near.append(r)
@@ -5210,8 +5484,25 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
             log_pick(r, source="model")
         for x in team_recs:
             log_team_bet(x["sport"], x["ga"], x["bet"], source="model")
+    checked = [r for r in outcomes if isinstance(r, dict) and not r.get("skip")]
+    try:
+        stacks = find_stacks(checked)
+    except Exception:  # noqa: BLE001
+        stacks = []
+    try:
+        middles = find_middles(checked)[:6]
+    except Exception:  # noqa: BLE001
+        middles = []
+    for st_ in stacks[:3]:
+        print(f"🔗 Stack: {st_['a']['player']} {st_['a']['pick']} {st_['a']['line']:g} {st_['a']['stat']} + "
+              f"{st_['b']['player']} {st_['b']['pick']} {st_['b']['line']:g} {st_['b']['stat']} — both hit "
+              f"{st_['both']:.0%} ({st_['lift'] * 100:+.1f} pts vs. if unrelated)")
+    for md in middles[:3]:
+        r_ = md["r"]
+        print(f"🎯 Middle: {r_['player']} {r_['stat']} OVER {md['lo']:g} ({md['over_site']}) + UNDER {md['hi']:g} "
+              f"({md['under_site']}) — both win {md['p_mid']:.0%}")
     _LAST["best"] = {"props": prop_recs, "team": team_recs, "near_props": prop_near, "near_team": team_near,
-                     "scan": scan, "skipped": skipped, "notes": notes}
+                     "scan": scan, "skipped": skipped, "notes": notes, "stacks": stacks, "middles": middles}
     return _LAST["best"]
 
 
@@ -5445,7 +5736,7 @@ def render_prop(r):
             f'<div class="sub">{_e(r["sport"])} · {vs} {_e(r["opponent"])} · {_e(r["game_date"])}'
             + (f' · <span class="chip warn">⚠️ {_e(r["status"])}</span>' if r["status"] else "")
             + (f' · <span class="chip acc">×{r["mult"]:.2f} payout</span>' if abs(r.get("mult", 1) - 1) > 0.001 else "")
-            + "</div>")
+            + "</div>" + (f'<div style="margin-top:4px">{_edge_chips(r)}</div>' if _edge_chips(r) else ""))
     v = (f'<div class="verdict {_verdict_cls(r["verdict"])}"><div class="big">{_e(r["pick"])} {r["prob"]:.0%}</div>'
          f'<div>{_e(r["verdict"])}</div></div>')
     warns = ""
@@ -5603,6 +5894,55 @@ def _entries_html(df, top=3):
     return h + "</div>"
 
 
+def _edge_chips(r):
+    c = ""
+    sh = r.get("shop")
+    if sh:
+        c += (f'<span class="chip good">🛒 Better on {_e(sh["site"])}: {_e(r["pick"])} {sh["line"]:g} '
+              f'({sh["prob"]:.0%})</span>')
+    t = r.get("timing") or {}
+    if t.get("new"):
+        c += f'<span class="chip acc">🆕 new line ({_e(t["first_seen"])})</span>'
+    if t and abs(t.get("line_now", 0) - t.get("first_line", 0)) > 1e-9:
+        c += f'<span class="chip warn">↕ moved {t["first_line"]:g}→{t["line_now"]:g}</span>'
+    if r.get("stale"):
+        c += '<span class="chip good">⚡ news since the line was posted</span>'
+    st = r.get("steady")
+    if st is not None and st >= 0.8:
+        c += f'<span class="chip">🧱 steady minutes</span>'
+    elif st is not None and st < 0.6:
+        c += f'<span class="chip warn">🎢 shaky minutes</span>'
+    return c
+
+
+def _stacks_html(stacks):
+    if not stacks:
+        return ""
+    h = ('<div class="card"><h4>🔗 Stacks — legs that win together</h4><div class="sub">Same game, linked results: '
+         'when one hits, the other usually does too. Underdog pays them as if they were unrelated, '
+         'so pairing them is an edge — but they also lose together.</div><table>')
+    for st_ in stacks[:6]:
+        a, b_ = st_["a"], st_["b"]
+        h += (f'<tr><td><b>{_e(a["player"])}</b> {_e(a["pick"])} {a["line"]:g} {_e(a["stat"])} + '
+              f'<b>{_e(b_["player"])}</b> {_e(b_["pick"])} {b_["line"]:g} {_e(b_["stat"])}</td>'
+              f'<td class="good">both {st_["both"]:.0%}</td>'
+              f'<td class="sub">{st_["lift"] * 100:+.1f} pts vs unrelated</td></tr>')
+    return h + "</table></div>"
+
+
+def _middles_html(middles):
+    if not middles:
+        return ""
+    h = ('<div class="card"><h4>🎯 Middles — Underdog and PrizePicks disagree</h4><div class="sub">Take the OVER on '
+         'the lower line and the UNDER on the higher one (in separate entries). If the result lands in between, '
+         'both win; otherwise one wins and one loses.</div><table>')
+    for md in middles:
+        r = md["r"]
+        h += (f'<tr><td><b>{_e(r["player"])}</b> {_e(r["stat"])}: OVER {md["lo"]:g} on {_e(md["over_site"])} + '
+              f'UNDER {md["hi"]:g} on {_e(md["under_site"])}</td><td class="good">both win {md["p_mid"]:.0%}</td></tr>')
+    return h + "</table></div>"
+
+
 def render_best(b, sort_by="Chance (highest first)"):
     if not b:
         return ""
@@ -5610,6 +5950,12 @@ def render_best(b, sort_by="Chance (highest first)"):
     be = BREAK_EVEN["2-pick power"]
     warn = loss_limit_warning()
     h = '<div class="se">' + (f'<div class="banner red">{_e(warn)}</div>' if warn else "")
+    try:
+        tw = tilt_warning()
+    except Exception:  # noqa: BLE001
+        tw = ""
+    if tw:
+        h += f'<div class="banner amber">{_e(tw)}</div>'
     sc0 = b.get("scan") or {}
     h += ('<div class="row">' + _tile("Props ⭐", len(b["props"])) + _tile("Game picks ⭐", len(b["team"]))
           + _tile("Props checked", sc0.get("props_checked", "—"))
@@ -5630,7 +5976,9 @@ def render_best(b, sort_by="Chance (highest first)"):
                   + f'<span class="chip">proj {r["projection"]:.1f}</span>'
                   f'<span class="chip">{r["agree"]} for / {r["against"]} against</span>'
                   + (f'<span class="chip warn">{_e(r["status"])}</span>' if r["status"] else "")
-                  + (f'<span class="chip acc">×{r["mult"]:.2f}</span>' if abs(r.get("mult", 1) - 1) > 0.001 else "")
+                  + (f'<span class="chip acc">×{r["mult"]:.2f} payout → counts as {r.get("eff_prob", r["prob"]):.0%}</span>'
+                     if abs(r.get("mult", 1) - 1) > 0.001 else "")
+                  + _edge_chips(r)
                   + '<ul class="why">' + "".join(f'<li><span class="mark good">▲</span>{_e(t)}</li>' for t in sup)
                   + "</ul></div>")
         h += "</div>"
@@ -5651,6 +5999,7 @@ def render_best(b, sort_by="Chance (highest first)"):
         h += "</div>"
     if len(b["props"]) >= 2:
         h += _entries_html(_LAST.get("entries"))
+    h += _stacks_html(b.get("stacks")) + _middles_html(b.get("middles"))
     near = b.get("near_props", [])[:8]
     tnear = b.get("near_team", [])[:6]
     if near or tnear:
@@ -5747,6 +6096,11 @@ def render_tracker():
     warn = loss_limit_warning()
     if warn:
         h += f'<div class="banner red">{_e(warn)}</div>'
+    try:
+        for w_ in exposure_warnings() + ([tilt_warning()] if tilt_warning() else []):
+            h += f'<div class="banner amber">{_e(w_)}</div>'
+    except Exception:  # noqa: BLE001
+        pass
     h += ('<div class="row">' + _tile("Your record", f"{w}-{len(mine) - w}")
           + _tile("Hit rate", _pct(rate), "good" if rate and rate >= need else "bad" if rate is not None else "")
           + _tile("Pending", int(((df["result"].astype(str).str.strip() == "") & (df["source"] != "model")).sum()))
@@ -6021,6 +6375,41 @@ FAQ = [
          "enough edge, or the model and sportsbooks disagree sharply. **SKIP** — he's out/doubtful or hasn't "
          "been playing; don't bet it."),
     ]),
+    ("🧠 The edge tools", [
+        ("Under/over lean",
+         "People love betting overs, so pick'em lines often get shaded up a little. The app starts with a "
+         "tiny 1-point lean toward unders, then learns the real over/under hit rate from every prop it has "
+         "graded and replaces that guess with your data. It never moves a chance more than 4 points."),
+        ("🔗 Stacks",
+         "Two legs from the same game that tend to win together — e.g. a QB's passing yards OVER and his top "
+         "receiver's yards OVER. Underdog pays each leg as if they were unrelated, so a stack wins more often "
+         "than the payout assumes. Entries now allow same-game legs when they help each other and still "
+         "block ones that work against each other. Downside: they lose together too."),
+        ("🆕 New lines, ↕ moved lines, ⚡ news since posted",
+         "Every time the app loads Underdog's board it saves the lines, so it knows when each prop first "
+         "appeared and whether it moved. **New** lines are the softest. A **moved** line shows which way "
+         "money or news went. **⚡** means a teammate was ruled out today and Underdog hasn't moved the line "
+         "yet — the kind of stale line sharp bettors hunt for. (It only knows about board loads you ran.)"),
+        ("🛒 Line shopping",
+         "If PrizePicks has a better line for the same pick (e.g. OVER 23.5 instead of 24.5), the app shows it "
+         "with the chance at that line. Sleeper isn't included (no public board it can read)."),
+        ("🎯 Middles",
+         "When Underdog and PrizePicks disagree a lot, OVER the lower line + UNDER the higher one can both "
+         "win if the result lands between them. The app shows how often that happens."),
+        ("×0.85 payout → counts as …",
+         "Underdog pays some legs more (×1.1) or less (×0.85). A discounted leg must hit more often to be "
+         "worth it, so the app judges each leg by chance × payout, not chance alone."),
+        ("Self-correction",
+         "If the model keeps missing one stat in the same direction (say it over-projects rebounds by 0.6), "
+         "the app learns that from graded props and corrects it — slowly, and capped at 8% of the line."),
+        ("🧱 steady / 🎢 shaky minutes",
+         "How consistent his minutes (or touches) have been over his last 10. Steady players are safer legs, "
+         "especially in power plays where one miss loses everything."),
+        ("Exposure and tilt warnings",
+         "**Exposure**: too many entries riding on one player or one game — one bad night sinks them all. "
+         "**Tilt**: bigger stakes or more entries right after a losing day — the classic chase. Both show up "
+         "when you save and on My picks."),
+    ]),
     ("📒 Tracking", [
         ("Which picks get tracked?",
          "**Your picks**: only the ones you tick and save. That's your record, profit and ROI.\n\n"
@@ -6250,8 +6639,10 @@ def launch_app(share=True):
                 msgs.append(log_pick(x, source="me"))
             elif kind == "team":
                 msgs.append(log_team_bet(x["sport"], x["ga"], x["bet"], source="me"))
-        return (f"Saved {len(msgs)} of the {len(table_)} bets found.\n\n" + "\n\n".join(msgs)) if msgs \
-            else "Those picks are from an older run — run Best bets again."
+        if not msgs:
+            return "Those picks are from an older run — run Best bets again."
+        extra = [f"⚠️ {w}" for w in exposure_warnings()]
+        return "\n\n".join([f"Saved {len(msgs)} of the {len(table_)} bets found."] + extra + msgs)
 
     def save_game_bet():
         last = _LAST.get("game")
@@ -6263,7 +6654,10 @@ def launch_app(share=True):
         return log_team_bet(last["sport"], last["ga"], max(ok, key=lambda x: x["prob"]), source="me")
 
     def save_entry(etype, stake, payout):
-        return log_entry(_LAST.get("slate") or [], etype, stake or 0, payout or None)
+        msg = log_entry(_LAST.get("slate") or [], etype, stake or 0, payout or None)
+        extra = [f"⚠️ {w}" for w in exposure_warnings()]
+        tw = tilt_warning()
+        return "\n\n".join([msg] + extra + ([tw] if tw else []))
 
     def save_key(key):
         if _blank(key):
