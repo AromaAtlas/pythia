@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.13"     # bumped with every update
+VERSION = "2026.12.02.14"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3928,7 +3928,7 @@ def parse_ticket(text, default_sport="NBA"):
     return out, bad
 
 
-def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, payout=None):
+def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, payout=None, progress=None):
     """Save a ticket you already played: every leg becomes one of YOUR picks (graded automatically
     after the games), and the whole thing becomes an entry if it has 2+ legs."""
     picks, bad = parse_ticket(text, sport or "NBA")
@@ -3937,11 +3937,28 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
                 "  NBA, Josh Allen, PASS_YDS, 245.5, lower")
     day = str(_day(date).date())
     legs, msgs = [], []
-    for pk in picks:
+    done = [0]
+
+    def look(pk):
         try:
-            r = analyze(pk["sport"], pk["player"], pk["stat"], pk["line"], game_date=day, quiet=True)
-        except Exception as err:  # noqa: BLE001
-            msgs.append(f"⚠️ {pk['player']} {pk['stat']}: couldn't look him up ({str(err)[:60]}) — saved without "
+            return analyze(pk["sport"], pk["player"], pk["stat"], pk["line"], game_date=day, quiet=True)
+        finally:
+            with _LOCK:
+                done[0] += 1
+                if progress:
+                    try:
+                        progress(done[0] / len(picks), f"Looking up leg {done[0]} of {len(picks)}…")
+                    except Exception:  # noqa: BLE001
+                        pass
+    if progress:
+        try:
+            progress(0, f"Looking up {len(picks)} legs (first look at a team downloads its games)…")
+        except Exception:  # noqa: BLE001
+            pass
+    found = _parallel(look, picks, workers=PROP_WORKERS)
+    for pk, r in zip(picks, found):
+        if isinstance(r, Exception) or not isinstance(r, dict):
+            msgs.append(f"⚠️ {pk['player']} {pk['stat']}: couldn't look him up ({str(r)[:60]}) — saved without "
                         "the model's numbers")
             r = {"sport": pk["sport"], "player": pk["player"], "stat": pk["stat"], "line": pk["line"],
                  "pick": pk["pick"], "prob": 0.5, "raw_prob": 0.5, "projection": float("nan"), "game_date": day}
@@ -3951,10 +3968,17 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
             msgs.append(f"ℹ️ {pk['player']} {pk['pick']} {pk['line']:g} {pk['stat']}: the model leaned the other "
                         f"way ({r['prob']:.0%} for your side)")
         legs.append(r)
-    if len(legs) >= 2 and str(entry_type).lower() in ("power", "flex"):
+    etype = str(entry_type or "power").lower()
+    if etype in ("power", "flex") and len(legs) > MAX_LEGS:
+        msgs.insert(0, f"ℹ️ {len(legs)} legs is more than one Underdog entry ({MAX_LEGS} max), so they were saved "
+                       "as separate picks (no stake). Add each real ticket on its own to track its money.")
+        etype = "picks only"
+    if len(legs) >= 2 and etype in ("power", "flex"):
         msgs.insert(0, log_entry(legs, entry_type or "power", stake or 0, payout or None))
     else:   # "picks only" — several tickets at once, or a single leg
-        msgs = [log_pick(l, source="me") for l in legs] + msgs
+        saved = [log_pick(l, source="me") for l in legs]
+        msgs = [f"✅ Saved {sum(1 for m_ in saved if m_.startswith('✅'))} new pick(s) "
+                f"({sum(1 for m_ in saved if m_.startswith('Already'))} already saved)."] + msgs + saved
     if bad:
         msgs.append("Couldn't read: " + " | ".join(bad))
     msgs.append("They'll be graded automatically once the games finish (My picks → Grade finished picks).")
@@ -7228,8 +7252,8 @@ def launch_app(share=True):
                 with gr.Row():
                     tk_stake = gr.Number(label="Stake $", value=0)
                     tk_pay = gr.Number(label="Payout multiplier (blank = standard)", value=None)
-                tk_btn = gr.Button("📥 Save this ticket", variant="primary")
                 tk_msg = gr.Markdown()
+                tk_btn = gr.Button("📥 Save this ticket", variant="primary")
             dash = gr.HTML()
             with gr.Accordion("All saved picks", open=False):
                 table = gr.Dataframe(interactive=False, wrap=True)
@@ -7256,8 +7280,15 @@ def launch_app(share=True):
                           [fix_id, fix_val], fix_msg)
             del_btn.click(lambda i: delete_pick(i) if i is not None else "Enter a pick #.", fix_id, fix_msg)
             up.upload(restore, up, up_msg)
-            tk_btn.click(lambda t, sp_, d, ty, st_, pay: import_ticket(t, sp_, _blank(d), ty, st_, pay),
-                         [tk_text, tk_sport, tk_date, tk_type, tk_stake, tk_pay], tk_msg).then(
+            def save_ticket(t, sp_, d, ty, st_, pay, progress=gr.Progress()):
+                try:
+                    return import_ticket(t, sp_, _blank(d), ty, st_, pay or None,
+                                         progress=lambda f, m_: progress(f, desc=m_))
+                except Exception as err:  # noqa: BLE001
+                    return f"⚠️ Couldn't save: {str(err)[:200]}"
+            tk_btn.click(lambda: "⏳ Saving — looking up each leg (can take a minute or two the first time)…",
+                         None, tk_msg).then(
+                save_ticket, [tk_text, tk_sport, tk_date, tk_type, tk_stake, tk_pay], tk_msg).then(
                 tracker_view, None, [dash, table, report_t])
 
         with gr.Tab("🧪 Backtest"):
