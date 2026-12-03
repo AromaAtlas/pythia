@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.8"     # bumped with every update
+VERSION = "2026.12.02.9"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -272,6 +272,37 @@ def _sync_cfg():
     return (tok, repo) if tok and repo else None
 
 
+def check_hf_token():
+    """Plain-English check of the HF_TOKEN / PYTHIA_DATASET secrets. Raises with the exact problem."""
+    cfg = _sync_cfg()
+    if not cfg:
+        raise RuntimeError("✋ The HF_TOKEN or PYTHIA_DATASET secret is missing on the Space.")
+    tok = cfg[0]
+    if tok != tok.strip() or tok.strip().strip('"\'') != tok.strip():
+        raise RuntimeError("✋ The HF_TOKEN secret has spaces or quote marks around it — paste just the hf_… code.")
+    if not tok.startswith("hf_"):
+        raise RuntimeError("✋ The HF_TOKEN secret doesn't start with hf_ — it isn't a Hugging Face access token.")
+    if "…" in tok or "..." in tok or len(tok) < 30:
+        raise RuntimeError("✋ The HF_TOKEN secret is cut off (the tokens page only shows part of an old token). "
+                           "Create a NEW write token and paste the whole thing right after creating it.")
+    from huggingface_hub import HfApi
+    try:
+        who = HfApi(token=tok).whoami()
+    except Exception as err:  # noqa: BLE001
+        raise RuntimeError("✋ Hugging Face says this token isn't valid (it may have been deleted, refreshed, or "
+                           f"copied wrong). Make a new WRITE token and replace the HF_TOKEN secret. [{str(err)[:80]}]")
+    user = who.get("name", "?")
+    role = ((who.get("auth") or {}).get("accessToken") or {}).get("role")
+    if role == "read":
+        raise RuntimeError(f"✋ The token works (you're {user}) but it's READ-only. Make a WRITE token.")
+    ns = cfg[1].split("/")[0]
+    orgs = [o.get("name") for o in who.get("orgs", []) or []]
+    if ns != user and ns not in orgs:
+        raise RuntimeError(f"✋ PYTHIA_DATASET starts with '{ns}', but your Hugging Face username is '{user}'. "
+                           f"Change the secret to {user}/pythia-data (capital letters must match).")
+    return f"✅ Token works — you're {user} ({role or 'access'} token), saving to {cfg[1]}."
+
+
 def pull_data():
     cfg = _sync_cfg()
     if not cfg:
@@ -297,6 +328,7 @@ def push_data():
     if "/" not in cfg[1]:
         raise RuntimeError(f"PYTHIA_DATASET should look like yourname/pythia-data (it's '{cfg[1]}')")
     api = HfApi(token=cfg[0])
+    check_hf_token()
     api.create_repo(cfg[1], repo_type="dataset", private=True, exist_ok=True)
     api.upload_folder(folder_path=data_dir(), repo_id=cfg[1], repo_type="dataset",
                                       ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz", "*.pkl"],
@@ -6888,6 +6920,8 @@ def launch_app(share=True):
                 return fn(*a)
             except Exception as err:  # noqa: BLE001
                 msg = str(err)
+                if msg.startswith("✋"):
+                    return msg[1:].strip()
                 if "401" in msg or "Unauthorized" in msg or "Invalid user token" in msg:
                     msg = "Hugging Face rejected the token — the HF_TOKEN secret must be a WRITE token (starts with hf_)."
                 elif "403" in msg or "Forbidden" in msg:
@@ -7165,6 +7199,7 @@ def launch_app(share=True):
                 with gr.Row():
                     gr.Button("Save now").click(_safe(push_data), None, sync_msg)
                     gr.Button("Reload saved data").click(_safe(pull_data), None, sync_msg)
+                    gr.Button("Test my token").click(_safe(check_hf_token), None, sync_msg)
             gr.Markdown("### 🔄 Updates")
             upd_msg = gr.Markdown(f"You're on version **{VERSION}**. Updates come from GitHub "
                                   f"(`{UPDATE_REPO}`) and never touch your picks or settings.")
