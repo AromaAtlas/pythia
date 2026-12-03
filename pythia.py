@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.9"     # bumped with every update
+VERSION = "2026.12.02.10"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3850,6 +3850,115 @@ def shadow_report():
 
 # ----- Underdog entries
 
+# ----- importing a ticket you already played (so the tracker and the learning see it)
+
+_TICKET_STATS = {
+    "points": "PTS", "pts": "PTS", "rebounds": "REB", "rebs": "REB", "assists": "AST", "asts": "AST",
+    "3pointersmade": "3PM", "3ptmade": "3PM", "threes": "3PM", "3pm": "3PM", "threepointersmade": "3PM",
+    "ptsrebsasts": "PRA", "pra": "PRA", "pointsreboundsassists": "PRA", "ptsrebs": "PR", "pr": "PR",
+    "ptsasts": "PA", "pa": "PA", "rebsasts": "RA", "ra": "RA", "steals": "STL", "stl": "STL",
+    "blocks": "BLK", "blockedshots": "BLK", "blk": "BLK", "turnovers": "TOV", "tov": "TOV",
+    "blksstls": "STOCKS", "stocks": "STOCKS", "passingyards": "PASS_YDS", "passyards": "PASS_YDS",
+    "passyds": "PASS_YDS", "passingtds": "PASS_TD", "passtds": "PASS_TD", "passingtouchdowns": "PASS_TD",
+    "passingattempts": "PASS_ATT", "passattempts": "PASS_ATT", "completions": "COMP",
+    "passcompletions": "COMP", "interceptions": "INT", "ints": "INT", "rushingyards": "RUSH_YDS",
+    "rushyards": "RUSH_YDS", "rushyds": "RUSH_YDS", "rushingattempts": "RUSH_ATT", "rushattempts": "RUSH_ATT",
+    "receivingyards": "REC_YDS", "recyards": "REC_YDS", "recyds": "REC_YDS", "receptions": "REC",
+    "rushrecyards": "RUSH_REC_YDS", "rushrecyds": "RUSH_REC_YDS", "rushreceivingyards": "RUSH_REC_YDS",
+    "passrushyards": "PASS_RUSH_YDS", "passrushyds": "PASS_RUSH_YDS",
+}
+_SIDE_WORDS = {"higher": "OVER", "over": "OVER", "more": "OVER", "o": "OVER",
+               "lower": "UNDER", "under": "UNDER", "less": "UNDER", "u": "UNDER"}
+
+
+def _ticket_stat(words):
+    import re
+    w = re.sub(r"[^a-z0-9]", "", " ".join(words).lower())
+    if not w:
+        return None
+    up = " ".join(words).upper().replace(" ", "_")
+    for codes, _ in SPORTS.values():
+        if up in codes:
+            return up
+    return _TICKET_STATS.get(w) or _TICKET_STATS.get(w.rstrip("s"))
+
+
+def parse_ticket(text, default_sport="NBA"):
+    """Lines like  'Ty Jerome Higher 21.5 Points'  or  'NBA, Ty Jerome, PTS, 21.5, lower'.
+    Returns (picks, lines it couldn't read)."""
+    import re
+    out, bad = [], []
+    for raw in str(text or "").splitlines():
+        line = raw.strip().strip("•-*").strip()
+        if not line or line.startswith("#"):
+            continue
+        toks = [t for t in re.split(r"[,\s]+", line) if t]
+        sport, side, num, rest = default_sport, None, None, []
+        for t in toks:
+            tl = t.lower()
+            if t.upper() in SPORTS and sport == default_sport and not rest:
+                sport = t.upper()
+            elif tl in _SIDE_WORDS and side is None:
+                side = _SIDE_WORDS[tl]
+            elif num is None and re.fullmatch(r"\d+(\.\d+)?", t):
+                num = float(t)
+            else:
+                rest.append(t)
+        stat, player = None, None
+        for i in range(1, len(rest)):          # player first, then the stat …
+            st = _ticket_stat(rest[i:])
+            if st:
+                stat, player = st, " ".join(rest[:i])
+                break
+        if not stat:
+            for i in range(len(rest) - 1, 0, -1):   # … or the stat first, then the player
+                st = _ticket_stat(rest[:i])
+                if st:
+                    stat, player = st, " ".join(rest[i:])
+                    break
+        if not (stat and player and side and num is not None):
+            bad.append(line)
+            continue
+        if stat not in STATS.get(sport, []):    # e.g. "passing yards" on an NBA default → football
+            sport = next((sp for sp in (["NFL", "CFB"] if sport in ("NBA", "CBB") else ["NBA", "CBB"])
+                          if stat in STATS.get(sp, [])), sport)
+        out.append({"sport": sport, "player": player, "stat": stat, "line": num, "pick": side})
+    return out, bad
+
+
+def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, payout=None):
+    """Save a ticket you already played: every leg becomes one of YOUR picks (graded automatically
+    after the games), and the whole thing becomes an entry if it has 2+ legs."""
+    picks, bad = parse_ticket(text, sport or "NBA")
+    if not picks:
+        return ("Couldn't read any picks. One per line, like:\n  Ty Jerome Higher 21.5 Points\n"
+                "  NBA, Josh Allen, PASS_YDS, 245.5, lower")
+    day = str(_day(date).date())
+    legs, msgs = [], []
+    for pk in picks:
+        try:
+            r = analyze(pk["sport"], pk["player"], pk["stat"], pk["line"], game_date=day, quiet=True)
+        except Exception as err:  # noqa: BLE001
+            msgs.append(f"⚠️ {pk['player']} {pk['stat']}: couldn't look him up ({str(err)[:60]}) — saved without "
+                        "the model's numbers")
+            r = {"sport": pk["sport"], "player": pk["player"], "stat": pk["stat"], "line": pk["line"],
+                 "pick": pk["pick"], "prob": 0.5, "raw_prob": 0.5, "projection": float("nan"), "game_date": day}
+        if r.get("pick") != pk["pick"]:          # YOUR side, with the model's chance for that side
+            r = dict(r, pick=pk["pick"], prob=1 - r["prob"], raw_prob=1 - r.get("raw_prob", r["prob"]),
+                     factors=[])
+            msgs.append(f"ℹ️ {pk['player']} {pk['pick']} {pk['line']:g} {pk['stat']}: the model leaned the other "
+                        f"way ({r['prob']:.0%} for your side)")
+        legs.append(r)
+    if len(legs) >= 2:
+        msgs.insert(0, log_entry(legs, entry_type or "power", stake or 0, payout or None))
+    else:
+        msgs.insert(0, log_pick(legs[0], source="me"))
+    if bad:
+        msgs.append("Couldn't read: " + " | ".join(bad))
+    msgs.append("They'll be graded automatically once the games finish (My picks → Grade finished picks).")
+    return "\n\n".join(msgs)
+
+
 def log_entry(legs, entry_type="power", stake=0.0, payout=None):
     """Save an Underdog entry: every leg goes into picks.csv linked to the entry."""
     legs = [l for l in legs if l]
@@ -7080,6 +7189,23 @@ def launch_app(share=True):
                 pre_btn = gr.Button("⏱️ Pre-game check (today's picks)")
                 refresh_btn = gr.Button("Refresh")
             pre_out = gr.HTML()
+            with gr.Accordion("📥 Add a ticket you already played", open=False):
+                gr.Markdown("Copy the legs off your Underdog ticket, one per line — any of these work:\n"
+                            "`Ty Jerome Higher 21.5 Points` · `Josh Allen lower 245.5 passing yards` · "
+                            "`NBA, Ty Jerome, PTS, 21.5, over`\n\n"
+                            "It saves each leg as one of YOUR picks (graded automatically after the games) and "
+                            "the ticket as an entry, so your record and the learning include it.")
+                tk_text = gr.Textbox(lines=6, label="Ticket legs (one per line)",
+                                     placeholder="Ty Jerome Higher 21.5 Points\nJaren Jackson Jr. Lower 6.5 Rebounds")
+                with gr.Row():
+                    tk_sport = gr.Dropdown(sports, value="NBA", label="Sport (if a line doesn't say)")
+                    tk_date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-02")
+                    tk_type = gr.Radio(["power", "flex"], value="power", label="Entry type")
+                with gr.Row():
+                    tk_stake = gr.Number(label="Stake $", value=0)
+                    tk_pay = gr.Number(label="Payout multiplier (blank = standard)", value=None)
+                tk_btn = gr.Button("📥 Save this ticket", variant="primary")
+                tk_msg = gr.Markdown()
             dash = gr.HTML()
             with gr.Accordion("All saved picks", open=False):
                 table = gr.Dataframe(interactive=False, wrap=True)
@@ -7106,6 +7232,9 @@ def launch_app(share=True):
                           [fix_id, fix_val], fix_msg)
             del_btn.click(lambda i: delete_pick(i) if i is not None else "Enter a pick #.", fix_id, fix_msg)
             up.upload(restore, up, up_msg)
+            tk_btn.click(lambda t, sp_, d, ty, st_, pay: import_ticket(t, sp_, _blank(d), ty, st_, pay),
+                         [tk_text, tk_sport, tk_date, tk_type, tk_stake, tk_pay], tk_msg).then(
+                tracker_view, None, [dash, table, report_t])
 
         with gr.Tab("🧪 Backtest"):
             gr.HTML(_guide(["This also runs by itself once a day — you don't have to press anything.",
