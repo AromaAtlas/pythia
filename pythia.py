@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.5"     # bumped with every update
+VERSION = "2026.12.03.6"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -776,6 +776,19 @@ def _parallel(fn, items, workers=PARALLEL):
         return list(ex.map(safe, items))
 
 
+def _cached_json(url, params=None):
+    """Read a response that's already on disk — never downloads. None if it isn't saved."""
+    key = hashlib.md5((url + json.dumps(params or {}, sort_keys=True)).encode()).hexdigest()
+    path = os.path.join(cache_dir(), key + ".json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _get_json(url, params=None, headers=None, ttl_hours=6, tries=3):
     """GET JSON with a disk cache. ttl_hours=None caches forever (finished games)."""
     import requests
@@ -837,11 +850,33 @@ GAME_ADJ = {}              # learned game-pick corrections per sport (see learn_
 ADJ_PRIOR_GAMES = 300      # games of evidence needed before the replay outweighs the default
 
 
-def _calibrate(p, kind="prop", sport=None):
+CAL_BY_STAT = {}           # prop confidence per kind of stat, learned from graded props
+CAL_GROUP_MIN = 40         # graded props of one kind before it gets its own confidence
+CAL_GROUP_SHRINK = 60      # ... and how hard that is pulled toward the overall number
+
+
+def stat_group(stat):
+    s_ = str(stat).upper()
+    if s_ == "3PM":
+        return "3-pointers"
+    if s_ in ("PRA", "PR", "PA", "RA"):
+        return "combos (P+R+A etc.)"
+    if s_ in ("STL", "BLK", "TOV", "STOCKS"):
+        return "steals/blocks/turnovers"
+    if s_ in ("PTS", "REB", "AST"):
+        return {"PTS": "points", "REB": "rebounds", "AST": "assists"}[s_]
+    if s_ in ("PASS_TD", "INT"):
+        return "TDs/INTs"
+    if s_ in ("REC", "PASS_ATT", "COMP", "RUSH_ATT", "TARGETS"):
+        return "attempts/catches"
+    return "yards"
+
+
+def _calibrate(p, kind="prop", sport=None, stat=None):
     if kind == "team":
         k = TEAM_CAL_BY_SPORT.get(sport, CALIBRATION_TEAM)
     else:
-        k = CALIBRATION
+        k = CAL_BY_STAT.get(stat_group(stat), CALIBRATION) if stat else CALIBRATION
     return 0.5 + (p - 0.5) * k
 
 
@@ -944,7 +979,7 @@ def espn_injuries(sport):
     try:
         data = _get_json(url, ttl_hours=1)
     except RuntimeError:
-        return pd.DataFrame(columns=["team", "player", "status", "pos", "detail", "body", "date"])
+        data = {}           # ESPN down — the official report (below) can still fill in
     rows = []
     for team in data.get("injuries", []) or []:
         tname = team.get("displayName", "")
@@ -959,7 +994,199 @@ def espn_injuries(sport):
                          "pos": pos.get("abbreviation", "") if isinstance(pos, dict) else str(pos),
                          "detail": inj.get("shortComment") or inj.get("longComment") or "",
                          "body": body, "date": str(inj.get("date") or "")[:10]})
+    if sport in ("NBA", "NFL") and get_settings().get("official_injuries", True):
+        rows = _merge_official(sport, rows)
     return pd.DataFrame(rows, columns=["team", "player", "status", "pos", "detail", "body", "date"])
+
+
+# ----- error log: problems the app hits while working (shown in Settings → Health check,
+# kept in errors.log so you can hand it to Claude for a fix)
+_ERRORS = []
+
+
+def log_error(where, err, level="error"):
+    import traceback
+    tb = "".join(traceback.format_exception(type(err), err, err.__traceback__))[-1500:] \
+        if isinstance(err, BaseException) else str(err)
+    entry = {"when": pd.Timestamp.now(tz="America/Chicago").strftime("%Y-%m-%d %H:%M"), "where": where,
+             "error": f"{type(err).__name__}: {err}"[:300] if isinstance(err, BaseException) else str(err)[:300],
+             "trace": tb, "level": level}
+    _ERRORS.append(entry)
+    del _ERRORS[:-200]
+    try:
+        with open(os.path.join(data_dir(), "errors.log"), "a", encoding="utf-8") as f:
+            f.write(f"[{entry['when']}] {where}: {entry['error']}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ----- official injury reports (faster than ESPN's page): the NBA's own report, posted
+# every 15 minutes on game days, and the NFL's practice/game-status reports (nflverse).
+NBA_TEAM_NAMES = [
+    "Atlanta Hawks", "Boston Celtics", "Brooklyn Nets", "Charlotte Hornets", "Chicago Bulls",
+    "Cleveland Cavaliers", "Dallas Mavericks", "Denver Nuggets", "Detroit Pistons", "Golden State Warriors",
+    "Houston Rockets", "Indiana Pacers", "LA Clippers", "Los Angeles Clippers", "Los Angeles Lakers",
+    "Memphis Grizzlies", "Miami Heat", "Milwaukee Bucks", "Minnesota Timberwolves", "New Orleans Pelicans",
+    "New York Knicks", "Oklahoma City Thunder", "Orlando Magic", "Philadelphia 76ers", "Phoenix Suns",
+    "Portland Trail Blazers", "Sacramento Kings", "San Antonio Spurs", "Toronto Raptors", "Utah Jazz",
+    "Washington Wizards"]
+_OFFICIAL = {"nba": (0.0, None, ""), "nfl": (0.0, None, "")}
+_STATUS_RE = None
+
+
+def _ensure_pypdf():
+    try:
+        import pypdf  # noqa: F401
+        return True
+    except ImportError:
+        import subprocess
+        import sys
+        try:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pypdf"], check=True, timeout=180)
+            import pypdf  # noqa: F401,F811
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _latest_nba_report_url():
+    """The newest official NBA injury report PDF (they're named by date and time, Eastern)."""
+    import requests
+    now = pd.Timestamp.now(tz="America/New_York").tz_localize(None)
+    base = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_"
+    t = now.floor("15min")
+    for _ in range(64):                       # up to 16 hours back
+        names = [f"{t:%Y-%m-%d}_{t:%I}_{t:%M}{t:%p}"]
+        if t.minute == 0:
+            names.append(f"{t:%Y-%m-%d}_{t:%I}{t:%p}")   # older hourly style
+        for nm in names:
+            url = base + nm + ".pdf"
+            try:
+                with _HTTP_SLOTS:
+                    r = requests.head(url, timeout=8, allow_redirects=True)
+                if r.status_code == 200:
+                    return url, t
+            except Exception:  # noqa: BLE001
+                pass
+        t -= pd.Timedelta(minutes=15)
+    return None, None
+
+
+def parse_nba_injury_text(text):
+    """Rows from the report's text: team, player (First Last), status, reason."""
+    import re
+    global _STATUS_RE
+    if _STATUS_RE is None:
+        _STATUS_RE = re.compile(r"^(?P<pre>.*?)(?P<last>[A-Z][A-Za-z'\.\- ]*?(?: Jr\.| Sr\.| II| III| IV)?), "
+                                r"(?P<first>[A-Z][A-Za-z'\.\-]+(?: [A-Z][A-Za-z'\.\-]+)?) "
+                                r"(?P<status>Out|Doubtful|Questionable|Probable|Available)\b(?P<reason>.*)$")
+    rows, team = [], ""
+    for line in str(text).splitlines():
+        line = " ".join(line.split())
+        for tn in NBA_TEAM_NAMES:
+            if tn in line:
+                team = "LA Clippers" if tn == "Los Angeles Clippers" else tn
+                line_after = line.split(tn, 1)[1].strip()
+                break
+        else:
+            line_after = line
+        m = _STATUS_RE.match(line_after)
+        if not m or not team:
+            continue
+        last = m.group("last").strip()
+        last = re.sub(r"^(\d{2}/\d{2}/\d{4}\s+)?(\d{1,2}:\d{2}\s*\(ET\)\s+)?([A-Z]{2,3}@[A-Z]{2,3}\s+)?", "", last)
+        rows.append({"team": team, "player": f"{m.group('first').strip()} {last}".strip(),
+                     "status": m.group("status"), "reason": m.group("reason").strip(" -")[:80]})
+    return pd.DataFrame(rows, columns=["team", "player", "status", "reason"])
+
+
+def nba_official_injuries():
+    """Newest official NBA injury report as a table (cached 15 min). Empty if unreachable."""
+    t0, df, _ = _OFFICIAL["nba"]
+    if df is not None and time.time() - t0 < 900:
+        return df
+    out = pd.DataFrame(columns=["team", "player", "status", "reason"])
+    when = ""
+    try:
+        url, ts = _latest_nba_report_url()
+        if url and _ensure_pypdf():
+            import io as _io
+            import requests
+            from pypdf import PdfReader
+            with _HTTP_SLOTS:
+                r = requests.get(url, timeout=30)
+            r.raise_for_status()
+            text = "\n".join(pg.extract_text() or "" for pg in PdfReader(_io.BytesIO(r.content)).pages)
+            out = parse_nba_injury_text(text)
+            when = ts.strftime("%-I:%M %p ET")
+    except Exception as err:  # noqa: BLE001
+        log_error("official NBA injury report", err, level="warn")
+    _OFFICIAL["nba"] = (time.time(), out, when)
+    return out
+
+
+def nfl_official_injuries():
+    """This week's NFL game-status + practice reports (nflverse)."""
+    t0, df, _ = _OFFICIAL["nfl"]
+    if df is not None and time.time() - t0 < 3600:
+        return df
+    out = pd.DataFrame(columns=["team", "player", "status", "reason", "practice"])
+    try:
+        import nflreadpy as nfl
+        season = _season_start()
+        raw = _retry(lambda: nfl.load_injuries([season]))
+        raw = raw.to_pandas() if hasattr(raw, "to_pandas") else raw
+        if len(raw):
+            wk = raw[raw["week"] == raw["week"].max()]
+            out = pd.DataFrame({"team": wk["team"].astype(str), "player": wk["full_name"].astype(str),
+                                "status": wk["report_status"].fillna("").astype(str),
+                                "reason": wk["report_primary_injury"].fillna(wk["practice_primary_injury"]).fillna("").astype(str),
+                                "practice": wk["practice_status"].fillna("").astype(str)})
+    except Exception as err:  # noqa: BLE001
+        log_error("NFL injury/practice report", err, level="warn")
+    _OFFICIAL["nfl"] = (time.time(), out, "this week")
+    return out
+
+
+def _merge_official(sport, rows):
+    """Let the official report overrule ESPN's page (it's newer and it's the league's own)."""
+    try:
+        off = nba_official_injuries() if sport == "NBA" else nfl_official_injuries() if sport == "NFL" else None
+    except Exception:  # noqa: BLE001
+        off = None
+    if off is None or off.empty:
+        return rows
+    today = str(_day().date())
+    idx = {_norm_name(r["player"]): i for i, r in enumerate(rows)}
+    team_full = {}
+    if sport == "NFL":
+        try:
+            for t in espn_teams("NFL"):
+                team_full[ESPN_TO_NFLV.get(t["abbr"], t["abbr"])] = t["name"]
+                team_full[t["abbr"]] = t["name"]
+        except Exception:  # noqa: BLE001
+            pass
+    for o in off.itertuples(index=False):
+        status = str(o.status or "").strip()
+        practice = str(getattr(o, "practice", "") or "")
+        if not status and "did not participate" in practice.lower() and "rest" not in str(o.reason).lower():
+            status = "Questionable"           # missed practice (not a rest day), no game status yet
+        if not status:
+            continue
+        stamp = _OFFICIAL["nba" if sport == "NBA" else "nfl"][2]
+        detail = f"Official report ({stamp}): {status}" + (f" — {o.reason}" if o.reason else "") \
+            + (f" · practice: {practice}" if practice else "")
+        key = _norm_name(o.player)
+        if key in idx:
+            r = rows[idx[key]]
+            r.update(status=status, detail=detail, date=today)
+        else:
+            team = team_full.get(str(o.team), str(o.team)) if sport == "NFL" else o.team
+            rows.append({"team": team, "player": o.player, "status": status, "pos": "", "detail": detail,
+                         "body": str(o.reason or ""), "date": today})
+    return rows
+
+
 
 
 def _team_injuries(sport, team_info):
@@ -1277,6 +1504,228 @@ def _short(t):
     return t["abbr"] or t["short"] or t["name"]
 
 
+# ----- outside college ratings (live game picks only — the season replay can't use them,
+# since only TODAY's ratings are free and they already know how past games turned out)
+#   CBB: Bart Torvik's T-Rank (free, close to KenPom): adjusted offense/defense/tempo
+#   CFB: SP+ from collegefootballdata.com (your free key)
+EXT_WEIGHT = {"CBB": 0.6, "CFB": 0.6}      # share of the margin/total that comes from the outside ratings
+_EXT = {}
+_TEAM_ALIASES = {"uconn": "connecticut", "nc state": "north carolina st", "ole miss": "mississippi",
+                 "miami": "miami fl", "miami (oh)": "miami oh", "usc": "southern california",
+                 "pitt": "pittsburgh", "lsu": "louisiana st", "smu": "southern methodist",
+                 "tcu": "texas christian", "ucf": "central florida", "byu": "brigham young",
+                 "unlv": "nevada las vegas", "vcu": "virginia commonwealth", "utep": "texas el paso",
+                 "utsa": "texas san antonio", "uab": "alabama birmingham", "fiu": "florida international",
+                 "st johns": "st johns", "saint marys": "saint marys", "app state": "appalachian st"}
+
+
+def _team_key(n):
+    import re
+    n = _norm_name(n).replace("&", "and")
+    n = re.sub(r"\bstate\b", "st", n)
+    n = re.sub(r"\bsaint\b", "st", n) if n.startswith("saint ") and "marys" not in n else n
+    return _TEAM_ALIASES.get(n, n)
+
+
+def torvik_ratings(year=None):
+    """{team key: (adj off, adj def, tempo)} from Bart Torvik. {} if unreachable."""
+    year = year or (_season_start() + 1)
+    k = ("torvik", year)
+    if k in _EXT and time.time() - _EXT[k][0] < 6 * 3600:
+        return _EXT[k][1]
+    out = {}
+    try:
+        import io as _io
+        import requests
+        with _HTTP_SLOTS:
+            r = requests.get(f"https://barttorvik.com/{year}_team_results.csv", timeout=30,
+                             headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        df = pd.read_csv(_io.StringIO(r.text))
+        cols = {c.lower().replace(" ", "").replace("_", ""): c for c in df.columns}
+        ct = cols.get("team")
+        co = cols.get("adjoe") or cols.get("adjo")
+        cd = cols.get("adjde") or cols.get("adjd")
+        cp = cols.get("adjt") or cols.get("adjtempo") or cols.get("tempo")
+        if not (ct and co and cd and cp):
+            raise ValueError(f"unexpected columns: {list(df.columns)[:12]}")
+        for row in df[[ct, co, cd, cp]].itertuples(index=False):
+            o, d, t = float(row[1]), float(row[2]), float(row[3])
+            if 70 < o < 140 and 70 < d < 140 and 50 < t < 85:
+                out[_team_key(row[0])] = (o, d, t)
+        if len(out) < 100:
+            raise ValueError(f"only {len(out)} teams read")
+    except Exception as err:  # noqa: BLE001
+        log_error("Bart Torvik ratings", err, level="warn")
+        out = {}
+    _EXT[k] = (time.time(), out)
+    return out
+
+
+def sp_plus(year=None):
+    """{team key: SP+ rating} from collegefootballdata.com. {} without a key / if unreachable."""
+    year = year or _season_start()
+    k = ("sp", year)
+    if k in _EXT and time.time() - _EXT[k][0] < 6 * 3600:
+        return _EXT[k][1]
+    out = {}
+    try:
+        if os.environ.get("CFBD_API_KEY"):
+            data = _cfbd("/ratings/sp", year=year)
+            for t in data or []:
+                if t.get("team") and t.get("rating") is not None and str(t.get("team")).lower() != "nationalaverages":
+                    out[_team_key(t["team"])] = float(t["rating"])
+    except Exception as err:  # noqa: BLE001
+        log_error("SP+ ratings", err, level="warn")
+    _EXT[k] = (time.time(), out)
+    return out
+
+
+def _ext_lookup(table, team):
+    for nm in (team.get("location"), team.get("name"), team.get("short")):
+        if nm and _team_key(nm) in table:
+            return table[_team_key(nm)]
+    return None
+
+
+def external_adjust(sport, g, ph, pa):
+    """Blend the outside ratings into the predicted score. Returns (ph, pa, note or '')."""
+    if sport not in EXT_WEIGHT or not get_settings().get("outside_ratings", True):
+        return ph, pa, ""
+    H, A, w = g["home"], g["away"], EXT_WEIGHT[sport]
+    try:
+        if sport == "CBB":
+            tab = torvik_ratings()
+            h, a = _ext_lookup(tab, H), _ext_lookup(tab, A)
+            if not (h and a):
+                return ph, pa, ""
+            avg_o = float(np.mean([v[0] for v in tab.values()]))
+            avg_t = float(np.mean([v[2] for v in tab.values()]))
+            poss = h[2] * a[2] / avg_t
+            hca = 0.0 if g["neutral"] else 0.014
+            th = h[0] * a[1] / avg_o / 100 * poss * (1 + hca)
+            ta = a[0] * h[1] / avg_o / 100 * poss * (1 - hca)
+            m_new = (1 - w) * (ph - pa) + w * (th - ta)
+            t_new = (1 - w) * (ph + pa) + w * (th + ta)
+            note = f"T-Rank (Bart Torvik): {_short(H)} {th:.0f}–{ta:.0f} {_short(A)}"
+        else:
+            tab = sp_plus()
+            h, a = _ext_lookup(tab, H), _ext_lookup(tab, A)
+            if h is None or a is None:
+                return ph, pa, ""
+            m_ext = h - a + (0.0 if g["neutral"] else 2.5)
+            m_new = (1 - w) * (ph - pa) + w * m_ext
+            t_new = ph + pa
+            note = f"SP+ ratings: {_short(H) if m_ext >= 0 else _short(A)} by {abs(m_ext):.1f}"
+        return (t_new + m_new) / 2, (t_new - m_new) / 2, note
+    except Exception as err:  # noqa: BLE001
+        log_error(f"{sport} outside ratings", err)
+        return ph, pa, ""
+
+
+# ----- NBA referees: some crews call more fouls (more free throws, more points). Each ref's
+# games this season (from box scores already saved) vs the closing total → a crew lean.
+REF_SHRINK = 25            # a ref's games before his number is half-trusted
+REF_TRUST = 0.5            # share of the crew lean added to the projected total
+REF_CAP = 3.0              # never more than this many points either way
+_REFS = {"t": 0.0, "tab": {}}
+
+
+def _officials(summary):
+    offs = ((summary or {}).get("gameInfo") or {}).get("officials") or []
+    return [str(o.get("displayName") or o.get("fullName") or "").strip() for o in offs
+            if (o.get("displayName") or o.get("fullName"))]
+
+
+def ref_table():
+    """{ref name: (lean in points vs the total, games)} from saved NBA games this season."""
+    if time.time() - _REFS["t"] < 6 * 3600 and _REFS["tab"]:
+        return _REFS["tab"]
+    tab = {}
+    try:
+        res = season_results("NBA", _day(), include_last=False, verbose=False)
+        res = res[res["season"] == _season_start()] if "season" in res.columns else res
+        per = {}
+        totals = []
+        for r in res.itertuples(index=False):
+            summ = _cached_json(f"{_espn_base('NBA')}/summary", {"event": str(r.id)})
+            if not summ:
+                continue
+            tot = float(r.home_pts) + float(r.away_pts)
+            line = np.nan
+            for pc in summ.get("pickcenter") or []:
+                if pc.get("overUnder"):
+                    line = float(pc["overUnder"])
+                    break
+            totals.append(tot)
+            for nm in _officials(summ):
+                per.setdefault(nm, []).append((tot, line))
+        avg = float(np.mean(totals)) if totals else np.nan
+        # compare each ref to the AVERAGE crew (if every game is going over the total this season,
+        # that's the league, not the refs)
+        all_resid = [t - (ln if not np.isnan(ln) else avg) for v in per.values() for t, ln in v]
+        base = float(np.mean(all_resid)) if all_resid else 0.0
+        for nm, v in per.items():
+            resid = [t - (ln if not np.isnan(ln) else avg) - base for t, ln in v]
+            n = len(resid)
+            tab[nm] = (float(np.mean(resid)) * n / (n + REF_SHRINK), n)
+    except Exception as err:  # noqa: BLE001
+        log_error("referee table", err)
+    _REFS.update(t=time.time(), tab=tab)
+    return tab
+
+
+def tonight_crew(g):
+    """Tonight's officials for an NBA game: ESPN's game page first, then the NBA's assignments page."""
+    names = []
+    try:
+        summ = _get_json(f"{_espn_base('NBA')}/summary", {"event": g["id"]}, ttl_hours=1)
+        names = _officials(summ)
+    except Exception:  # noqa: BLE001
+        names = []
+    if names:
+        return names
+    try:
+        import re
+        import requests
+        k = ("ref_page", str(_day().date()))
+        if k not in _EXT or time.time() - _EXT[k][0] > 3600:
+            with _HTTP_SLOTS:
+                r = requests.get("https://official.nba.com/referee-assignments/", timeout=20,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+            _EXT[k] = (time.time(), r.text if r.ok else "")
+        html = _EXT[k][1]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S | re.I):
+            cells = [re.sub(r"<[^>]+>", " ", c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)]
+            cells = [" ".join(c.split()) for c in cells]
+            if len(cells) < 4 or "@" not in cells[0]:
+                continue
+            away_, home_ = [x.strip().lower() for x in cells[0].split("@", 1)]
+            if g["home"]["location"].lower() in home_ and g["away"]["location"].lower() in away_:
+                return [re.sub(r"\s*\(#\d+\)", "", c).strip() for c in cells[1:4] if c.strip()]
+    except Exception as err:  # noqa: BLE001
+        log_error("NBA referee assignments page", err, level="warn")
+    return []
+
+
+def crew_lean(g):
+    """(points to add to the projected total, note) for tonight's crew — (0, '') if unknown."""
+    try:
+        crew = tonight_crew(g)
+        if not crew:
+            return 0.0, ""
+        tab = ref_table()
+        known = [(nm, tab[nm]) for nm in crew if nm in tab and tab[nm][1] >= 5]
+        if not known:
+            return 0.0, f"Refs: {', '.join(crew)} (not enough of their games saved yet)"
+        lean = float(np.clip(np.mean([v[0] for _, v in known]) * REF_TRUST, -REF_CAP, REF_CAP))
+        who = ", ".join(f"{nm} {v[0]:+.1f} ({v[1]} g)" for nm, v in known)
+        return lean, f"Refs: {who} → {lean:+.1f} pts to the total"
+    except Exception as err:  # noqa: BLE001
+        log_error("referee lean", err)
+        return 0.0, ""
+
+
 def game_analysis(sport, g, results, R, deep=True):
     """Model + every factor behind it for one game. deep=True adds injury impact
     (basketball) and stadium surface lookups, which take longer the first time."""
@@ -1288,6 +1737,14 @@ def game_analysis(sport, g, results, R, deep=True):
     ph, pa = predict_score(R, H["id"], A["id"], g["neutral"], rest_h, rest_a)
     nh, na = predict_score(R, H["id"], A["id"], True, 7, 7)          # neutral, rested
     reasons = []          # (side it favors, text)  side = team abbr, "OVER", "UNDER" or "•"
+    ph, pa, ext_note = external_adjust(sport, g, ph, pa)
+    if ext_note:
+        reasons.append((hn if ph > pa else an, ext_note + f" (blended {EXT_WEIGHT[sport]:.0%} into the score)"))
+    if sport == "NBA" and deep and not g.get("completed"):
+        lean_, ref_note = crew_lean(g)
+        if ref_note:
+            ph, pa = ph + lean_ / 2, pa + lean_ / 2
+            reasons.append(("OVER" if lean_ > 0.3 else "UNDER" if lean_ < -0.3 else "•", ref_note))
 
     # 1. who's better
     base = nh - na
@@ -2377,6 +2834,23 @@ def _nfl_data(seasons):
     return _cache[key]
 
 
+def _nfl_snaps(seasons):
+    """Offensive snap share by player and week (nflverse) — how much he's actually on the field."""
+    key = ("nfl_snaps", tuple(seasons))
+    if key not in _cache:
+        try:
+            import nflreadpy as nfl
+            sc = _retry(lambda: nfl.load_snap_counts(seasons))
+            sc = sc.to_pandas() if hasattr(sc, "to_pandas") else sc
+            sc = sc[["season", "week", "team", "player", "offense_pct"]].copy()
+            sc["nm"] = sc["player"].map(_norm_name)
+            _cache[key] = sc
+        except Exception as err:  # noqa: BLE001
+            log_error("NFL snap counts", err, level="warn")
+            _cache[key] = pd.DataFrame(columns=["season", "week", "team", "player", "offense_pct", "nm"])
+    return _cache[key]
+
+
 def _nfl_target(df, stat):
     cols = [_pick_col(df, c) for c in NFL_STATS[stat]]
     return df[cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1)
@@ -2418,7 +2892,17 @@ def load_nfl(player, stat, team=None, date=None):
         "USAGE": rows[usage_cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1).values,
         "TARGET": _nfl_target(rows, stat).values, "OPP_STR": rows["ALLOWED"].values,
         "SHARE": pd.to_numeric(rows["target_share"], errors="coerce").values if "target_share" in rows.columns
+        else np.nan,
+        "AYS": pd.to_numeric(rows["air_yards_share"], errors="coerce").values if "air_yards_share" in rows.columns
         else np.nan})
+    try:   # snap share for each of his games
+        snaps = _nfl_snaps([start - 1, start])
+        me = snaps[snaps["nm"] == _norm_name(rows[name_col].iloc[-1])]
+        snap_map = {(int(r.season), int(r.week)): float(r.offense_pct) for r in me.itertuples(index=False)}
+        out["SNAP"] = [snap_map.get((int(a), int(b))) for a, b in zip(rows["season"], rows["week"])]
+        out["SNAP"] = pd.to_numeric(out["SNAP"], errors="coerce")
+    except Exception:  # noqa: BLE001
+        out["SNAP"] = np.nan
 
     def played_keys(name):
         tm = stats[_name_match(stats[name_col], name) & (stats["season"] == start) & (stats[team_col] == my_team)]
@@ -2725,8 +3209,15 @@ def _with_without(data, logs, name, per_minute=False):
     with_ = val[~absent].mean()
     if not with_ or with_ <= 0:
         return None
+    ratio = float(val[absent].mean() / with_)
+    if per_minute:
+        # per-minute rate alone misses the bigger part: he usually PLAYS more when a teammate sits
+        mins = pd.to_numeric(cur["USAGE"], errors="coerce")
+        m_with, m_wo = mins[~absent].mean(), mins[absent].mean()
+        if m_with and m_with > 0 and not np.isnan(m_wo):
+            ratio *= float(np.clip(m_wo / m_with, 0.75, 1.35))
     recent_missed = float(absent.tail(10).mean())
-    return float(val[absent].mean() / with_), n_abs, recent_missed
+    return ratio, n_abs, recent_missed
 
 
 def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game_date=None,
@@ -2842,6 +3333,33 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         capped = float(np.clip(tm_f, *TEAMMATE_CAP))
         if abs(capped - 1) >= 0.005:
             adj.append(("teammates out (combined" + (", capped)" if capped != tm_f else ")"), capped))
+
+    # NFL usage trend: is he on the field more/less lately, and getting more/less of the targets
+    # and deep looks? (snap share, target share, air-yards share — last 3 games vs his season)
+    usage_note = []
+    if sport == "NFL":
+        use_parts = []
+        for col, label, stats_for in (("SNAP", "snap share", None),
+                                      ("SHARE", "target share", ("REC", "REC_YDS", "RUSH_REC_YDS", "TARGETS")),
+                                      ("AYS", "air-yards share", ("REC_YDS", "RUSH_REC_YDS"))):
+            if col not in cs.columns or (stats_for and stat not in stats_for):
+                continue
+            v = pd.to_numeric(cs[col], errors="coerce").dropna()
+            if len(v) >= 4 and v.mean() > 0.02:
+                r3 = float(v.tail(3).mean() / v.mean())
+                use_parts.append(r3)
+                usage_note.append(f"{label} last 3: {v.tail(3).mean():.0%} vs season {v.mean():.0%}")
+        if use_parts:
+            f = float(np.clip(1 + (np.mean(use_parts) - 1) * 0.5, 0.9, 1.1))
+            if abs(f - 1) >= 0.01:
+                adj.append(("usage trend (" + "; ".join(usage_note) + ")", f))
+
+    if sport == "NBA" and g is not None and stat in ("PTS", "PRA", "PR", "PA") and when >= _day():
+        lean_, ref_note = crew_lean(g)
+        if lean_:
+            f = float(np.clip(1 + lean_ / 225 * 0.8, 0.98, 1.02))
+            if abs(f - 1) >= 0.003:
+                adj.append((ref_note.replace("Refs:", "refs:"), f))
 
     team_spread = np.nan
     if g is not None and not np.isnan(g["home_spread"]):
@@ -3012,7 +3530,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         lean, lean_note = side_lean(sport)                     # learned over/under tendency
     except Exception:  # noqa: BLE001
         lean, lean_note = 0.0, ""
-    p_over = float(np.clip(_calibrate(p_raw) + lean, 0.01, 0.99))
+    p_over = float(np.clip(_calibrate(p_raw, stat=stat) + lean, 0.01, 0.99))
     model_p_over = p_over
     # outside markets: sportsbooks (odds already bought) and PrizePicks' line
     try:
@@ -3026,7 +3544,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
 
     def p_over_at(L):    # the same recipe at any line (for line shopping)
         o2, u2, _ = line_probs(draws, L)
-        po = float(np.clip(_calibrate(o2 / (o2 + u2) if o2 + u2 > 0 else 0.5) + lean, 0.01, 0.99))
+        po = float(np.clip(_calibrate(o2 / (o2 + u2) if o2 + u2 > 0 else 0.5, stat=stat) + lean, 0.01, 0.99))
         if mkt:
             po = (1 - mkt["w"]) * po + mkt["w"] * float(1 - norm.cdf((L - mkt["mu"]) / max(spread, 0.5)))
         return po
@@ -3046,7 +3564,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         if L < 0:
             continue
         o2, u2, _ = line_probs(draws, L)
-        po = _calibrate(o2 / (o2 + u2)) if o2 + u2 > 0 else 0.5
+        po = _calibrate(o2 / (o2 + u2), stat=stat) if o2 + u2 > 0 else 0.5
         po = float(np.clip(po + lean, 0.01, 0.99))
         if mkt:
             po = (1 - mkt["w"]) * po + mkt["w"] * float(1 - norm.cdf((L - mkt["mu"]) / max(spread, 0.5)))
@@ -4273,6 +4791,28 @@ def learn_calibration(df=None):
                     f"confidence {old:.2f} → {new:.2f}"
                     + (" (was overconfident, now more careful)" if new < old else
                        " (was too cautious, now trusts itself more)" if new > old else ""))
+        if kind == "prop" and "stat" in g.columns:
+            # each KIND of stat gets its own confidence once it has enough graded props —
+            # streaky ones (3-pointers) get pulled in harder than steady ones (points)
+            g["grp"] = g["stat"].map(stat_group)
+            parts = []
+            for grp_name, sub in g.groupby("grp"):
+                if len(sub) < CAL_GROUP_MIN:
+                    continue
+                y_ = (sub["result"] == "WIN").astype(float).values
+                r_ = np.clip(sub["raw"].values, 0.01, 0.99)
+                bk, bl = new, np.inf
+                for k in np.linspace(0.1, 1.2, 45):
+                    p_ = np.clip(0.5 + (r_ - 0.5) * k, 0.01, 0.99)
+                    ll = -np.mean(y_ * np.log(p_) + (1 - y_) * np.log(1 - p_))
+                    if ll < bl:
+                        bk, bl = float(k), ll
+                kg = round((len(sub) * bk + CAL_GROUP_SHRINK * new) / (len(sub) + CAL_GROUP_SHRINK), 2)
+                CAL_BY_STAT[grp_name] = kg
+                hit = float(y_.mean())
+                parts.append(f"{grp_name} {kg:.2f} ({hit:.0%} of {len(sub)})")
+            if parts:
+                msgs.append("   by kind of stat: " + " · ".join(parts))
     return "\n".join(msgs)
 
 
@@ -4587,6 +5127,38 @@ def run_checks():
         n = len(odds_events("NBA"))
         return f"{n} NBA games listed" + (f" · {_MKT['credits_left']} credits left" if _MKT["credits_left"] is not None else "")
     chk("Sportsbook odds (The Odds API)", odds, optional=True)
+
+    def nba_off():
+        df_ = nba_official_injuries()
+        when_ = _OFFICIAL["nba"][2]
+        if df_.empty:
+            raise RuntimeError("couldn't read the NBA's official report (ESPN's injury page is still used)")
+        return f"{len(df_)} players on the {when_} report"
+    chk("Official NBA injury report", nba_off, optional=True)
+    chk("NFL practice/injury report", lambda: f"{len(nfl_official_injuries())} players this week", optional=True)
+
+    def trank():
+        n = len(torvik_ratings())
+        if not n:
+            raise RuntimeError("couldn't read Bart Torvik's ratings (college hoops uses the app's own ratings)")
+        return f"{n} college basketball teams rated"
+    chk("College hoops ratings (Bart Torvik)", trank, optional=True)
+
+    def spp():
+        if not os.environ.get("CFBD_API_KEY"):
+            raise RuntimeError("needs your college football key")
+        n = len(sp_plus())
+        if not n:
+            raise RuntimeError("no SP+ ratings returned")
+        return f"{n} college football teams rated"
+    chk("College football ratings (SP+)", spp, optional=True)
+
+    def refs():
+        n = len(ref_table())
+        if not n:
+            raise RuntimeError("no saved NBA games with referee names yet — fills in as games download")
+        return f"{n} NBA refs with a track record"
+    chk("NBA referee tendencies", refs, optional=True)
 
     def pp():
         n = sum(len(prizepicks_board(sp_)) for sp_ in ("NBA", "NFL"))
@@ -5111,6 +5683,153 @@ def warm_up(sports=("NBA", "NFL"), date=None):
     start_auto_backtest()
 
 
+# ================================================================ HEALTH CHECK =====
+# Once a day (and whenever you press the button) the app tests itself: every data source,
+# a real prop and a real game, saving, the backup, the background jobs and the learned
+# numbers. Anything wrong goes in a report you can copy and send to Claude for a fix.
+HEALTH = {"state": "", "summary": "", "problems": 0, "report": "", "when": ""}
+
+
+def self_test(sport="NBA"):
+    import platform
+    import traceback
+    lines, problems, warnings_ = [], [], []
+
+    def step(name, fn, optional=False):
+        t0 = time.time()
+        try:
+            msg = fn()
+            lines.append(f"✅ {name}: {msg} ({time.time() - t0:.1f}s)")
+        except Exception as err:  # noqa: BLE001
+            tb = "".join(traceback.format_exception(type(err), err, err.__traceback__))[-1200:]
+            tag = "⚠️" if optional else "❌"
+            lines.append(f"{tag} {name}: {type(err).__name__}: {str(err)[:200]}")
+            (warnings_ if optional else problems).append((name, tb))
+
+    HEALTH["state"] = "running"
+    today = _day()
+    # 1. every data source (the same list as Settings → Data check)
+    try:
+        for name, lvl, msg, secs in run_checks():
+            if lvl == "ok":
+                lines.append(f"✅ {name}: {msg}")
+            else:
+                lines.append(f"{'⚠️' if lvl == 'warn' else '❌'} {name}: {msg}")
+                (warnings_ if lvl == "warn" else problems).append((name, msg))
+    except Exception as err:  # noqa: BLE001
+        problems.append(("data check", str(err)))
+
+    # 2. saving works
+    def save_ok():
+        pth = os.path.join(data_dir(), ".health_test")
+        with open(pth, "w") as f:
+            f.write("ok")
+        with open(pth) as f:
+            assert f.read() == "ok"
+        os.remove(pth)
+        load_picks()
+        load_entries()
+        return f"writes and reads fine in {data_dir()}"
+    step("Saving picks/settings", save_ok)
+
+    # 3. online backup
+    if os.environ.get("SPACE_ID"):
+        step("Online backup token", check_hf_token)
+
+    # 4. a real prop, start to finish
+    def one_prop():
+        cand = None
+        try:
+            board = underdog_board([sport], today)
+            cand = next((c for c in board if c.get("stat") in STATS.get(sport, [])), None)
+        except Exception:  # noqa: BLE001
+            cand = None
+        if not cand:
+            return "no Underdog props up right now — skipped"
+        r = analyze(sport, cand["player"], cand["stat"], float(cand["line"]), game_date=today, quiet=True)
+        assert 0 < r["prob"] < 1, f"chance out of range: {r['prob']}"
+        assert np.isfinite(r["projection"]), "projection isn't a number"
+        return f"{r['player']} {r['pick']} {r['line']:g} {r['stat']} → {r['prob']:.0%}, projection {r['projection']:.1f}"
+    step(f"Analyze a real {sport} prop", one_prop)
+
+    # 5. a real game, start to finish
+    def one_game():
+        games = [g for g in (_parse_event(e) for e in espn_scoreboard(sport, today)) if g and not g["completed"]]
+        if not games:
+            return f"no {sport} games left today — skipped"
+        g = games[0]
+        ga = predict_game(sport, g["home"]["name"], None, str(today.date()), False)
+        assert ga and ga.get("bets") is not None
+        return f"{g['away']['abbr']} @ {g['home']['abbr']}: {len(ga['bets'])} bet types checked"
+    step(f"Analyze a real {sport} game", one_game)
+
+    # 6. background jobs
+    def jobs():
+        bits = [f"warm-up {WARM['state']}", f"grader {'running' if _GRADER['thread'] and _GRADER['thread'].is_alive() else 'not started'}",
+                f"auto-scan {'on' if AUTO_SCAN['thread'] and AUTO_SCAN['thread'].is_alive() else 'not started'}"
+                + (f" (last {AUTO_SCAN['last']})" if AUTO_SCAN["last"] else ""),
+                f"daily backtest {AUTO_BT['state']}"]
+        return " · ".join(bits)
+    step("Background jobs", jobs, optional=True)
+
+    # 7. learned numbers are sane
+    def learned():
+        bad = []
+        if not 0.05 <= CALIBRATION <= 1.3:
+            bad.append(f"prop confidence {CALIBRATION}")
+        bad += [f"{k} {v}" for k, v in CAL_BY_STAT.items() if not 0.05 <= v <= 1.3]
+        bad += [f"{k} game confidence {v}" for k, v in TEAM_CAL_BY_SPORT.items() if not 0.05 <= v <= 1.3]
+        if bad:
+            raise ValueError("odd learned values: " + ", ".join(bad))
+        return (f"prop confidence {CALIBRATION:.2f}"
+                + (" · by stat: " + ", ".join(f"{k} {v:.2f}" for k, v in CAL_BY_STAT.items()) if CAL_BY_STAT else "")
+                + (" · games: " + ", ".join(f"{k} {v:.2f}" for k, v in TEAM_CAL_BY_SPORT.items()) if TEAM_CAL_BY_SPORT else ""))
+    step("Learned numbers", learned)
+
+    # 8. disk
+    def disk():
+        import shutil
+        free = shutil.disk_usage(cache_dir()).free / 1e9
+        if free < 1:
+            raise ValueError(f"only {free:.1f} GB free")
+        return f"{free:.0f} GB free"
+    step("Disk space", disk, optional=True)
+
+    # 9. problems the app ran into since yesterday
+    cutoff = (pd.Timestamp.now(tz="America/Chicago") - pd.Timedelta(hours=24)).strftime("%Y-%m-%d %H:%M")
+    recent = [e for e in _ERRORS if e["when"] >= cutoff and e.get("level", "error") == "error"]
+    if recent:
+        lines.append(f"⚠️ The app hit {len(recent)} error(s) while working in the last 24 h (details below)")
+
+    n_bad = len(problems)
+    now_s = pd.Timestamp.now(tz="America/Chicago").strftime("%Y-%m-%d %I:%M %p CT")
+    report = [f"PYTHIA HEALTH REPORT — v{VERSION} — {now_s}",
+              f"Python {platform.python_version()} · {'Hugging Face' if os.environ.get('SPACE_ID') else 'Colab/local'}"
+              f" · data in {data_dir()}", ""] + lines
+    if problems or warnings_:
+        report += ["", "— DETAILS —"]
+        for name, tb in problems + warnings_:
+            report += [f"[{name}]", str(tb).strip(), ""]
+    if recent:
+        report += ["", "— ERRORS WHILE WORKING (last 24 h) —"]
+        for e in recent[-15:]:
+            report += [f"[{e['when']}] {e['where']}: {e['error']}", e["trace"].strip(), ""]
+    text = "\n".join(report)
+    try:
+        with open(os.path.join(data_dir(), "health_report.txt"), "w", encoding="utf-8") as f:
+            f.write(text)
+    except Exception:  # noqa: BLE001
+        pass
+    HEALTH.update(state="done", problems=n_bad + (1 if recent else 0), report=text, when=now_s,
+                  summary=("✅ Everything checked out" + (f" ({len(warnings_)} optional extra(s) unavailable — "
+                                                                  "see ⚠️ lines)" if warnings_ else "") + "."
+                           if not n_bad and not recent else
+                           " and ".join(x for x in (f"⚠️ {n_bad} problem(s)" if n_bad else "",
+                                                    f"{len(recent)} error(s) while working" if recent else "") if x)
+                           + " — copy the report below and send it to Claude."))
+    return text
+
+
 # ----- automatic prop scans: twice a day the app checks Underdog's board on its own (no
 # sportsbook credits spent), so every prop gets logged and graded the next day — the props
 # side keeps learning even on days you don't open it or don't bet.
@@ -5123,6 +5842,11 @@ def _auto_scan_loop():
     while True:
         try:
             st = get_settings()
+            now_ = pd.Timestamp.now(tz="America/Chicago")
+            if st.get("health_check", True) and now_.hour >= 9 and st.get("health_done") != str(now_.date()) \
+                    and AUTO_SCAN["busy"] == 0:
+                save_settings(health_done=str(now_.date()))
+                self_test()
             if st.get("auto_scan", True):
                 now = pd.Timestamp.now(tz="America/Chicago")
                 done = dict(st.get("auto_scan_done") or {})
@@ -5136,6 +5860,7 @@ def _auto_scan_loop():
                         break
         except Exception as err:  # noqa: BLE001
             AUTO_SCAN["state"] = f"auto-scan problem: {str(err)[:60]}"
+            log_error("automatic scan", err)
         time.sleep(600)
 
 
@@ -5172,8 +5897,8 @@ def _grade_loop():
             grade_picks(verbose=False)        # (no stdout capture here: it isn't thread-safe)
             grade_shadow()
             _GRADER["last"] = pd.Timestamp.now(tz="America/Chicago").strftime("%-I:%M %p")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            log_error("automatic grading", err)
         time.sleep(GRADE_EVERY_HOURS * 3600)
 
 
@@ -7102,6 +7827,32 @@ FAQ = [
          "**Tilt**: bigger stakes or more entries right after a losing day — the classic chase. Both show up "
          "when you save and on My picks."),
     ]),
+    ("🆕 Extra data sources", [
+        ("Official injury reports",
+         "NBA: the league's own injury report (posted every 15 minutes on game days) overrules ESPN's page "
+         "when it's newer. NFL: the weekly game-status and practice reports (a missed practice that isn't a "
+         "rest day counts as questionable). If either can't be read, ESPN's page is used as before."),
+        ("With/without a teammate",
+         "When a teammate is out, the app looks at this season's games he already missed: how this player's "
+         "per-minute production AND his minutes changed. Fewer than 3 such games → it leans on the usual estimate."),
+        ("Confidence by kind of stat",
+         "Once a kind of stat has 40+ graded props (3-pointers, combos like P+R+A, points…), it gets its own "
+         "confidence. Streaky ones get pulled toward 50% harder. Shown in My picks after grading."),
+        ("NFL snap share, target share, air yards",
+         "If a player's share of snaps, targets or deep targets over his last 3 games is well above or below his "
+         "season, the projection moves (at most ±10%)."),
+        ("College ratings (T-Rank and SP+)",
+         "College basketball game picks blend in Bart Torvik's T-Rank (60%); college football blends SP+ "
+         "(needs your free key). Live picks only — the season replay can't use them fairly."),
+        ("Referees",
+         "NBA crews are compared with the average crew on how far their games land from the closing total "
+         "(from games already saved). Half of tonight's crew lean is added to the projected total, capped at "
+         "3 points; points props move at most 2%."),
+        ("🩺 Health check",
+         "Every morning around 9 AM Central the app tests itself — data sources, a real prop and game, "
+         "saving, the backup, background jobs. If something's wrong the header says so; copy the report from "
+         "Settings → Health check and send it to Claude."),
+    ]),
     ("📒 Tracking", [
         ("Does it learn from props I don't bet?",
          "Yes — that's most of its learning. Every prop it checks (in your scans AND in its own automatic "
@@ -7183,6 +7934,10 @@ def hero_html():
         chips.append(f'<span class="hchip">⏳ Warming up {WARM["teams_done"]}/{WARM["teams"]}</span>')
     elif WARM["state"] == "done":
         chips.append('<span class="hchip">✅ Today\'s teams loaded</span>')
+    if HEALTH["state"] == "done" and HEALTH["problems"]:
+        chips.append(f'<span class="hchip warn">🩺 {HEALTH["problems"]} problem(s) — Settings → Health check</span>')
+    elif HEALTH["state"] == "done":
+        chips.append('<span class="hchip">🩺 Health check OK</span>')
     if AUTO_SCAN["state"] == "running":
         chips.append('<span class="hchip">🔁 Auto-scan running</span>')
     elif AUTO_SCAN["last"]:
@@ -7225,6 +7980,8 @@ def launch_app(share=True):
 
     def err_html(text):
         last = text.strip().splitlines()[-1] if text.strip() else "Something went wrong."
+        if "Traceback" in text or "Error" in text:
+            log_error("screen", text[-1500:])
         return f'<div class="se"><div class="banner red">{_e(last.lstrip("❌ "))}</div></div>'
 
     def run_prop(sport, player, stat, line, school, opponent, where, date, outs, backtest):
@@ -7470,6 +8227,7 @@ def launch_app(share=True):
             try:
                 return fn(*a)
             except Exception as err:  # noqa: BLE001
+                log_error(f"Settings: {fn.__name__}", err)
                 msg = str(err)
                 if msg.startswith("✋"):
                     return msg[1:].strip()
@@ -7727,6 +8485,25 @@ def launch_app(share=True):
                                                                           or ["NBA", "NFL"]), force=True),
                                               None, abt_msg)
             abt.change(_safe(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1]), abt, abt_msg)
+            gr.Markdown("### 🩺 Health check")
+            gr.Markdown("Tests every data source, a real prop and game, saving, the backup and the background "
+                        "jobs — by itself every morning around 9 AM Central. If something's wrong, copy the "
+                        "report and send it to Claude.")
+            hc_sum = gr.Markdown(lambda: (f"Last check {HEALTH['when']}: {HEALTH['summary']}" if HEALTH["when"]
+                                          else "Not run yet today."))
+            hc_text = gr.Textbox(label="Report (tap the copy icon, then paste it to Claude)", lines=10,
+                                 value=lambda: HEALTH["report"], buttons=["copy"]) if "buttons" in inspect.signature(
+                gr.Textbox.__init__).parameters else gr.Textbox(
+                label="Report (select all and copy, then paste it to Claude)", lines=10,
+                value=lambda: HEALTH["report"], show_copy_button=True)
+            hc_file = gr.File(label="Or download it", interactive=False)
+
+            def run_health(progress=gr.Progress()):
+                progress(0.1, "Checking everything (a minute or two)…")
+                txt = self_test()
+                pth = os.path.join(data_dir(), "health_report.txt")
+                return f"Last check {HEALTH['when']}: {HEALTH['summary']}", txt, (pth if os.path.exists(pth) else None)
+            gr.Button("🩺 Run health check now").click(run_health, None, [hc_sum, hc_text, hc_file])
             gr.Markdown("### 🔁 Automatic prop scans")
             ascan = gr.Checkbox(value=bool(st0.get("auto_scan", True)),
                                 label="Check Underdog's board on my own around 10 AM and 4 PM (Central) so every prop "
