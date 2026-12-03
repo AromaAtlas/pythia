@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.14"     # bumped with every update
+VERSION = "2026.12.02.15"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -286,6 +286,9 @@ def check_hf_token():
         raise RuntimeError("✋ The HF_TOKEN secret is cut off (the tokens page only shows part of an old token). "
                            "Create a NEW write token and paste the whole thing right after creating it.")
     from huggingface_hub import HfApi
+    ok = _SYNC.get("token_ok")
+    if ok and ok[0] == tok and time.time() - ok[1] < 6 * 3600:   # checked recently — don't spam whoami
+        return ok[2]
     try:
         who = HfApi(token=tok).whoami()
     except Exception as err:  # noqa: BLE001
@@ -300,7 +303,9 @@ def check_hf_token():
     if ns != user and ns not in orgs:
         raise RuntimeError(f"✋ PYTHIA_DATASET starts with '{ns}', but your Hugging Face username is '{user}'. "
                            f"Change the secret to {user}/pythia-data (capital letters must match).")
-    return f"✅ Token works — you're {user} ({role or 'access'} token), saving to {cfg[1]}."
+    msg = f"✅ Token works — you're {user} ({role or 'access'} token), saving to {cfg[1]}."
+    _SYNC["token_ok"] = (tok, time.time(), msg)
+    return msg
 
 
 def pull_data():
@@ -3517,6 +3522,19 @@ def _read_csv(path, cols, defaults):
     return pd.DataFrame(columns=cols)
 
 
+_PICKS_LOCK = threading.RLock()   # picks.csv / entries.csv: one read-modify-write at a time
+
+
+def _locked(fn):
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        with _PICKS_LOCK:
+            return fn(*a, **k)
+    return run
+
+
 def load_picks():
     return _read_csv(tracker_path(), TRACK_COLS, {"kind": "prop", "source": "me", "mult": "1"})
 
@@ -3546,6 +3564,7 @@ def _uncalibrate(p):
     return float(np.clip(0.5 + (p - 0.5) / max(CALIBRATION, 0.05), 0.01, 0.99))
 
 
+@_locked
 def _add_pick(row):
     """Insert unless the same pick (same source) is already saved. Returns (id, is_new)."""
     df = load_picks()
@@ -3696,7 +3715,19 @@ def grade_picks(verbose=True):
             notes.append(f"#{r['id']} {r['player']} {r['pick']} {r['line']} {r['stat']}: {actual:g} → {res}")
         except Exception as err:  # noqa: BLE001
             notes.append(f"#{r['id']} {r['player']}: couldn't grade ({err}) — set it by hand")
-    save_picks(df)
+    # the lookups above can take a while; merge only the graded columns into the CURRENT file so
+    # picks saved meanwhile (a ticket, a Best bets save) aren't overwritten
+    with _PICKS_LOCK:
+        cur = load_picks()
+        cols = ["actual", "result", "close_line", "clv"]
+        upd = df.set_index("id")[cols]
+        cur = cur.set_index("id")
+        both = cur.index.intersection(upd.index)
+        changed = both[(upd.loc[both, "result"].astype(str).str.strip() != "")
+                       & (cur.loc[both, "result"].astype(str).str.strip() == "")]
+        cur.loc[changed, cols] = upd.loc[changed, cols]
+        save_picks(cur.reset_index())
+    df = load_picks()
     ent = grade_entries()
     learned = learn_calibration(df)
     try:
@@ -3714,6 +3745,7 @@ def grade_picks(verbose=True):
     return msg
 
 
+@_locked
 def set_result(pick_id, actual):
     df = load_picks()
     m_ = pd.to_numeric(df["id"], errors="coerce") == int(pick_id)
@@ -3734,6 +3766,7 @@ def set_result(pick_id, actual):
         ("  (for game picks enter the picked team's winning margin, or the total)" if r["kind"] == "team" else "")
 
 
+@_locked
 def delete_pick(pick_id):
     df = load_picks()
     keep = pd.to_numeric(df["id"], errors="coerce") != int(pick_id)
@@ -3932,6 +3965,12 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
     """Save a ticket you already played: every leg becomes one of YOUR picks (graded automatically
     after the games), and the whole thing becomes an entry if it has 2+ legs."""
     picks, bad = parse_ticket(text, sport or "NBA")
+    if not date:
+        # after midnight Eastern (11 PM Central) "today" has flipped, but a ticket you're adding
+        # then is almost always from the games that just ended — use yesterday until 6 AM Eastern
+        now_et = pd.Timestamp.now(tz="America/New_York")
+        if now_et.hour < 6:
+            date = str((now_et.tz_localize(None).normalize() - pd.Timedelta(days=1)).date())
     if not picks:
         return ("Couldn't read any picks. One per line, like:\n  Ty Jerome Higher 21.5 Points\n"
                 "  NBA, Josh Allen, PASS_YDS, 245.5, lower")
@@ -3981,10 +4020,11 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
                 f"({sum(1 for m_ in saved if m_.startswith('Already'))} already saved)."] + msgs + saved
     if bad:
         msgs.append("Couldn't read: " + " | ".join(bad))
-    msgs.append("They'll be graded automatically once the games finish (My picks → Grade finished picks).")
+    msgs.append("They'll be graded automatically the day after the games (or press My picks → Grade finished picks).")
     return "\n\n".join(msgs)
 
 
+@_locked
 def log_entry(legs, entry_type="power", stake=0.0, payout=None):
     """Save an Underdog entry: every leg goes into picks.csv linked to the entry."""
     legs = [l for l in legs if l]
@@ -4017,6 +4057,7 @@ def log_entry(legs, entry_type="power", stake=0.0, payout=None):
     return f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win {pay or '?'}x (legs #{', #'.join(ids)})"
 
 
+@_locked
 def grade_entries():
     """Settle entries whose legs are all graded (pushes/voids drop a leg, like Underdog does)."""
     ents = load_entries()
@@ -4818,8 +4859,29 @@ def warm_up(sports=("NBA", "NFL"), date=None):
     start_auto_backtest()
 
 
+GRADE_EVERY_HOURS = 2
+_GRADER = {"thread": None, "last": ""}
+
+
+def _grade_loop():
+    """Grade finished picks (yours, the model's and every checked prop) every couple of hours
+    while the app is open — no button needed."""
+    time.sleep(90)            # let the warm-up go first
+    while True:
+        try:
+            grade_picks(verbose=False)        # (no stdout capture here: it isn't thread-safe)
+            grade_shadow()
+            _GRADER["last"] = pd.Timestamp.now(tz="America/Chicago").strftime("%-I:%M %p")
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(GRADE_EVERY_HOURS * 3600)
+
+
 def start_warm_up():
     sports = get_settings().get("warm_sports") or ["NBA", "NFL"]
+    if _GRADER["thread"] is None or not _GRADER["thread"].is_alive():
+        _GRADER["thread"] = threading.Thread(target=_grade_loop, daemon=True)
+        _GRADER["thread"].start()
     if WARM["state"] == "running":
         return
     threading.Thread(target=warm_up, args=(tuple(sports),), daemon=True).start()
@@ -6605,7 +6667,8 @@ FAQ = [
          "2. Read the picks. Each one shows its **chance**, its **reasons**, and a ⭐ if it clears the bar.\n"
          "3. Tick **only the bets you actually play** → **Save the ticked bets as MY picks**.\n"
          "4. Right before games start: **📒 My picks → ⏱️ Pre-game check** (catches late injury news).\n"
-         "5. Next day: **📒 My picks → Grade finished picks** to see how you did."),
+         "5. Next day: results fill in by themselves (the app grades finished games every couple of hours "
+         "while it's open), or press **📒 My picks → Grade finished picks** to do it right away."),
         ("Why is the first run slow?",
          "The first time the app looks at a team each day it downloads that team's games from ESPN. After "
          "that they're saved (in your Google Drive in Colab), so later runs are much faster. When the app "
@@ -7071,6 +7134,9 @@ def launch_app(share=True):
 
     def _safe(fn):
         """Any Settings button: show a plain message instead of a red error box."""
+        import functools
+
+        @functools.wraps(fn)
         def run(*a):
             try:
                 return fn(*a)
