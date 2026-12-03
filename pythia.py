@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.2"     # bumped with every update
+VERSION = "2026.12.03.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -833,6 +833,8 @@ def _american_to_prob(ml):
 
 
 TEAM_CAL_BY_SPORT = {}     # learned from the automatic daily backtest (see auto_backtest)
+GAME_ADJ = {}              # learned game-pick corrections per sport (see learn_from_backtest)
+ADJ_PRIOR_GAMES = 300      # games of evidence needed before the replay outweighs the default
 
 
 def _calibrate(p, kind="prop", sport=None):
@@ -1245,13 +1247,22 @@ def _game_probs(sport, g, ph, pa):
     is usually partly wrong. Edges shrink but get more honest."""
     margin, total = ph - pa, ph + pa
     w = TEAM_MARKET_WEIGHT
+    adj = GAME_ADJ.get(sport) or {}
     mk_margin = -g["home_spread"] if not np.isnan(g["home_spread"]) else np.nan
-    b_margin = margin if np.isnan(mk_margin) else (1 - w) * margin + w * mk_margin
-    b_total = total if np.isnan(g["total_line"]) else (1 - w) * total + w * g["total_line"]
+    # how much of the model's disagreement with the line to keep (b) and any steady lean (a) —
+    # learned from the season replay (see learn_from_backtest); default: keep half, no lean
+    a_s, b_s = adj.get("spread", (0.0, 1 - w))
+    a_t, b_t = adj.get("total", (0.0, 1 - w))
+    b_margin = margin if np.isnan(mk_margin) else mk_margin + b_s * (margin - mk_margin) + a_s
+    b_total = total if np.isnan(g["total_line"]) else g["total_line"] + b_t * (total - g["total_line"]) + a_t
     ph_ml, pa_ml = _american_to_prob(g["home_ml"]), _american_to_prob(g["away_ml"])
     mkt = ph_ml / (ph_ml + pa_ml) if not (np.isnan(ph_ml) or np.isnan(pa_ml)) else np.nan   # vig removed
     p_model = float(norm.cdf(margin / MARGIN_SD[sport]))
-    p_win = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
+    if adj and not np.isnan(mk_margin):     # the learned margin already carries the market's view
+        p_win = float(norm.cdf(b_margin / MARGIN_SD[sport]))
+        p_win = p_win if np.isnan(mkt) else 0.5 * p_win + 0.5 * mkt
+    else:
+        p_win = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
     out = {"home_pts": ph, "away_pts": pa, "margin": margin, "total": total,
            "margin_blend": b_margin, "total_blend": b_total,
            "p_home_win": _calibrate(p_win, "team", sport), "p_home_win_model": p_model, "mkt_home_win": mkt}
@@ -1625,7 +1636,12 @@ def backtest_real(sport, include_last=False, strictness="Normal", progress=None,
             m = _game_probs(sport, g, ph, pa)
             actual = r.home_pts - r.away_pts
             real_total = r.home_pts + r.away_pts
-            base = {"date": d, "season": r.season, "game": f"{r.away_abbr} @ {r.home_abbr}"}
+            base = {"date": d, "season": r.season, "game": f"{r.away_abbr} @ {r.home_abbr}",
+                    # raw numbers kept so the replay can LEARN corrections, not just grade
+                    "mm": m["margin"], "mt": m["total"], "sl": g["home_spread"], "tl": g["total_line"],
+                    "act": actual, "rt": real_total, "mkt": m["mkt_home_win"],
+                    "mlh": L["ml_home_close"], "mla": L["ml_away_close"], "soh": L["spread_odds_home"],
+                    "soa": L["spread_odds_away"], "oo": L["over_odds"], "uo": L["under_odds"]}
             if not np.isnan(g["home_spread"]):
                 home_side = m["p_home_cover"] >= 0.5
                 p = m["p_home_cover"] if home_side else 1 - m["p_home_cover"]
@@ -4865,13 +4881,61 @@ def learn_from_backtest(sport, sm, saved=None):
     if persist:
         saved = dict(get_settings().get("auto_bt") or {})
     df = sm["df"]
-    k_cur = TEAM_CAL_BY_SPORT.get(sport, CALIBRATION_TEAM)   # what the replay's chances were made with
     k0 = CALIBRATION_TEAM                                      # the default it's pulled back toward
-    g = df[df["market"].isin(["SPREAD", "TOTAL"]) & df["result"].isin(["WIN", "LOSS"])]
+    adj, notes = {}, []
+    b0 = 1 - TEAM_MARKET_WEIGHT
+    if "mm" in df.columns:
+        # LEARN from every game it replayed (not just picks): how far the final score landed from
+        # the line, vs. how far the model disagreed with the line. Slope b = how much of the
+        # model's disagreement turned out real (0 = none, 1 = all); a = a steady lean the market
+        # misses (e.g. home teams, or overs). Pulled toward the default until there's plenty of data.
+        for key, xcol, ycol, line_col, sd in (("spread", "mm", "act", "sl", MARGIN_SD[sport]),
+                                              ("total", "mt", "rt", "tl", TOTAL_SD[sport])):
+            d_ = df[df["market"] == ("SPREAD" if key == "spread" else "TOTAL")].dropna(
+                subset=[xcol, ycol, line_col]).drop_duplicates(["date", "game"])
+            if len(d_) < 40:
+                continue
+            mkt_v = -d_[line_col].astype(float) if key == "spread" else d_[line_col].astype(float)
+            x = d_[xcol].astype(float).values - mkt_v.values
+            y = d_[ycol].astype(float).values - mkt_v.values
+            n = len(x)
+            X = np.column_stack([np.ones(n), x])
+            lam = np.diag([ADJ_PRIOR_GAMES, ADJ_PRIOR_GAMES * max(float(np.mean(x ** 2)), 1e-6)])
+            theta = np.linalg.solve(X.T @ X + lam, X.T @ y + lam @ np.array([0.0, b0]))
+            a_, b_ = float(np.clip(theta[0], -0.1 * sd, 0.1 * sd)), float(np.clip(theta[1], 0.0, 1.0))
+            adj[key] = (round(a_, 2), round(b_, 3))
+            word = "spreads" if key == "spread" else "totals"
+            lean = ("" if abs(a_) < 0.2 else
+                    f", lean {abs(a_):.1f} pts toward the {('home team' if a_ > 0 else 'road team') if key == 'spread' else ('OVER' if a_ > 0 else 'UNDER')}")
+            notes.append(f"{word}: the model's disagreement with the line now counts {b_:.0%} (was {b0:.0%}){lean}")
+    # confidence, re-fit on the CORRECTED chances
+    g = df[df["market"].isin(["SPREAD", "TOTAL"]) & df["result"].isin(["WIN", "LOSS"])].copy()
+    k_cur = TEAM_CAL_BY_SPORT.get(sport, CALIBRATION_TEAM)
     k_new = k_cur
     if len(g) >= 40:
-        y = (g["result"] == "WIN").astype(float).values
-        raw = np.clip(0.5 + (g["prob"].astype(float).values - 0.5) / max(k_cur, 0.05), 0.01, 0.99)
+        y = (g["result"] == "WIN").astype(float).to_numpy(copy=True)
+        if adj and "mm" in g.columns:
+            raw = np.full(len(g), 0.5)
+            for i, row in enumerate(g.itertuples(index=False)):
+                if row.market == "SPREAD" and "spread" in adj:
+                    a_, b_ = adj["spread"]
+                    ph_ = float(norm.cdf((b_ * (row.mm + row.sl) + a_) / MARGIN_SD[sport]))
+                    # the replay's side: home if its cover chance was >= .5; recompute that side
+                    home_side = (b_ * (row.mm + row.sl) + a_) >= 0
+                    won_home = (row.act + row.sl) > 0
+                    raw[i] = ph_ if home_side else 1 - ph_
+                    y[i] = float(won_home == home_side)
+                elif row.market == "TOTAL" and "total" in adj:
+                    a_, b_ = adj["total"]
+                    po_ = float(norm.cdf((b_ * (row.mt - row.tl) + a_) / TOTAL_SD[sport]))
+                    over = (b_ * (row.mt - row.tl) + a_) >= 0
+                    raw[i] = po_ if over else 1 - po_
+                    y[i] = float((row.rt > row.tl) == over)
+                else:
+                    raw[i] = 0.5 + (row.prob - 0.5) / max(k_cur, 0.05)
+            raw = np.clip(raw, 0.01, 0.99)
+        else:
+            raw = np.clip(0.5 + (g["prob"].astype(float).values - 0.5) / max(k_cur, 0.05), 0.01, 0.99)
         best_k, best_ll = k0, np.inf
         for k in np.linspace(0.05, 1.0, 39):   # never MORE confident than the raw model
             p_ = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
@@ -4879,15 +4943,76 @@ def learn_from_backtest(sport, sm, saved=None):
             if ll < best_ll:
                 best_k, best_ll = float(k), ll
         k_new = round((len(g) * best_k + AUTO_BT_SHRINK * k0) / (len(g) + AUTO_BT_SHRINK), 3)
+    markets = {mk: {kk: (None if isinstance(vv, float) and np.isnan(vv) else vv)
+                    for kk, vv in v.items() if kk in ("picks", "wins", "losses", "units", "roi", "win_pct")}
+               for mk, v in sm["markets"].items()}
+    if adj and "mm" in df.columns:
+        try:   # judge each kind of pick by how it does WITH the new corrections
+            markets = _rescore(df, sport, adj, k_new)
+            notes.append("re-graded the replay with the new math: " + ", ".join(
+                f"{mk.lower()} {v['wins']}-{v['losses']}" + (f" ({v['roi']:+.1%})" if v["roi"] is not None else "")
+                for mk, v in markets.items() if v["picks"]))
+        except Exception as err:  # noqa: BLE001
+            notes.append(f"(couldn't re-grade: {str(err)[:60]})")
     saved[sport] = {"date": str(_day().date()), "k": k_new, "n": int(len(g)), "from": sm["from"], "to": sm["to"],
-                    "markets": {mk: {kk: (None if isinstance(vv, float) and np.isnan(vv) else vv)
-                                     for kk, vv in v.items()} for mk, v in sm["markets"].items()}}
+                    "adj": {k_: list(v_) for k_, v_ in adj.items()}, "markets": markets}
     off = [mk for mk in ("SPREAD", "TOTAL", "ML") if market_off(sport, mk, saved)]
     if persist:
         save_settings(auto_bt=saved)
         _apply_auto_bt(saved)
-    return (f"{sport}: replayed {sm['from']}–{sm['to']} · game-pick confidence {k_cur:.2f} → {k_new:.2f}"
+    return (f"{sport}: replayed {sm['from']}–{sm['to']} · " + ("; ".join(notes) + " · " if notes else "")
+            + f"game-pick confidence {k_cur:.2f} → {k_new:.2f}"
             + (f" · switched off: {', '.join(m_.lower() for m_ in off)}" if off else ""))
+
+
+def _rescore(df, sport, adj, k, level="Normal"):
+    """Re-grade the replay with the NEW corrections — so a kind of pick that was switched off
+    gets switched back on as soon as the corrected math would have made money."""
+    lvl = STRICTNESS[level]
+    cal = (lambda p_: 0.5 + (p_ - 0.5) * k)
+    out = {mk: {"picks": 0, "wins": 0, "losses": 0, "units": 0.0} for mk in ("SPREAD", "TOTAL", "ML")}
+    seen = set()
+    for row in df.itertuples(index=False):
+        key = (row.date, row.game)
+        if key in seen:
+            continue
+        seen.add(key)
+        a_s, b_s = adj.get("spread", (0.0, 1 - TEAM_MARKET_WEIGHT))
+        a_t, b_t = adj.get("total", (0.0, 1 - TEAM_MARKET_WEIGHT))
+        picks = []
+        if not np.isnan(row.sl):
+            marg = -row.sl + b_s * (row.mm + row.sl) + a_s
+            pc = cal(float(norm.cdf((marg + row.sl) / MARGIN_SD[sport])))
+            home = pc >= 0.5
+            p_ = pc if home else 1 - pc
+            if abs(-row.mm - row.sl) >= EDGE_TO_FLAG[sport] * lvl["edge"] and p_ >= lvl["team"]:
+                v = row.act + row.sl
+                if v != 0:
+                    picks.append(("SPREAD", (v > 0) == home, row.soh if home else row.soa))
+        if not np.isnan(row.tl):
+            po = cal(float(norm.cdf((row.tl + b_t * (row.mt - row.tl) + a_t - row.tl) / TOTAL_SD[sport])))
+            over = po >= 0.5
+            p_ = po if over else 1 - po
+            if abs(row.mt - row.tl) >= EDGE_TO_FLAG[sport] * lvl["edge"] and p_ >= lvl["team"] and row.rt != row.tl:
+                picks.append(("TOTAL", (row.rt > row.tl) == over, row.oo if over else row.uo))
+        if not (np.isnan(row.mkt) or np.isnan(row.sl) or row.act == 0):
+            marg = -row.sl + b_s * (row.mm + row.sl) + a_s
+            ph = cal(0.5 * float(norm.cdf(marg / MARGIN_SD[sport])) + 0.5 * row.mkt)
+            edge = ph - row.mkt
+            home = edge > 0
+            p_ = ph if home else 1 - ph
+            if abs(edge) >= lvl["ml"] and p_ >= 0.40:
+                picks.append(("ML", (row.act > 0) == home, row.mlh if home else row.mla))
+        for mk, won, odds in picks:
+            o = out[mk]
+            o["picks"] += 1
+            o["wins" if won else "losses"] += 1
+            o["units"] += _payout(odds if not (odds is None or (isinstance(odds, float) and np.isnan(odds))) else -110) \
+                if won else -1.0
+    for o in out.values():
+        o["roi"] = o["units"] / o["picks"] if o["picks"] else None
+        o["win_pct"] = o["wins"] / o["picks"] if o["picks"] else None
+    return out
 
 
 def market_off(sport, market, saved=None):
@@ -4912,6 +5037,8 @@ def _apply_auto_bt(saved=None):
     for sport, v in saved.items():
         if v.get("k"):
             TEAM_CAL_BY_SPORT[sport] = float(v["k"])
+        if v.get("adj"):
+            GAME_ADJ[sport] = {k_: tuple(v_) for k_, v_ in v["adj"].items()}
 
 
 def market_record(sport, market):
