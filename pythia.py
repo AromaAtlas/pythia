@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.5"     # bumped with every update
+VERSION = "2026.12.02.6"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3177,6 +3177,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "shop": shop, "middle_p": middle_p, "timing": timing, "stale": stale, "lean": lean,
             "bias_adj": bias_adj,
             "team_name": (g[side]["name"] if g is not None else str(my_team)),
+            "game_start": (str(g["date"]) if g is not None else ""),
             "steady": steady_score({"recent_games": recent_games}),
             "risky": risky, "push": push, "ladder": ladder, "sanity": sanity, "backtest": bt_summary,
             "season_avg": float(cur_vals.mean()), "l5": float(l5), "l10": float(recent.mean()),
@@ -5473,7 +5474,9 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
         for x in team_near[:6]:
             print(f"  [{x['sport']}] {x['ga']['away']} @ {x['ga']['home']}: {x['bet']['label']} — {x['why_not']}")
     if len(prop_recs) >= 2:
-        best_entries(prop_recs[:12], show=3)
+        live = [r for r in prop_recs if not _started(r.get("game_start"))]   # no legs from games under way
+        if len(live) >= 2:
+            best_entries(live[:12], show=3)
     if tips:
         print("\nWhy the list might be short:\n  " + "\n  ".join(tips))
     if notes or skipped:
@@ -5894,6 +5897,84 @@ def _entries_html(df, top=3):
     return h + "</div>"
 
 
+def _start_ts(when):
+    try:
+        t = pd.Timestamp(when)
+        return t.tz_localize("UTC") if t.tzinfo is None else t
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _started(when):
+    """True once a game's start time has passed (so its lines are gone)."""
+    t = _start_ts(when) if when else None
+    return bool(t is not None and t <= pd.Timestamp.now(tz="UTC"))
+
+
+def _kick(when):
+    t = _start_ts(when) if when else None
+    if t is None:
+        return ""
+    return t.tz_convert("America/Chicago").strftime("%-I:%M %p CT")
+
+
+def _prop_teams(r):
+    return {str(r.get("my_team") or "").upper()} - {""}
+
+
+def _game_teams(x):
+    return {str(x["ga"]["home"]).upper(), str(x["ga"]["away"]).upper()}
+
+
+def _matchup_html(r):
+    """'MEM vs BOS · 7:30 PM CT' (or @ for road games), plus a 'started' tag."""
+    me, opp = str(r.get("my_team") or "").upper(), str(r.get("opponent") or "").upper()
+    if not me:
+        return ""
+    vs = f'{_e(me)} {"vs" if r.get("home") else "@"} {_e(opp)}' if opp and opp != "NONE" else _e(me)
+    k = _kick(r.get("game_start"))
+    tag = ' <span class="chip warn">🔴 started</span>' if _started(r.get("game_start")) else ""
+    return f' <span class="chip">{vs}{" · " + k if k else ""}</span>{tag}'
+
+
+def filter_best(b, teams=None, hide_started=True):
+    """Keep only picks for the chosen teams, and drop games that already started."""
+    if not b:
+        return b
+    teams = {str(t).upper() for t in (teams or []) if t}
+
+    def keep_prop(r):
+        if hide_started and _started(r.get("game_start")):
+            return False
+        return not teams or bool(_prop_teams(r) & teams)
+
+    def keep_game(x):
+        if hide_started and _started(x["ga"]["game"].get("date")):
+            return False
+        return not teams or bool(_game_teams(x) & teams)
+    out = dict(b)
+    out["props"] = [r for r in b["props"] if keep_prop(r)]
+    out["near_props"] = [r for r in b.get("near_props", []) if keep_prop(r)]
+    out["team"] = [x for x in b["team"] if keep_game(x)]
+    out["near_team"] = [x for x in b.get("near_team", []) if keep_game(x)]
+    out["stacks"] = [st_ for st_ in b.get("stacks", []) if keep_prop(st_["a"]) and keep_prop(st_["b"])]
+    out["middles"] = [md for md in b.get("middles", []) if keep_prop(md["r"])]
+    out["hidden"] = (len(b["props"]) - len(out["props"])) + (len(b["team"]) - len(out["team"]))
+    return out
+
+
+def best_teams(b):
+    """Every team in a Best bets run, for the filter."""
+    if not b:
+        return []
+    t = set()
+    for r in b["props"] + b.get("near_props", []):
+        t |= _prop_teams(r)
+    for x in b["team"] + b.get("near_team", []):
+        t |= _game_teams(x)
+    return sorted(t)
+
+
 def _edge_chips(r):
     c = ""
     sh = r.get("shop")
@@ -5943,9 +6024,10 @@ def _middles_html(middles):
     return h + "</table></div>"
 
 
-def render_best(b, sort_by="Chance (highest first)"):
+def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=True):
     if not b:
         return ""
+    b = filter_best(b, teams, hide_started)
     b = dict(b, props=sort_props(b["props"], sort_by))
     be = BREAK_EVEN["2-pick power"]
     warn = loss_limit_warning()
@@ -5961,6 +6043,14 @@ def render_best(b, sort_by="Chance (highest first)"):
           + _tile("Props checked", sc0.get("props_checked", "—"))
           + (_tile("Sportsbook credits", sc0["credits_left"]) if sc0.get("credits_left") is not None else "")
           + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
+    if b.get("hidden"):
+        why_h = []
+        if teams:
+            why_h.append("not on the teams you picked")
+        if hide_started:
+            why_h.append("games already started")
+        h += (f'<div class="banner blue">Hiding {b["hidden"]} pick(s) — {" or ".join(why_h)}. '
+              'Change the filter above the results to see them.</div>')
     h += ('<div class="sub" style="margin:4px 2px">How to read it: the green % is the chance the pick wins; '
           f'anything above {be:.1%} beats a 2-pick power entry. ▲ lines are the strongest reasons for it.</div>')
     if b["props"]:
@@ -5968,7 +6058,8 @@ def render_best(b, sort_by="Chance (highest first)"):
         for rank, r in enumerate(b["props"], 1):
             sup = _supporting(r["reasons"], r["pick"], 3)
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
-                  f'<b class="acc">#{rank}</b> <b>{_e(r["player"])}</b> <span class="sub">{_e(r["sport"])}</span><br>'
+                  f'<b class="acc">#{rank}</b> <b>{_e(r["player"])}</b> <span class="sub">{_e(r["sport"])}</span>'
+                  f'{_matchup_html(r)}<br>'
                   f'<span class="chip acc">{_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</span>'
                   f'<span class="chip good"><b>{r["prob"]:.1%} chance</b></span>'
                   f'<span class="chip">+{(r["prob"] - be) * 100:.1f} pts over break-even</span>'
@@ -5990,7 +6081,10 @@ def render_best(b, sort_by="Chance (highest first)"):
             ga, bet = x["ga"], x["bet"]
             sup = _supporting(ga["reasons"], bet["pick"], 3)
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
-                  f'<span class="sub">{_e(x["sport"])} · {_e(ga["away"])} @ {_e(ga["home"])}</span><br>'
+                  f'<span class="sub">{_e(x["sport"])} · {_e(ga["away"])} @ {_e(ga["home"])}'
+                  f'{" · " + _kick(ga["game"].get("date")) if _kick(ga["game"].get("date")) else ""}</span>'
+                  + (' <span class="chip warn">🔴 started</span>' if _started(ga["game"].get("date")) else "")
+                  + '<br>'
                   f'<b class="acc">#{rank}</b> <b>{_e(bet["label"])}</b> <span class="chip">{_e(bet["market"])}</span>'
                   f'<span class="chip good"><b>{bet["prob"]:.1%} chance</b></span><div class="sub">{_e(bet["why"])}</div>'
                   + (f'<div class="sub">🧪 {_e(bet["bt"])}</div>' if bet.get("bt") else "")
@@ -6005,7 +6099,8 @@ def render_best(b, sort_by="Chance (highest first)"):
     if near or tnear:
         h += '<div class="card"><h4>Close calls — just missed</h4><table>'
         for r in near:
-            h += (f'<tr><td><b>{_e(r["player"])}</b> {_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</td>'
+            h += (f'<tr><td><b>{_e(r["player"])}</b> <span class="sub">{_e(str(r.get("my_team") or ""))}</span> '
+                  f'{_e(r["pick"])} {r["line"]:g} {_e(r["stat"])}</td>'
                   f'<td class="warn">{r["prob"]:.0%}</td><td class="sub">{_e(r["why_not"])}</td></tr>')
         for x in tnear:
             h += (f'<tr><td><b>{_e(x["bet"]["label"])}</b> <span class="sub">{_e(x["ga"]["away"])} @ '
@@ -6590,30 +6685,34 @@ def launch_app(share=True):
                  sort_by="Chance (highest first)", progress=gr.Progress()):
         if not sports_:
             return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
-                    gr.update(choices=[], value=[]))
+                    gr.update(choices=[], value=[]), gr.update(choices=[], value=[]), gr.update())
         _LAST["entries"] = None
         progress(0, "Scanning games…")
         text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
                            0 if every else int(max_props or 100), deep=bool(deep), strictness=strict or "Normal",
                            progress=lambda f, d: progress(f, d), want_result=True)
         return ((render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text,
-                gr.update(choices=list(best_choices(sort_by)), value=[]))
+                gr.update(choices=list(best_choices(sort_by)), value=[]),
+                gr.update(choices=best_teams(b), value=[]), gr.update(value=True))
 
     def current_choices():
         return _LAST.get("choices") or best_choices()
 
-    def best_choices(sort_by=None):
-        """Every bet Best bets found, as tick-box labels → what to save."""
+    def best_choices(sort_by=None, teams=None, hide_started=True):
+        """Every bet Best bets found (after the team / started filter), as tick-box labels."""
         b = _LAST.get("best")
         out = {}
         if not b:
             return out
+        b = filter_best(b, teams, hide_started)
         _LAST["choices"] = out
         props = sort_props(list(b["props"]), sort_by or "Chance (highest first)") if b["props"] else []
         n = 0
         for r in props:
             n += 1
-            out[f'{n}. ⭐ {r["prob"]:.0%} · {r["player"]} {r["pick"]} {r["line"]:g} {r["stat"]} ({r["sport"]})'] = ("prop", r)
+            tm_ = f' ({r["my_team"]})' if r.get("my_team") else ""
+            out[f'{n}. ⭐ {r["prob"]:.0%} · {r["player"]}{tm_} {r["pick"]} {r["line"]:g} {r["stat"]} '
+                f'— {r["sport"]}'] = ("prop", r)
         for x in b["team"]:
             n += 1
             dog = " · underdog, priced as value" if x["bet"]["market"] == "ML" and x["bet"]["prob"] < 0.5 else ""
@@ -6621,8 +6720,9 @@ def launch_app(share=True):
                 f'({x["sport"]}){dog}'] = ("team", x)
         for r in b.get("near_props", [])[:40]:
             n += 1
-            out[f'{n}. close call {r["prob"]:.0%} · {r["player"]} {r["pick"]} {r["line"]:g} {r["stat"]} '
-                f'({r["sport"]})'] = ("prop", r)
+            tm_ = f' ({r["my_team"]})' if r.get("my_team") else ""
+            out[f'{n}. close call {r["prob"]:.0%} · {r["player"]}{tm_} {r["pick"]} {r["line"]:g} {r["stat"]} '
+                f'— {r["sport"]}'] = ("prop", r)
         return out
 
     def save_best_mine(chosen):
@@ -6771,8 +6871,11 @@ def launch_app(share=True):
                                     placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5",
                                     info="Use this if Underdog's board won't load, or to check specific lines")
             gob = gr.Button("🔍 Find best bets", variant="primary", size="lg")
-            bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by",
-                                visible=False)
+            with gr.Row(visible=False) as bfilt:
+                bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
+                bteams = gr.Dropdown(choices=[], value=[], multiselect=True, label="Only these teams",
+                                     info="Leave empty for every team")
+                bhide = gr.Checkbox(value=True, label="Hide games that already started")
             outb = gr.HTML()
             with gr.Column(visible=False) as bres:
                 gr.HTML('<div class="se"><div class="section">✅ Which ones are you playing?</div><div class="sub">'
@@ -6788,10 +6891,17 @@ def launch_app(share=True):
             with gr.Accordion("Full text", open=False):
                 outb_t = gr.Code(language=None, lines=20)
             gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort],
-                      [outb, outb_t, bpick]).then(
+                      [outb, outb_t, bpick, bteams, bhide]).then(
                 lambda: (gr.update(visible=bool(_LAST.get("best"))), gr.update(visible=bool(_LAST.get("best")))),
-                None, [bres, bsort])
-            bsort.change(lambda how: render_best(_LAST.get("best"), how) if _LAST.get("best") else "", bsort, outb)
+                None, [bres, bfilt])
+
+            def refilter(how, teams_, hide_):
+                if not _LAST.get("best"):
+                    return "", gr.update()
+                return (render_best(_LAST["best"], how, teams_, bool(hide_)),
+                        gr.update(choices=list(best_choices(how, teams_, bool(hide_))), value=[]))
+            for comp in (bsort, bteams, bhide):
+                comp.change(refilter, [bsort, bteams, bhide], [outb, bpick])
             saveb.click(save_best_mine, bpick, saveb_msg)
 
         with gr.Tab("🔎 One prop"):
