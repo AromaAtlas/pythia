@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.15"     # bumped with every update
+VERSION = "2026.12.03.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -316,9 +316,14 @@ def pull_data():
         from huggingface_hub import HfApi, snapshot_download
         HfApi(token=cfg[0]).create_repo(cfg[1], repo_type="dataset", private=True, exist_ok=True)
         snapshot_download(repo_id=cfg[1], repo_type="dataset", token=cfg[0], local_dir=data_dir(),
-                          allow_patterns=["*.csv", "*.json", "board/*.csv"])
+                          allow_patterns=["*.csv", "*.json", "board/*.csv", "*.pkl"])
         _SYNC["status"] = "on"
-        return f"Loaded your saved data from {cfg[1]}."
+        extra = ""
+        try:
+            extra = restore_cache_remote()
+        except Exception as err:  # noqa: BLE001
+            extra = f" (saved games not restored: {str(err)[:60]})"
+        return f"Loaded your saved data from {cfg[1]}.{extra}"
     except Exception as err:  # noqa: BLE001
         _SYNC["status"] = f"error: {str(err)[:80]}"
         return f"Couldn't load saved data: {err}"
@@ -336,7 +341,7 @@ def push_data():
     check_hf_token()
     api.create_repo(cfg[1], repo_type="dataset", private=True, exist_ok=True)
     api.upload_folder(folder_path=data_dir(), repo_id=cfg[1], repo_type="dataset",
-                                      ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz", "*.pkl"],
+                                      ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz"],
                                       commit_message="Pythia sync")
     _SYNC["dirty"] = False
     _SYNC["last"] = pd.Timestamp.now(tz="America/New_York").strftime("%b %d %I:%M %p")
@@ -437,8 +442,96 @@ def _restore_cache(local):
             _parallel(lambda f: shutil.copy2(os.path.join(old, f), os.path.join(local, f)), names, workers=16)
 
 
+# ----- Hugging Face: downloaded games are packed into ONE file in your private dataset
+# (every 30 min and after scans, only when 50+ new files came in), and unpacked when the
+# Space starts — so a restart or a nap doesn't mean re-downloading the season.
+CACHE_REMOTE = "games_cache.tar.gz"
+_RCACHE = {"last": 0.0, "n": -1, "thread": None}
+
+
+def _hosted_sync():
+    return bool(os.environ.get("SPACE_ID")) and _sync_cfg() is not None
+
+
+def _extract_cache(arch, local):
+    import tarfile
+    with tarfile.open(arch, "r:gz") as tf:
+        members = [m for m in tf.getmembers()
+                   if m.isfile() and "/" not in m.name and "\\" not in m.name and ".." not in m.name]
+        try:
+            tf.extractall(local, members=members, filter="data")
+        except TypeError:
+            tf.extractall(local, members=members)
+    return len(members)
+
+
+def restore_cache_remote():
+    if not _hosted_sync():
+        return ""
+    import tempfile
+    from huggingface_hub import hf_hub_download
+    tok, repo = _sync_cfg()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            arch = hf_hub_download(repo_id=repo, filename=CACHE_REMOTE, repo_type="dataset", token=tok,
+                                   local_dir=tmp)
+        except Exception:  # noqa: BLE001
+            return " (no saved games yet — they'll be saved after your first scan)"
+        n = _extract_cache(arch, cache_dir())
+    _RCACHE.update(n=len([f for f in os.listdir(cache_dir()) if f.endswith(".json")]), last=time.time())
+    return f" Restored {n:,} saved game files."
+
+
+def save_cache_remote(force=False):
+    if not _hosted_sync():
+        return "Online backup is off — saved games stay on this Space until it restarts."
+    import tarfile
+    import tempfile
+    if not _CACHE_SAVE_LOCK.acquire(blocking=False):
+        return "Already saving."
+    try:
+        d = cache_dir()
+        names = [f for f in os.listdir(d) if f.endswith(".json")]
+        if not force and (len(names) - max(_RCACHE["n"], 0) < 50 or time.time() - _RCACHE["last"] < 1800):
+            return "Saved games are up to date."
+        from huggingface_hub import HfApi
+        tok, repo = _sync_cfg()
+        api = HfApi(token=tok)
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = os.path.join(tmp, CACHE_REMOTE)
+            with tarfile.open(arch, "w:gz", compresslevel=6) as tf:
+                for f in names:
+                    try:
+                        tf.add(os.path.join(d, f), arcname=f)
+                    except OSError:
+                        pass
+            size = os.path.getsize(arch)
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            api.upload_file(path_or_fileobj=arch, path_in_repo=CACHE_REMOTE, repo_id=repo,
+                            repo_type="dataset", commit_message="Pythia saved games")
+        try:   # old copies of the big file would pile up in the dataset's history — drop them
+            api.super_squash_history(repo_id=repo, repo_type="dataset")
+        except Exception:  # noqa: BLE001
+            pass
+        _RCACHE.update(n=len(names), last=time.time())
+        return f"Saved {len(names):,} game files ({size / 1e6:.0f} MB) to your private dataset."
+    finally:
+        _CACHE_SAVE_LOCK.release()
+
+
+def _remote_cache_loop():
+    while True:
+        time.sleep(1800)
+        try:
+            save_cache_remote()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def save_cache(force=False):
     """Pack the local download cache into one file on Drive. Safe to call any time."""
+    if _hosted_sync():
+        return save_cache_remote(force)
     if not _CACHE["restored"]:
         return "Downloads are stored directly — nothing to pack."
     import shutil
@@ -4879,6 +4972,9 @@ def _grade_loop():
 
 def start_warm_up():
     sports = get_settings().get("warm_sports") or ["NBA", "NFL"]
+    if _hosted_sync() and (_RCACHE["thread"] is None or not _RCACHE["thread"].is_alive()):
+        _RCACHE["thread"] = threading.Thread(target=_remote_cache_loop, daemon=True)
+        _RCACHE["thread"].start()
     if _GRADER["thread"] is None or not _GRADER["thread"].is_alive():
         _GRADER["thread"] = threading.Thread(target=_grade_loop, daemon=True)
         _GRADER["thread"].start()
@@ -6289,6 +6385,7 @@ def save_last_best():
         with open(path + ".tmp", "wb") as f:
             pickle.dump(data, f)
         os.replace(path + ".tmp", path)
+        _mark_dirty()                    # hosted: goes to the private dataset too
     except Exception as err:  # noqa: BLE001
         print(f"(couldn't keep the results for refresh: {err})")
 
