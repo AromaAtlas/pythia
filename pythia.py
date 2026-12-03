@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.12"     # bumped with every update
+VERSION = "2026.12.02.13"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3855,7 +3855,9 @@ def shadow_report():
 _TICKET_STATS = {
     "points": "PTS", "pts": "PTS", "rebounds": "REB", "rebs": "REB", "assists": "AST", "asts": "AST",
     "3pointersmade": "3PM", "3ptmade": "3PM", "threes": "3PM", "3pm": "3PM", "threepointersmade": "3PM",
-    "ptsrebsasts": "PRA", "pra": "PRA", "pointsreboundsassists": "PRA", "ptsrebs": "PR", "pr": "PR",
+    "ptsrebsasts": "PRA", "pra": "PRA", "pointsrebounds": "PR", "pointsassists": "PA",
+    "reboundsassists": "RA", "pointsreboundsandassists": "PRA", "blocksandsteals": "STOCKS",
+    "blockssteals": "STOCKS", "rushingreceivingyards": "RUSH_REC_YDS", "passingrushingyards": "PASS_RUSH_YDS", "pointsreboundsassists": "PRA", "ptsrebs": "PR", "pr": "PR",
     "ptsasts": "PA", "pa": "PA", "rebsasts": "RA", "ra": "RA", "steals": "STL", "stl": "STL",
     "blocks": "BLK", "blockedshots": "BLK", "blk": "BLK", "turnovers": "TOV", "tov": "TOV",
     "blksstls": "STOCKS", "stocks": "STOCKS", "passingyards": "PASS_YDS", "passyards": "PASS_YDS",
@@ -3949,10 +3951,10 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
             msgs.append(f"ℹ️ {pk['player']} {pk['pick']} {pk['line']:g} {pk['stat']}: the model leaned the other "
                         f"way ({r['prob']:.0%} for your side)")
         legs.append(r)
-    if len(legs) >= 2:
+    if len(legs) >= 2 and str(entry_type).lower() in ("power", "flex"):
         msgs.insert(0, log_entry(legs, entry_type or "power", stake or 0, payout or None))
-    else:
-        msgs.insert(0, log_pick(legs[0], source="me"))
+    else:   # "picks only" — several tickets at once, or a single leg
+        msgs = [log_pick(l, source="me") for l in legs] + msgs
     if bad:
         msgs.append("Couldn't read: " + " | ".join(bad))
     msgs.append("They'll be graded automatically once the games finish (My picks → Grade finished picks).")
@@ -7221,7 +7223,8 @@ def launch_app(share=True):
                 with gr.Row():
                     tk_sport = gr.Dropdown(sports, value="NBA", label="Sport (if a line doesn't say)")
                     tk_date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-02")
-                    tk_type = gr.Radio(["power", "flex"], value="power", label="Entry type")
+                    tk_type = gr.Radio(["power", "flex", "picks only"], value="power", label="Entry type",
+                                       info="'picks only' = legs from several tickets at once (no stake/profit)")
                 with gr.Row():
                     tk_stake = gr.Number(label="Stake $", value=0)
                     tk_pay = gr.Number(label="Payout multiplier (blank = standard)", value=None)
