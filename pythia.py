@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.1"     # bumped with every update
+VERSION = "2026.12.03.2"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -4851,28 +4851,60 @@ def auto_backtest(sports=("NBA", "NFL"), force=False):
         except Exception as err:  # noqa: BLE001
             msgs.append(f"{sport}: {str(err)[:80]}")
             continue
-        df = sm["df"]
-        k0 = CALIBRATION_TEAM
-        g = df[df["market"].isin(["SPREAD", "TOTAL"]) & df["result"].isin(["WIN", "LOSS"])]
-        k_new = k0
-        if len(g) >= 40:
-            y = (g["result"] == "WIN").astype(float).values
-            raw = np.clip(0.5 + (g["prob"].astype(float).values - 0.5) / max(k0, 0.05), 0.01, 0.99)
-            best_k, best_ll = k0, np.inf
-            for k in np.linspace(0.1, 1.0, 46):   # never MORE confident than the raw model
-                p_ = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
-                ll = -np.mean(y * np.log(p_) + (1 - y) * np.log(1 - p_))
-                if ll < best_ll:
-                    best_k, best_ll = float(k), ll
-            k_new = round((len(g) * best_k + AUTO_BT_SHRINK * k0) / (len(g) + AUTO_BT_SHRINK), 3)
-        saved[sport] = {"date": today, "k": k_new, "n": int(len(g)), "from": sm["from"], "to": sm["to"],
-                        "markets": {mk: {kk: (None if isinstance(vv, float) and np.isnan(vv) else vv)
-                                         for kk, vv in v.items()} for mk, v in sm["markets"].items()}}
-        msgs.append(f"{sport}: replayed {sm['from']}–{sm['to']}, confidence {k0:.2f} → {k_new:.2f}")
+        msgs.append(learn_from_backtest(sport, sm, saved))
     save_settings(auto_bt=saved)
     _apply_auto_bt(saved)
     AUTO_BT.update(state="done", msg=" · ".join(msgs) or "already up to date today")
     return AUTO_BT["msg"]
+
+
+def learn_from_backtest(sport, sm, saved=None):
+    """Turn a season replay into changes: how confident this sport's game picks should be,
+    and which kinds of game pick to stop recommending. Used by the daily run AND the 🧪 tab."""
+    persist = saved is None
+    if persist:
+        saved = dict(get_settings().get("auto_bt") or {})
+    df = sm["df"]
+    k_cur = TEAM_CAL_BY_SPORT.get(sport, CALIBRATION_TEAM)   # what the replay's chances were made with
+    k0 = CALIBRATION_TEAM                                      # the default it's pulled back toward
+    g = df[df["market"].isin(["SPREAD", "TOTAL"]) & df["result"].isin(["WIN", "LOSS"])]
+    k_new = k_cur
+    if len(g) >= 40:
+        y = (g["result"] == "WIN").astype(float).values
+        raw = np.clip(0.5 + (g["prob"].astype(float).values - 0.5) / max(k_cur, 0.05), 0.01, 0.99)
+        best_k, best_ll = k0, np.inf
+        for k in np.linspace(0.05, 1.0, 39):   # never MORE confident than the raw model
+            p_ = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
+            ll = -np.mean(y * np.log(p_) + (1 - y) * np.log(1 - p_))
+            if ll < best_ll:
+                best_k, best_ll = float(k), ll
+        k_new = round((len(g) * best_k + AUTO_BT_SHRINK * k0) / (len(g) + AUTO_BT_SHRINK), 3)
+    saved[sport] = {"date": str(_day().date()), "k": k_new, "n": int(len(g)), "from": sm["from"], "to": sm["to"],
+                    "markets": {mk: {kk: (None if isinstance(vv, float) and np.isnan(vv) else vv)
+                                     for kk, vv in v.items()} for mk, v in sm["markets"].items()}}
+    off = [mk for mk in ("SPREAD", "TOTAL", "ML") if market_off(sport, mk, saved)]
+    if persist:
+        save_settings(auto_bt=saved)
+        _apply_auto_bt(saved)
+    return (f"{sport}: replayed {sm['from']}–{sm['to']} · game-pick confidence {k_cur:.2f} → {k_new:.2f}"
+            + (f" · switched off: {', '.join(m_.lower() for m_ in off)}" if off else ""))
+
+
+def market_off(sport, market, saved=None):
+    """A kind of game pick is switched off when the replay shows it losing over enough picks:
+    spreads/totals by win % (under 50%), moneylines by return (they win less than half by design)."""
+    saved = saved if saved is not None else (get_settings().get("auto_bt") or {})
+    v = (saved.get(sport) or {}).get("markets", {}).get(market)
+    if not v:
+        return None
+    wl = (v.get("wins") or 0) + (v.get("losses") or 0)
+    if wl < AUTO_BT_MIN_PICKS:
+        return None
+    if market == "ML":
+        roi = v.get("roi")
+        return f"moneylines returned {roi:+.1%} over {wl} picks" if roi is not None and roi < 0 else None
+    w = v["wins"] / wl
+    return f"{market.lower()} picks went {w:.0%} over {wl}" if w < 0.5 else None
 
 
 def _apply_auto_bt(saved=None):
@@ -4888,7 +4920,7 @@ def market_record(sport, market):
     if not v or not v.get("picks"):
         return None
     wl = (v.get("wins") or 0) + (v.get("losses") or 0)
-    return ((v["wins"] / wl) if wl else None, wl)
+    return ((v["wins"] / wl) if wl else None, wl, v.get("roi"))
 
 
 def start_auto_backtest():
@@ -5592,11 +5624,12 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                       and b["prob"] >= (0.40 if b["market"] == "ML" else min_team_prob))
                 rec = market_record(sport, b["market"])
                 if rec and rec[0] is not None:
-                    b["bt"] = f"this kind of pick went {rec[0]:.0%} over {rec[1]} picks in the season replay"
-                if ok and rec and rec[0] is not None and rec[1] >= AUTO_BT_MIN_PICKS and rec[0] < 0.5:
+                    b["bt"] = (f"this kind of pick went {rec[0]:.0%} over {rec[1]} picks in the season replay"
+                               + (f" (return {rec[2]:+.1%})" if rec[2] is not None else ""))
+                off_why = market_off(sport, b["market"])
+                if ok and off_why:
                     team_near.append({"sport": sport, "ga": ga, "bet": b,
-                                      "why_not": f"{sport} {b['market'].lower()} picks lost in the season replay "
-                                                 f"({rec[0]:.0%} over {rec[1]}) — switched off for now"})
+                                      "why_not": f"{off_why} in the season replay — switched off for now"})
                     continue
                 if ok:
                     passed.append(b)
@@ -7223,7 +7256,14 @@ def launch_app(share=True):
         text, sm = _capture(backtest_real, sport_, bool(last), strict or "Normal",
                             lambda f, d: progress(f, d), want_result=True)
         threading.Thread(target=save_cache, daemon=True).start()
-        return (render_backtest(sm) if sm else err_html(text)), text
+        if not sm:
+            return err_html(text), text
+        try:
+            learned = learn_from_backtest(sport_, sm)
+        except Exception as err:  # noqa: BLE001
+            learned = f"(couldn't apply the results: {err})"
+        return (f'<div class="se"><div class="banner blue">🧠 What the model does with this: {_e(learned)}</div></div>'
+                + render_backtest(sm)), text
 
     def save_theme(color):
         save_settings(theme=color)
