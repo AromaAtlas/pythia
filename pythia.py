@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.6"     # bumped with every update
+VERSION = "2026.12.02.8"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -291,10 +291,15 @@ def pull_data():
 def push_data():
     cfg = _sync_cfg()
     if not cfg:
-        return "Sync is off."
+        return ("Online backup is off — add the HF_TOKEN and PYTHIA_DATASET secrets on your Space "
+                "(Settings → Variables and secrets), then restart it.")
     from huggingface_hub import HfApi
-    HfApi(token=cfg[0]).upload_folder(folder_path=data_dir(), repo_id=cfg[1], repo_type="dataset",
-                                      ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz"],
+    if "/" not in cfg[1]:
+        raise RuntimeError(f"PYTHIA_DATASET should look like yourname/pythia-data (it's '{cfg[1]}')")
+    api = HfApi(token=cfg[0])
+    api.create_repo(cfg[1], repo_type="dataset", private=True, exist_ok=True)
+    api.upload_folder(folder_path=data_dir(), repo_id=cfg[1], repo_type="dataset",
+                                      ignore_patterns=["cache/*", "*.tmp", "*.zip", "*.tar.gz", "*.pkl"],
                                       commit_message="Pythia sync")
     _SYNC["dirty"] = False
     _SYNC["last"] = pd.Timestamp.now(tz="America/New_York").strftime("%b %d %I:%M %p")
@@ -6024,6 +6029,38 @@ def _middles_html(middles):
     return h + "</table></div>"
 
 
+def save_last_best():
+    """Keep the latest Best bets run on disk so a page refresh (or a restart) doesn't lose it."""
+    import pickle
+    try:
+        data = {"saved": pd.Timestamp.now(tz="America/Chicago").isoformat(), "best": _LAST.get("best"),
+                "entries": _LAST.get("entries")}
+        path = os.path.join(data_dir(), "last_best.pkl")
+        with open(path + ".tmp", "wb") as f:
+            pickle.dump(data, f)
+        os.replace(path + ".tmp", path)
+    except Exception as err:  # noqa: BLE001
+        print(f"(couldn't keep the results for refresh: {err})")
+
+
+def load_last_best(max_hours=18):
+    """Bring back the latest Best bets run (if it's from the last `max_hours`)."""
+    import pickle
+    if _LAST.get("best"):
+        return _LAST.get("best_saved")
+    path = os.path.join(data_dir(), "last_best.pkl")
+    try:
+        with open(path, "rb") as f:
+            data = pickle.load(f)
+        saved = pd.Timestamp(data["saved"])
+        if pd.Timestamp.now(tz="America/Chicago") - saved > pd.Timedelta(hours=max_hours) or not data.get("best"):
+            return None
+        _LAST["best"], _LAST["entries"], _LAST["best_saved"] = data["best"], data.get("entries"), saved
+        return saved
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=True):
     if not b:
         return ""
@@ -6691,6 +6728,9 @@ def launch_app(share=True):
         text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
                            0 if every else int(max_props or 100), deep=bool(deep), strictness=strict or "Normal",
                            progress=lambda f, d: progress(f, d), want_result=True)
+        if b:
+            _LAST["best_saved"] = pd.Timestamp.now(tz="America/Chicago")
+            threading.Thread(target=save_last_best, daemon=True).start()
         return ((render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text,
                 gr.update(choices=list(best_choices(sort_by)), value=[]),
                 gr.update(choices=best_teams(b), value=[]), gr.update(value=True))
@@ -6840,6 +6880,21 @@ def launch_app(share=True):
     def save_theme(color):
         save_settings(theme=color)
         return f"✅ Theme color saved ({color}). It'll be used every time you open the app."
+
+    def _safe(fn):
+        """Any Settings button: show a plain message instead of a red error box."""
+        def run(*a):
+            try:
+                return fn(*a)
+            except Exception as err:  # noqa: BLE001
+                msg = str(err)
+                if "401" in msg or "Unauthorized" in msg or "Invalid user token" in msg:
+                    msg = "Hugging Face rejected the token — the HF_TOKEN secret must be a WRITE token (starts with hf_)."
+                elif "403" in msg or "Forbidden" in msg:
+                    msg = ("Hugging Face says the token can't write there — make it a WRITE token, and make sure "
+                           "PYTHIA_DATASET starts with YOUR username.")
+                return f"⚠️ Didn't work: {msg[:300]}"
+        return run
 
     st0 = get_settings()
     set_accent_js = "(c) => { document.documentElement.style.setProperty('--se-accent', c); return c; }"
@@ -7058,7 +7113,7 @@ def launch_app(share=True):
                 gr.Button("Run it now").click(lambda: auto_backtest(tuple(get_settings().get("warm_sports")
                                                                           or ["NBA", "NFL"]), force=True),
                                               None, abt_msg)
-            abt.change(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1], abt, abt_msg)
+            abt.change(_safe(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1]), abt, abt_msg)
             gr.Markdown("### 🎨 Theme color")
             with gr.Row():
                 preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
@@ -7066,7 +7121,7 @@ def launch_app(share=True):
                 picker = gr.ColorPicker(value=accent, label="Or pick any color")
             theme_msg = gr.Markdown()
             preset.change(lambda k: THEME_PRESETS.get(k, accent), preset, picker)
-            picker.change(save_theme, picker, theme_msg).then(None, picker, None, js=set_accent_js)
+            picker.change(_safe(save_theme), picker, theme_msg).then(None, picker, None, js=set_accent_js)
             gr.Markdown("Light/dark follows your phone or browser setting.")
 
             gr.Markdown("### 💵 Bankroll & limits")
@@ -7076,7 +7131,7 @@ def launch_app(share=True):
                 limit = gr.Number(label="Daily loss limit $ (0 = off)", value=st0["daily_loss_limit"] or None)
             same = gr.Checkbox(value=bool(st0["allow_same_game"]), label="Allow same-game legs in suggested entries")
             money_msg = gr.Markdown()
-            gr.Button("Save").click(save_money, [bank, maxpct, limit, same], money_msg)
+            gr.Button("Save").click(_safe(save_money), [bank, maxpct, limit, same], money_msg)
             gr.Markdown("Suggested stakes use a quarter of the Kelly amount, never more than your max %. "
                         "Your bankroll updates as entries settle.")
 
@@ -7084,7 +7139,7 @@ def launch_app(share=True):
             pay_box = gr.Textbox(label="Power payouts (legs:payout) — update if the app shows different numbers",
                                  value=payouts_text())
             pay_msg = gr.Markdown()
-            gr.Button("Save payouts").click(set_power_payouts, pay_box, pay_msg)
+            gr.Button("Save payouts").click(_safe(set_power_payouts), pay_box, pay_msg)
 
             gr.Markdown("### 📈 Sportsbook odds (The Odds API)")
             gr.Markdown("Compares every strong prop and every game against ~10 real sportsbooks (vig removed). "
@@ -7097,19 +7152,19 @@ def launch_app(share=True):
                 oper = gr.Number(label="Max credits per Best bets run",
                                  value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
             odds_msg = gr.Markdown(market_status())
-            gr.Button("Save odds settings").click(save_odds, [okey, oper], odds_msg)
+            gr.Button("Save odds settings").click(_safe(save_odds), [okey, oper], odds_msg)
 
             gr.Markdown("### College football key")
             key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
             key_msg = gr.Markdown()
-            gr.Button("Save key").click(save_key, key, key_msg)
+            gr.Button("Save key").click(_safe(save_key), key, key_msg)
 
             if _sync_cfg():
                 gr.Markdown("### ☁️ Online backup (Hugging Face)")
                 sync_msg = gr.Markdown(f"Saving to **{_dataset_name()}** automatically.")
                 with gr.Row():
-                    gr.Button("Save now").click(lambda: push_data(), None, sync_msg)
-                    gr.Button("Reload saved data").click(lambda: pull_data(), None, sync_msg)
+                    gr.Button("Save now").click(_safe(push_data), None, sync_msg)
+                    gr.Button("Reload saved data").click(_safe(pull_data), None, sync_msg)
             gr.Markdown("### 🔄 Updates")
             upd_msg = gr.Markdown(f"You're on version **{VERSION}**. Updates come from GitHub "
                                   f"(`{UPDATE_REPO}`) and never touch your picks or settings.")
@@ -7136,6 +7191,19 @@ def launch_app(share=True):
                     'Install update.</div></div>') if new else ""
         demo.load(update_notice, None, update_banner)
         demo.load(hero_html, None, hero)
+
+        def restore_best():
+            """A page refresh rebuilds the screen — put the last Best bets results back on it."""
+            saved = load_last_best()
+            b = _LAST.get("best")
+            if not b or saved is None:
+                return "", gr.update(), gr.update(), gr.update(visible=False), gr.update(visible=False)
+            note = (f'<div class="se"><div class="banner blue">Showing your last scan from '
+                    f'{pd.Timestamp(saved).strftime("%-I:%M %p")}. Press <b>Find best bets</b> for fresh lines.'
+                    '</div></div>')
+            return (note + render_best(b), gr.update(choices=list(best_choices()), value=[]),
+                    gr.update(choices=best_teams(b), value=[]), gr.update(visible=True), gr.update(visible=True))
+        demo.load(restore_best, None, [outb, bpick, bteams, bres, bfilt])
         try:
             gr.Timer(15).tick(hero_html, None, hero)
         except Exception:  # noqa: BLE001
