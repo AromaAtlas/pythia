@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.11"     # bumped with every update
+VERSION = "2026.12.02.12"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5188,6 +5188,25 @@ def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
             "best_under": max(books, key=lambda b: b["under"], default=None)}
 
 
+def key_status(env_name, settings_name, label):
+    """Is a key saved, and will it survive a restart?"""
+    env_v = (os.environ.get(env_name) or "").strip()
+    saved = (get_settings().get(settings_name) or "").strip()
+    secret = bool(env_v) and env_v != saved
+    v = env_v or saved
+    if not v:
+        return f"⚪ {label}: not saved yet."
+    if secret:
+        return f"✅ {label}: saved as a Space secret (…{v[-4:]}) — permanent."
+    if os.environ.get("SPACE_ID"):
+        keep = ("kept through restarts by your online backup" if _sync_cfg()
+                else "⚠️ will be LOST when the Space restarts — add it as a Space secret named "
+                     f"{env_name}, or fix the online backup")
+        return f"✅ {label}: saved (…{v[-4:]}) — {keep}."
+    where = "your Google Drive" if "/content/drive/" in os.path.abspath(data_dir()) else "this session only"
+    return f"✅ {label}: saved (…{v[-4:]}) in {where}."
+
+
 def market_status():
     """One line for the Settings tab and the data check."""
     if not odds_key():
@@ -5195,8 +5214,8 @@ def market_status():
     if _MKT.get("out"):
         return f"Sportsbook odds: paused — {_MKT['out']}."
     left = _MKT["credits_left"]
-    return (f"✅ Sportsbook odds: ON — key saved (ends in …{odds_key()[-4:]}). "
-            "The key box stays blank for privacy; only paste again to change it.\n\n"
+    return (key_status("ODDS_API_KEY", "odds_api_key", "Sportsbook odds key")
+            + " The key box stays blank for privacy — only paste again to change it.\n\n"
             "Sportsbook odds: on" + (f" · {left} credits left this month" if left is not None else "")
             + (f" · last problem: {_MKT['errors'][-1]}" if _MKT["errors"] else ""))
 
@@ -7321,8 +7340,10 @@ def launch_app(share=True):
 
             gr.Markdown("### College football key")
             key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
-            key_msg = gr.Markdown()
-            gr.Button("Save key").click(_safe(save_key), key, key_msg)
+            key_msg = gr.Markdown(lambda: key_status("CFBD_API_KEY", "cfbd_key", "College football key"))
+            gr.Button("Save key").click(_safe(lambda k: save_key(k) + "\n\n"
+                                              + key_status("CFBD_API_KEY", "cfbd_key", "College football key")),
+                                        key, key_msg)
 
             if _sync_cfg():
                 gr.Markdown("### ☁️ Online backup (Hugging Face)")
