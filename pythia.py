@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.02.10"     # bumped with every update
+VERSION = "2026.12.02.11"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5195,7 +5195,9 @@ def market_status():
     if _MKT.get("out"):
         return f"Sportsbook odds: paused — {_MKT['out']}."
     left = _MKT["credits_left"]
-    return ("Sportsbook odds: on" + (f" · {left} credits left this month" if left is not None else "")
+    return (f"✅ Sportsbook odds: ON — key saved (ends in …{odds_key()[-4:]}). "
+            "The key box stays blank for privacy; only paste again to change it.\n\n"
+            "Sportsbook odds: on" + (f" · {left} credits left this month" if left is not None else "")
             + (f" · last problem: {_MKT['errors'][-1]}" if _MKT["errors"] else ""))
 
 
@@ -7314,7 +7316,7 @@ def launch_app(share=True):
                 okey = gr.Textbox(label="Odds API key", type="password")
                 oper = gr.Number(label="Max credits per Best bets run",
                                  value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
-            odds_msg = gr.Markdown(market_status())
+            odds_msg = gr.Markdown(market_status)      # re-checked every time the page opens
             gr.Button("Save odds settings").click(_safe(save_odds), [okey, oper], odds_msg)
 
             gr.Markdown("### College football key")
