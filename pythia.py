@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.4"     # bumped with every update
+VERSION = "2026.12.03.5"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5111,6 +5111,54 @@ def warm_up(sports=("NBA", "NFL"), date=None):
     start_auto_backtest()
 
 
+# ----- automatic prop scans: twice a day the app checks Underdog's board on its own (no
+# sportsbook credits spent), so every prop gets logged and graded the next day — the props
+# side keeps learning even on days you don't open it or don't bet.
+AUTO_SCAN_HOURS = (10, 16)      # Central time; one scan after each of these hours
+AUTO_SCAN = {"state": "", "last": "", "thread": None, "busy": 0}
+
+
+def _auto_scan_loop():
+    time.sleep(300)
+    while True:
+        try:
+            st = get_settings()
+            if st.get("auto_scan", True):
+                now = pd.Timestamp.now(tz="America/Chicago")
+                done = dict(st.get("auto_scan_done") or {})
+                for hr in AUTO_SCAN_HOURS:
+                    slot = f"{now.date()} {hr}"
+                    if now.hour >= hr and not done.get(slot) and AUTO_SCAN["busy"] == 0:
+                        run_auto_scan(st.get("auto_scan_sports") or ["NBA", "NFL"])
+                        done = {k: v for k, v in done.items() if k.startswith(str(now.date()))}
+                        done[slot] = True
+                        save_settings(auto_scan_done=done)
+                        break
+        except Exception as err:  # noqa: BLE001
+            AUTO_SCAN["state"] = f"auto-scan problem: {str(err)[:60]}"
+        time.sleep(600)
+
+
+def run_auto_scan(sports=("NBA", "NFL")):
+    """Check today's whole board quietly. Logs every prop for tomorrow's grading; leaves your
+    Best bets screen alone and spends no sportsbook credits."""
+    keep = (_LAST.get("best"), _LAST.get("entries"), _LAST.get("best_saved"))
+    AUTO_SCAN["state"] = "running"
+    b = None
+    try:
+        b = best_bets(list(sports), None, "", True, 250, deep=False, strictness="Normal", odds_budget=0)
+        n = (b or {}).get("scan", {}).get("props_checked", 0) if isinstance(b, dict) else 0
+        AUTO_SCAN.update(state="done",
+                         last=f"{pd.Timestamp.now(tz='America/Chicago').strftime('%-I:%M %p')} · {n} props logged")
+    finally:
+        if b is None or _LAST.get("best") is b:     # don't undo a scan you ran meanwhile
+            _LAST["best"], _LAST["entries"], _LAST["best_saved"] = keep
+        try:
+            save_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 GRADE_EVERY_HOURS = 2
 _GRADER = {"thread": None, "last": ""}
 
@@ -5134,6 +5182,9 @@ def start_warm_up():
     if _hosted_sync() and (_RCACHE["thread"] is None or not _RCACHE["thread"].is_alive()):
         _RCACHE["thread"] = threading.Thread(target=_remote_cache_loop, daemon=True)
         _RCACHE["thread"].start()
+    if AUTO_SCAN["thread"] is None or not AUTO_SCAN["thread"].is_alive():
+        AUTO_SCAN["thread"] = threading.Thread(target=_auto_scan_loop, daemon=True)
+        AUTO_SCAN["thread"].start()
     if _GRADER["thread"] is None or not _GRADER["thread"].is_alive():
         _GRADER["thread"] = threading.Thread(target=_grade_loop, daemon=True)
         _GRADER["thread"].start()
@@ -5698,7 +5749,7 @@ def sort_props(props, how="Chance (highest first)"):
 
 
 def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_props=40,
-              min_team_prob=None, deep=True, log=True, strictness="Normal", progress=None):
+              min_team_prob=None, deep=True, log=True, strictness="Normal", progress=None, odds_budget=None):
     """Recommendations for a date: game picks + player props, with the reasons for each,
     close calls that just missed, a summary of everything scanned, and a suggested
     Underdog entry. Recommendations are saved as 'model' picks for the tracker."""
@@ -5861,7 +5912,8 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                 progress(0.99, "Checking sportsbook odds on the best candidates…")
             except Exception:  # noqa: BLE001
                 pass
-        budget = int(get_settings().get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN)
+        budget = int(get_settings().get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN) \
+            if odds_budget is None else int(odds_budget)
         if _MKT["credits_left"] is not None:            # keep a small reserve for game lines
             budget = max(0, min(budget, _MKT["credits_left"] - ODDS_RESERVE))
         if _MKT.get("out"):
@@ -7051,6 +7103,11 @@ FAQ = [
          "when you save and on My picks."),
     ]),
     ("📒 Tracking", [
+        ("Does it learn from props I don't bet?",
+         "Yes — that's most of its learning. Every prop it checks (in your scans AND in its own automatic "
+         "scans around 10 AM and 4 PM Central) is logged with the real Underdog line and graded the next day. "
+         "Those results tune its confidence, its over/under lean and its per-stat corrections. The automatic "
+         "scans only happen while the app is awake (a Hugging Face Space naps after a long idle stretch)."),
         ("Which picks get tracked?",
          "**Your picks**: only the ones you tick and save. That's your record, profit and ROI.\n\n"
          "**The model's picks**: everything it recommends is saved separately and automatically, so you can "
@@ -7126,6 +7183,10 @@ def hero_html():
         chips.append(f'<span class="hchip">⏳ Warming up {WARM["teams_done"]}/{WARM["teams"]}</span>')
     elif WARM["state"] == "done":
         chips.append('<span class="hchip">✅ Today\'s teams loaded</span>')
+    if AUTO_SCAN["state"] == "running":
+        chips.append('<span class="hchip">🔁 Auto-scan running</span>')
+    elif AUTO_SCAN["last"]:
+        chips.append(f'<span class="hchip">🔁 Auto-scan {_e(AUTO_SCAN["last"])}</span>')
     if AUTO_BT["state"] == "running":
         chips.append(f'<span class="hchip">🧪 Daily backtest: {_e(AUTO_BT["msg"])}</span>')
     elif AUTO_BT["state"] == "done":
@@ -7233,9 +7294,13 @@ def launch_app(share=True):
                     gr.update(choices=[], value=[]), gr.update(choices=[], value=[]), gr.update())
         _LAST["entries"] = None
         progress(0, "Scanning games…")
-        text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
-                           0 if every else int(max_props or 100), deep=bool(deep), strictness=strict or "Normal",
-                           progress=lambda f, d: progress(f, d), want_result=True)
+        AUTO_SCAN["busy"] += 1
+        try:
+            text, b = _capture(best_bets, list(sports_), _blank(date), props_text or "", bool(use_board),
+                               0 if every else int(max_props or 100), deep=bool(deep),
+                               strictness=strict or "Normal", progress=lambda f, d: progress(f, d), want_result=True)
+        finally:
+            AUTO_SCAN["busy"] -= 1
         if b:
             _LAST["best_saved"] = pd.Timestamp.now(tz="America/Chicago")
             threading.Thread(target=save_last_best, daemon=True).start()
@@ -7662,6 +7727,16 @@ def launch_app(share=True):
                                                                           or ["NBA", "NFL"]), force=True),
                                               None, abt_msg)
             abt.change(_safe(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1]), abt, abt_msg)
+            gr.Markdown("### 🔁 Automatic prop scans")
+            ascan = gr.Checkbox(value=bool(st0.get("auto_scan", True)),
+                                label="Check Underdog's board on my own around 10 AM and 4 PM (Central) so every prop "
+                                      "gets graded and learned from — no sportsbook credits used")
+            ascan_sp = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
+                                        label="Sports to scan automatically")
+            ascan_msg = gr.Markdown()
+            ascan.change(_safe(lambda v: (save_settings(auto_scan=bool(v)), "✅ Saved.")[1]), ascan, ascan_msg)
+            ascan_sp.change(_safe(lambda v: (save_settings(auto_scan_sports=list(v)), "✅ Saved.")[1]),
+                            ascan_sp, ascan_msg)
             gr.Markdown("### 🎨 Theme color")
             with gr.Row():
                 preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
