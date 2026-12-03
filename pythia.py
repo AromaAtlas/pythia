@@ -125,7 +125,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.6"     # bumped with every update
+VERSION = "2026.12.03.7"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -4221,7 +4221,10 @@ def log_pick(r, source="me", entry_id=""):
         "stat": r["stat"], "line": r["line"], "pick": r["pick"], "mult": r.get("mult", 1),
         "prob": round(r["prob"], 4), "raw_prob": round(r.get("raw_prob", r["prob"]), 4),
         "projection": round(r["projection"], 2), "agree": f"{r.get('agree', '')}-{r.get('against', '')}",
-        "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
+        "factors": ";".join([f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])]
+                            + [f"out={'|'.join(d.split(':')[0].strip() for d in r.get('tm_detail', []))}",
+                               "mkt=" + ("books" if (r.get("market") or {}).get("n_books")
+                                         else "pp" if r.get("market") else "none")]),
         "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
         "game_id": r.get("game_id") or "", "status": r.get("status", "")})
     tag = "" if source == "me" else " (model pick)"
@@ -4752,10 +4755,20 @@ def loss_limit_warning():
     return ""
 
 
-def learn_calibration(df=None):
+def learn_calibration(df=None, force=False):
     """Retune how much to trust the model from graded picks (30+ of a kind).
-    Props and game picks are tuned separately — they're different models."""
+    Props and game picks are tuned separately — they're different models.
+    Runs ONCE a day: a scan at 4 PM and a pre-game check at 5 PM must use the same numbers,
+    so results graded later in the day are learned from the next morning."""
     global CALIBRATION, CALIBRATION_TEAM
+    today = str(_day().date())
+    saved = get_settings().get("learned") or {}
+    if not force and saved.get("date") == today:
+        CALIBRATION = float(saved.get("prop", CALIBRATION))
+        CALIBRATION_TEAM = float(saved.get("team", CALIBRATION_TEAM))
+        CAL_BY_STAT.clear()
+        CAL_BY_STAT.update({k: float(v) for k, v in (saved.get("by_stat") or {}).items()})
+        return ""
     df = load_picks() if df is None else df
     msgs = []
     try:   # every prop the app checked and graded (not just saved picks) — a much bigger sample
@@ -4813,6 +4826,11 @@ def learn_calibration(df=None):
                 parts.append(f"{grp_name} {kg:.2f} ({hit:.0%} of {len(sub)})")
             if parts:
                 msgs.append("   by kind of stat: " + " · ".join(parts))
+    try:   # freeze today's numbers so every check today uses the same ones
+        save_settings(learned={"date": str(_day().date()), "prop": CALIBRATION, "team": CALIBRATION_TEAM,
+                               "by_stat": dict(CAL_BY_STAT)})
+    except Exception:  # noqa: BLE001
+        pass
     return "\n".join(msgs)
 
 
@@ -5035,8 +5053,18 @@ def pregame_check(date=None):
                                              f"line is now {cur:+g} (you have {line:+g}) — "
                                              + ("you got the better number" if better else "moved against you")))
             else:
-                r2 = analyze(r["sport"], r["player"], r["stat"], float(line), team=r["team"].strip() or None,
-                             game_date=str(when.date()), show_backtest=False, quiet=True)
+                kw_ = dict(team=r["team"].strip() or None, game_date=str(when.date()), show_backtest=False, quiet=True)
+                r2 = analyze(r["sport"], r["player"], r["stat"], float(line), **kw_)
+                saved_tok = dict(t.split("=", 1) for t in str(r.get("factors", "")).split(";") if "=" in t)
+                # use the same sportsbook odds the scan used (re-read from earlier today — no credits)
+                if odds_key() and not (r2.get("market") or {}).get("n_books") and saved_tok.get("mkt") == "books":
+                    try:
+                        if fetch_book_props(r["sport"], r2.get("team_name"), r2["game_date"], [r["stat"]],
+                                            cache_only=True) or market_view(r["sport"], r["player"], r["stat"], line,
+                                                                            r2["spread"], r2.get("team_name")):
+                            r2 = analyze(r["sport"], r["player"], r["stat"], float(line), **kw_)
+                    except Exception:  # noqa: BLE001
+                        pass
                 p_now = r2["prob"] if r2["pick"] == r["pick"] else 1 - r2["prob"]
                 p_then = _num(r["prob"])
                 st_now, st_then = r2["status"], str(r.get("status", ""))
@@ -5050,8 +5078,27 @@ def pregame_check(date=None):
                     row["flags"].append(("warn", f"chance dropped {p_then:.0%} → {p_now:.0%}"))
                 elif not np.isnan(p_then) and p_now - p_then >= 0.05:
                     row["flags"].append(("good", f"chance rose {p_then:.0%} → {p_now:.0%}"))
-                for d in r2.get("tm_detail", []):
-                    row["flags"].append(("•", f"teammate out: {d.split(':')[0]}"))
+                now_out = [d.split(":")[0].strip() for d in r2.get("tm_detail", [])]
+                if "out" in saved_tok:
+                    was_out = {x for x in saved_tok["out"].split("|") if x}
+                    for nm_ in [x for x in now_out if x not in was_out]:
+                        row["flags"].append(("warn", f"NEW: teammate {nm_} is out since you saved it "
+                                                     "(the chance above already includes it)"))
+                    if was_out & set(now_out):
+                        row["flags"].append(("•", "already counted when you saved it: "
+                                                  + ", ".join(sorted(was_out & set(now_out)))))
+                elif now_out:   # picks saved before this was tracked
+                    row["flags"].append(("•", "teammates out (likely already counted when you saved it): "
+                                              + ", ".join(now_out)))
+                mk_now = "books" if (r2.get("market") or {}).get("n_books") else "pp" if r2.get("market") else "none"
+                if saved_tok.get("mkt") and saved_tok["mkt"] != mk_now and not np.isnan(p_then) \
+                        and abs(p_now - p_then) >= 0.03:
+                    row["flags"].append(("•", {"books": "saved with sportsbook odds", "pp": "saved with PrizePicks' line",
+                                               "none": "saved without outside odds"}[saved_tok["mkt"]]
+                                         + {"books": ", re-checked with sportsbook odds",
+                                            "pp": ", re-checked with only PrizePicks' line",
+                                            "none": ", re-checked without outside odds"}[mk_now]
+                                         + " — part of why the chance moved"))
                 b = board.get((r["sport"], r["player"].lower(), r["stat"]))
                 if b and b["line"] != line:
                     better = (b["line"] > line) if r["pick"] == "OVER" else (b["line"] < line)
@@ -5208,8 +5255,14 @@ _EDGE = {"t": 0, "side": {}, "bias": {}}
 
 def _edge_stats():
     """Over/under lean and per-stat projection bias, from every graded prop the app checked.
-    Recomputed at most every 10 minutes."""
-    if time.time() - _EDGE["t"] < 600:
+    Worked out once a day (kept in settings) so every check that day uses the same numbers."""
+    today = str(_day().date())
+    if _EDGE.get("date") == today:
+        return _EDGE
+    st_ = get_settings().get("edge_stats") or {}
+    if st_.get("date") == today:
+        _EDGE.update(date=today, t=time.time(), side=st_.get("side", {}),
+                     bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()})
         return _EDGE
     side, bias = {}, {}
     try:
@@ -5234,7 +5287,11 @@ def _edge_stats():
                 bias[(sp, st)] = {"n": n, "err": err, "adj": err * n / (n + BIAS_SHRINK)}
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias)
+    _EDGE.update(t=time.time(), side=side, bias=bias, date=today)
+    try:
+        save_settings(edge_stats={"date": today, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()}})
+    except Exception:  # noqa: BLE001
+        pass
     return _EDGE
 
 
@@ -5993,12 +6050,20 @@ def odds_key():
     return (os.environ.get("ODDS_API_KEY") or get_settings().get("odds_api_key") or "").strip()
 
 
-def _odds_get(path, params, ttl_hours):
-    """One call to The Odds API, cached on disk. Records the credits left."""
+def _odds_get(path, params, ttl_hours, cache_only=False):
+    """One call to The Odds API, cached on disk. Records the credits left. cache_only: only
+    reuse odds bought earlier today (up to 12 h old) — never spends a credit."""
     import requests
     key = odds_key()
     if not key:
         raise RuntimeError("no Odds API key")
+    if cache_only:
+        ck0 = hashlib.md5((path + json.dumps(params, sort_keys=True)).encode()).hexdigest()
+        cp0 = os.path.join(cache_dir(), "odds_" + ck0 + ".json")
+        if os.path.exists(cp0) and time.time() - os.path.getmtime(cp0) < 12 * 3600:
+            with open(cp0) as f:
+                return json.load(f)
+        raise RuntimeError("not bought earlier")
     if _MKT.get("out"):
         raise RuntimeError(_MKT["out"])
     ck = hashlib.md5((path + json.dumps(params, sort_keys=True)).encode()).hexdigest()
@@ -6177,7 +6242,7 @@ def _event_for_team(sport, team_name, game_date):
     return None
 
 
-def fetch_book_props(sport, team_name, game_date, stats, budget=None):
+def fetch_book_props(sport, team_name, game_date, stats, budget=None, cache_only=False):
     """Buy sportsbook prop odds for one game (1 credit per stat). Returns credits spent."""
     if not odds_key() or sport not in ODDS_SPORT:
         return 0
@@ -6193,8 +6258,11 @@ def fetch_book_props(sport, team_name, game_date, stats, budget=None):
     before = _MKT["spent_run"]
     try:
         data = _odds_get(f"/sports/{ODDS_SPORT[sport]}/events/{ev['id']}/odds",
-                         {"regions": "us", "markets": ",".join(want), "oddsFormat": "american"}, ttl_hours=1)
+                         {"regions": "us", "markets": ",".join(want), "oddsFormat": "american"}, ttl_hours=1,
+                         cache_only=cache_only)
     except RuntimeError as err:
+        if cache_only:
+            return 0
         _MKT["errors"].append(f"{sport} props: {str(err)[:80]}")
         for m in want:
             _MKT["props"][(ev["id"], m)] = {}
@@ -8186,7 +8254,7 @@ def launch_app(share=True):
             if c not in df.columns:
                 df[c] = ""
         save_picks(df[TRACK_COLS])
-        learn_calibration()
+        learn_calibration(force=True)
         return f"✅ Restored {len(df)} picks."
 
     def save_money(bank, maxpct, limit, same):
