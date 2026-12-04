@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.04.2"     # bumped with every update
+VERSION = "2026.12.04.3"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -756,9 +756,10 @@ def backup_zip():
     return out
 
 
-PARALLEL = 8          # downloads at once inside one look-up
-PROP_WORKERS = 4      # props analyzed at the same time in Best bets
-_HTTP_SLOTS = threading.BoundedSemaphore(12)   # never more than 12 downloads at once overall
+_CORES = os.cpu_count() or 2
+PARALLEL = 8 if _CORES <= 2 else 12             # downloads at once inside one look-up
+PROP_WORKERS = int(min(10, max(4, _CORES)))     # props at the same time (4 on 2 cores, 8 on Hugging Face's CPU Upgrade)
+_HTTP_SLOTS = threading.BoundedSemaphore(12 if _CORES <= 2 else 20)   # downloads at once overall
 _LOCK = threading.RLock()                     # protects shared files/tables between threads
 
 
@@ -6414,7 +6415,9 @@ def run_auto_scan(sports=("NBA", "NFL")):
     AUTO_SCAN["state"] = "running"
     b = None
     try:
-        b = best_bets(list(sports), None, "", True, 250, deep=False, strictness="Normal", odds_budget=0)
+        paid = _MKT["credits_left"] is not None and _MKT["credits_left"] >= PAID_PLAN_CREDITS
+        b = best_bets(list(sports), None, "", True, 250, deep=False, strictness="Normal",
+                      odds_budget=AUTO_SCAN_PAID_BUDGET if paid else 0)
         n = (b or {}).get("scan", {}).get("props_checked", 0) if isinstance(b, dict) else 0
         AUTO_SCAN.update(state="done",
                          last=f"{pd.Timestamp.now(tz='America/Chicago').strftime('%-I:%M %p')} · {n} props logged")
@@ -6509,6 +6512,9 @@ BOOK_WEIGHT = 0.50        # share of a prop's final chance given to the sportsbo
 BOOK_WEIGHT_ONE = 0.30    # ... when only one book has it
 PP_WEIGHT = 0.20          # share given to a PrizePicks line when no sportsbook has the prop
 ODDS_CREDITS_PER_RUN = 10 # default prop budget per Best bets run (change in Settings)
+PAID_PLAN_CREDITS = 3000  # with this many credits left (a paid plan), scans check far more props:
+PAID_BUDGET_PER_RUN = 150 # ... up to this many credits per scan, every candidate at 52%+
+AUTO_SCAN_PAID_BUDGET = 60  # and the automatic scans buy odds too (free plan: they never do)
 
 PP_LEAGUE = {"NBA": 7, "NFL": 9, "CFB": 15, "CBB": 20}
 PP_STAT_MAP = {
@@ -7222,12 +7228,15 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                 pass
         budget = int(get_settings().get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN) \
             if odds_budget is None else int(odds_budget)
+        rich = _MKT["credits_left"] is not None and _MKT["credits_left"] >= PAID_PLAN_CREDITS
+        if rich and odds_budget is None:
+            budget = max(budget, PAID_BUDGET_PER_RUN)      # a paid plan: check nearly everything
         if _MKT["credits_left"] is not None:            # keep a small reserve for game lines
             budget = max(0, min(budget, _MKT["credits_left"] - ODDS_RESERVE))
         if _MKT.get("out"):
             budget = 0
         strong = sorted((ix for ix, r in enumerate(outcomes) if isinstance(r, dict) and not r.get("skip")
-                         and r["prob"] >= 0.55 and not (r.get("market") or {}).get("n_books")
+                         and r["prob"] >= (0.52 if rich else 0.55) and not (r.get("market") or {}).get("n_books")
                          and r["stat"] in ODDS_MARKET.get(r["sport"], {})),
                         key=lambda ix: -outcomes[ix]["prob"])
         groups = {}
