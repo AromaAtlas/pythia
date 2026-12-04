@@ -831,6 +831,31 @@ def _get_json(url, params=None, headers=None, ttl_hours=6, tries=3):
     return data
 
 
+_NAME_CACHE = {}
+
+
+def _name_hits(names, name):
+    """Plain-Python version of _name_match for short lists (much faster than pandas on a few
+    names, and it's called thousands of times in a scan). Same rule: exact first, else
+    last name + first initial."""
+    key = (tuple(names), name)
+    hit = _NAME_CACHE.get(key)
+    if hit is not None:
+        return hit
+    n = name.lower().replace(".", "")
+    low = [str(x).lower().replace(".", "") for x in names]
+    exact = [x == n for x in low]
+    if any(exact):
+        hit = exact
+    else:
+        parts = n.split() or [""]
+        hit = [parts[-1] in x and x.startswith(parts[0][:1]) for x in low]
+    if len(_NAME_CACHE) > 200000:
+        _NAME_CACHE.clear()
+    _NAME_CACHE[key] = hit
+    return hit
+
+
 def _name_match(series, name):
     s = series.astype(str).str.lower().str.replace(".", "", regex=False)
     n = name.lower().replace(".", "")
@@ -1065,12 +1090,11 @@ def _latest_nba_report_url():
         for nm in names:
             url = base + nm + ".pdf"
             try:
-                with _HTTP_SLOTS:
-                    r = requests.head(url, timeout=8, allow_redirects=True)
+                r = requests.head(url, timeout=4, allow_redirects=True)
                 if r.status_code == 200:
                     return url, t
             except Exception:  # noqa: BLE001
-                pass
+                return None, None        # the site isn't answering at all — don't keep trying
         t -= pd.Timedelta(minutes=15)
     return None, None
 
@@ -1103,11 +1127,38 @@ def parse_nba_injury_text(text):
     return pd.DataFrame(rows, columns=["team", "player", "status", "reason"])
 
 
+_FETCHING = {}
+_FETCH_LOCK = threading.Lock()
+
+
+def _claim(key):
+    """True if this thread should fetch `key`; False if another thread already is."""
+    with _FETCH_LOCK:
+        if _FETCHING.get(key):
+            return False
+        _FETCHING[key] = True
+        return True
+
+
+def _release(key):
+    with _FETCH_LOCK:
+        _FETCHING.pop(key, None)
+
+
 def nba_official_injuries():
     """Newest official NBA injury report as a table (cached 15 min). Empty if unreachable."""
     t0, df, _ = _OFFICIAL["nba"]
     if df is not None and time.time() - t0 < 900:
         return df
+    if not _claim("nba_inj"):
+        return df if df is not None else pd.DataFrame(columns=["team", "player", "status", "reason"])
+    try:
+        return _nba_official_injuries()
+    finally:
+        _release("nba_inj")
+
+
+def _nba_official_injuries():
     out = pd.DataFrame(columns=["team", "player", "status", "reason"])
     when = ""
     try:
@@ -1536,6 +1587,15 @@ def torvik_ratings(year=None):
     k = ("torvik", year)
     if k in _EXT and time.time() - _EXT[k][0] < 6 * 3600:
         return _EXT[k][1]
+    if not _claim(k):
+        return _EXT.get(k, (0, {}))[1]
+    try:
+        return _torvik_fetch(year, k)
+    finally:
+        _release(k)
+
+
+def _torvik_fetch(year, k):
     out = {}
     try:
         import io as _io
@@ -1679,7 +1739,17 @@ def ref_table():
 
 
 def tonight_crew(g):
-    """Tonight's officials for an NBA game: ESPN's game page first, then the NBA's assignments page."""
+    """Tonight's officials for an NBA game: ESPN's game page first, then the NBA's assignments page.
+    Remembered per game for 30 minutes (found or not) so a scan asks once per game, not per prop."""
+    ck = ("crew", g["id"])
+    if ck in _EXT and time.time() - _EXT[ck][0] < 1800:
+        return _EXT[ck][1]
+    crew = _tonight_crew(g)
+    _EXT[ck] = (time.time(), crew)
+    return crew
+
+
+def _tonight_crew(g):
     names = []
     try:
         summ = _get_json(f"{_espn_base('NBA')}/summary", {"event": g["id"]}, ttl_hours=1)
@@ -1693,8 +1763,9 @@ def tonight_crew(g):
         import requests
         k = ("ref_page", str(_day().date()))
         if k not in _EXT or time.time() - _EXT[k][0] > 3600:
+            _EXT[k] = (time.time(), "")          # remember a failure too — don't retry every prop
             with _HTTP_SLOTS:
-                r = requests.get("https://official.nba.com/referee-assignments/", timeout=20,
+                r = requests.get("https://official.nba.com/referee-assignments/", timeout=10,
                                  headers={"User-Agent": "Mozilla/5.0"})
             _EXT[k] = (time.time(), r.text if r.ok else "")
         html = _EXT[k][1]
@@ -2716,8 +2787,8 @@ def _find_nba_team(player):
                 found.append((t, p.get("displayName", "")))
     if not found:
         return None
-    hits = _name_match(pd.Series([n for _, n in found]), player)
-    return found[int(np.flatnonzero(hits.values)[0])][0] if hits.any() else None
+    hits = _name_hits([n for _, n in found], player)
+    return found[hits.index(True)][0] if any(hits) else None
 
 
 def nba_player_list():
@@ -2765,10 +2836,10 @@ def load_basketball(sport, player, stat, team=None, date=None):
             if not box:
                 continue
             lineups[g.id] = [r["name"] for r in box if not r["dnp"] and _bb_values(r)["MIN"] > 0]
-            hit = _name_match(pd.Series([r["name"] for r in box]), player)
-            if not hit.any():
+            hit = _name_hits([r["name"] for r in box], player)
+            if not any(hit):
                 continue
-            r = box[int(np.flatnonzero(hit.values)[0])]
+            r = box[hit.index(True)]
             v = _bb_values(r)
             if r["dnp"] or v["MIN"] <= 0:
                 continue
@@ -2786,7 +2857,7 @@ def load_basketball(sport, player, stat, team=None, date=None):
 
     def played_keys(name):
         return {gid for gid, names in lineups.items()
-                if len(names) and _name_match(pd.Series(names), name).any()}
+                if len(names) and any(_name_hits(names, name))}
 
     def opp_now(opp_team, query):
         tid = opp_team["id"] if opp_team else (espn_team(sport, query) or {}).get("id")
@@ -2980,7 +3051,7 @@ def load_cfb(player, stat, team=None, date=None):
                 for cat in mine[0].get("categories", []):
                     for typ in cat.get("types", []):
                         for a in typ.get("athletes", []):
-                            if not _name_match(pd.Series([a.get("name", "")]), player).iloc[0]:
+                            if not _name_hits([a.get("name", "")], player)[0]:
                                 continue
                             found = True
                             label = (cat.get("name"), typ.get("name"))
@@ -3317,7 +3388,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     adj = []
     outs = list(teammates_out) if teammates_out else (
         inj_team[inj_team["status"].str.lower().isin(["out", "doubtful"])]["player"].tolist() if len(inj_team) else [])
-    outs = [o for o in outs if not _name_match(pd.Series([o]), player).iloc[0]]
+    outs = [o for o in outs if not _name_hits([o], player)[0]]
     tm_detail, tm_f = [], 1.0
     for name in outs[:6]:
         try:
@@ -6305,7 +6376,7 @@ def self_test(sport="NBA"):
 # ----- automatic prop scans: twice a day the app checks Underdog's board on its own (no
 # sportsbook credits spent), so every prop gets logged and graded the next day — the props
 # side keeps learning even on days you don't open it or don't bet.
-AUTO_SCAN_HOURS = (10, 16)      # Central time; one scan after each of these hours
+AUTO_SCAN_HOURS = (10, 15)      # Central time; the 3 PM one warms everything up for a 4 PM scan
 AUTO_SCAN = {"state": "", "last": "", "thread": None, "busy": 0}
 
 
@@ -6357,6 +6428,8 @@ def run_auto_scan(sports=("NBA", "NFL")):
 
 
 GRADE_EVERY_HOURS = 2
+_RECENT = {}             # props worked out recently: reused by the next scan if nothing changed
+RECENT_MINUTES = 45
 _GRADER = {"thread": None, "last": ""}
 
 
@@ -7061,10 +7134,37 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
     prop_recs, prop_near, skipped = [], [], []
     todo = uniq if not max_props else uniq[:max_props]
 
-    def run_one(c):
+    def run_fresh(c):
         return analyze(c["sport"], c["player"], c["stat"], float(c["line"]), team=c.get("team") or None,
                        game_date=c.get("game_date"), opponent=c.get("opponent"),
                        show_backtest=False, quiet=True)
+
+    inj_sig = {}
+
+    def injury_signature(sport_):
+        if sport_ not in inj_sig:
+            try:
+                t_ = espn_injuries(sport_)
+                inj_sig[sport_] = hashlib.md5(
+                    t_[["player", "status"]].astype(str).to_csv(index=False).encode()).hexdigest()
+            except Exception:  # noqa: BLE001
+                inj_sig[sport_] = str(time.time())       # unknown → never reuse
+        return inj_sig[sport_]
+
+    def run_one(c):
+        """Reuse a prop worked out in the last 45 minutes (e.g. by the 3 PM auto-scan) when
+        nothing on that sport's injury report has changed since — same numbers, instant."""
+        key = (c["sport"], _norm_name(c["player"]), c["stat"], float(c["line"]), str(c.get("game_date") or ""),
+               str(_day().date()), round(CALIBRATION, 4), injury_signature(c["sport"]))
+        hit = _RECENT.get(key)
+        if hit and time.time() - hit[0] < RECENT_MINUTES * 60:
+            return dict(hit[1])
+        r_ = run_fresh(c)
+        _RECENT[key] = (time.time(), r_)
+        if len(_RECENT) > 5000:
+            for k_ in sorted(_RECENT, key=lambda k__: _RECENT[k__][0])[:1000]:
+                _RECENT.pop(k_, None)
+        return r_
     # analyze several props at once; results keep their order
     from concurrent.futures import ThreadPoolExecutor
     outcomes = [None] * len(todo)
@@ -7149,7 +7249,7 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                 mv = market_view(r["sport"], r["player"], r["stat"], r["line"], r["spread"], r.get("team_name"))
                 if mv and mv["n_books"]:
                     try:
-                        outcomes[ix] = run_one(todo[ix])
+                        outcomes[ix] = run_fresh(todo[ix])
                     except Exception:  # noqa: BLE001
                         pass
         left = _MKT["credits_left"]
