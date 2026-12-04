@@ -8,6 +8,9 @@ WHAT IT DOES   (run it and use the app — cards and charts, works on a phone)
   Player prop      one prop as a card: verdict, last-10 chart vs the line,
                    how the number was built, reasons for/against, nearby lines
   Build an entry   rank your picks, best power/flex entry, save the entry
+  🎟️ Slips         tick bets in Best bets → one 2-, 3-, 4-, 5- and 6-pick slip, games spread
+                   out (one bad game can't sink the night), repeats avoided and flagged;
+                   the pre-game check re-checks them and rebuilds if something changed
   Game picks       every game ranked, or one game in full detail
   My picks         record, hit rate, profit/ROI, bankroll chart, success by
                    sport/stat/side/confidence, WHICH FACTORS ACTUALLY WORK,
@@ -125,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.03.7"     # bumped with every update
+VERSION = "2026.12.04.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3900,7 +3903,20 @@ _REC_STATS = {"REC", "REC_YDS", "TARGETS", "REC_TD", "RUSH_REC_YDS"}
 def leg_correlation(a, b):
     """Correlation between two legs' stat outcomes (direction handled separately)."""
     ga, gb = a.get("game_id"), b.get("game_id")
-    if not ga or not gb or ga != gb or a.get("player") == b.get("player"):
+    if not ga or not gb or str(ga) != str(gb):
+        return 0.0, ""
+    ta, tb = a.get("kind") == "team", b.get("kind") == "team"
+    if ta or tb:                                   # game picks (spread / to win / total)
+        if ta and tb:
+            if a["stat"] in ("SPREAD", "ML") and b["stat"] in ("SPREAD", "ML"):
+                # covering the spread almost always means winning: one bet in two pieces
+                return (0.8, "same team") if a["pick"] == b["pick"] else (-0.8, "opposite teams")
+            return 0.0, ""
+        t_, p_ = (a, b) if ta else (b, a)
+        if t_["stat"] == "TOTAL" and p_["stat"] in _SCORE_STATS | _PASS_STATS | _REC_STATS:
+            return 0.15, "game total"
+        return 0.0, ""
+    if a.get("player") == b.get("player"):
         return 0.0, ""
     same_team = bool(a.get("my_team")) and a.get("my_team") == b.get("my_team")
     sa, sb = a["stat"], b["stat"]
@@ -3915,6 +3931,8 @@ def leg_correlation(a, b):
     else:
         if sa in _SCORE_STATS and sb in _SCORE_STATS:
             prior = 0.08
+        elif sa in ("REB", "RA") and sb in ("REB", "RA"):
+            prior = 0.10        # a game full of misses gives BOTH teams' rebounders more boards
         elif (sa in _PASS_STATS | _REC_STATS) and (sb in _PASS_STATS | _REC_STATS):
             prior = 0.12
     rho, how = prior, "typical"
@@ -4117,6 +4135,7 @@ TRACK_COLS = ["id", "logged", "kind", "source", "entry_id", "sport", "player", "
 ENTRY_COLS = ["entry_id", "logged", "game_date", "n", "type", "stake", "payout", "legs",
               "status", "returned", "profit"]
 _LAST = {"prop": None, "slate": [], "game": None, "best": None, "entries": None, "entry_check": None,
+         "ladder": None,
          "backtest": None, "pregame": None}
 MIN_PICKS_TO_LEARN = 30
 
@@ -4212,11 +4231,8 @@ def _add_pick(row):
     return row["id"], True
 
 
-def log_pick(r, source="me", entry_id=""):
-    """Save one analyze() result."""
-    if not r:
-        return "Nothing to save — run a pick first."
-    pid, new = _add_pick({
+def _prop_row(r, source="me", entry_id=""):
+    return {
         "kind": "prop", "source": source, "entry_id": entry_id, "sport": r["sport"], "player": r["player"],
         "stat": r["stat"], "line": r["line"], "pick": r["pick"], "mult": r.get("mult", 1),
         "prob": round(r["prob"], 4), "raw_prob": round(r.get("raw_prob", r["prob"]), 4),
@@ -4226,10 +4242,33 @@ def log_pick(r, source="me", entry_id=""):
                                "mkt=" + ("books" if (r.get("market") or {}).get("n_books")
                                          else "pp" if r.get("market") else "none")]),
         "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
-        "game_id": r.get("game_id") or "", "status": r.get("status", "")})
+        "game_id": r.get("game_id") or "", "status": r.get("status", "")}
+
+
+def _team_row(l, source="me", entry_id=""):
+    """A game-pick leg (from team_leg) as a picks.csv row."""
+    return {"kind": "team", "source": source, "entry_id": entry_id, "sport": l["sport"], "player": l["player"],
+            "stat": l["stat"], "line": l["line"], "pick": l["pick"], "mult": 1,
+            "prob": round(l["prob"], 4), "raw_prob": round(_uncalibrate(l["prob"]), 4),
+            "projection": round(float(l.get("projection", float("nan"))), 2), "agree": l.get("agree", ""),
+            "team": l.get("team", ""), "opponent": l.get("opponent", ""), "game_date": l["game_date"],
+            "game_id": l.get("game_id") or ""}
+
+
+def _save_leg(l, source="me", entry_id=""):
+    """Save one leg (prop or game pick). Returns (pick id, is_new)."""
+    return _add_pick(_team_row(l, source, entry_id) if l.get("kind") == "team" else _prop_row(l, source, entry_id))
+
+
+def log_pick(r, source="me", entry_id=""):
+    """Save one analyze() result."""
+    if not r:
+        return "Nothing to save — run a pick first."
+    pid, new = _save_leg(r, source, entry_id)
     tag = "" if source == "me" else " (model pick)"
+    what = r.get("label") or f"{r['pick']} {r['line']} {r['stat']}"
     return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + \
-        f"{r['player']} {r['pick']} {r['line']} {r['stat']} ({r['game_date']}){tag}"
+        f"{r['player']} {what} ({r['game_date']}){tag}"
 
 
 def log_team_bet(sport, ga, bet, source="me"):
@@ -4657,26 +4696,29 @@ def import_ticket(text, sport="NBA", date=None, entry_type="power", stake=0.0, p
 @_locked
 def log_entry(legs, entry_type="power", stake=0.0, payout=None):
     """Save an Underdog entry: every leg goes into picks.csv linked to the entry."""
+    return _log_entry(legs, entry_type, stake, payout)[0]
+
+
+@_locked
+def _log_entry(legs, entry_type="power", stake=0.0, payout=None):
+    """Returns (message, entry id or None, ids of picks this created)."""
     legs = [l for l in legs if l]
     if len(legs) < 2:
-        return "An entry needs at least 2 legs — rank your picks first."
+        return "An entry needs at least 2 legs — rank your picks first.", None, []
     if len(legs) > MAX_LEGS:
-        return f"Max {MAX_LEGS} legs."
+        return f"Max {MAX_LEGS} legs.", None, []
     if entry_type.lower() == "flex" and len(legs) < 3:
-        return "Flex entries need at least 3 legs on Underdog."
+        return "Flex entries need at least 3 legs on Underdog.", None, []
     ents = load_entries()
     eid = _next_id(ents, "entry_id")
-    ids = []
+    ids, new_ids = [], []
     for l in legs:
-        log_pick(l, source="me", entry_id=eid)
-        df = load_picks()
-        hit = df[(df["source"] == "me") & (df["player"] == l["player"]) & (df["stat"] == l["stat"])
-                 & (df["line"].astype(str) == str(l["line"])) & (df["game_date"] == l["game_date"])]
-        ids.append(str(hit["id"].iloc[-1]))
+        pid, new = _save_leg(l, "me", eid)
+        ids.append(str(pid))
+        if new:
+            new_ids.append(str(pid))
     n = len(legs)
     entry_type = entry_type.lower()
-    if entry_type == "flex" and len(legs) < 3:
-        return "Flex entries need at least 3 legs on Underdog."
     pay = float(payout) if payout else (POWER_PAYOUTS.get(n) if entry_type == "power"
                                         else FLEX_PAYOUTS.get(n, {}).get(n))
     row = {"entry_id": eid, "logged": str(_day().date()), "game_date": min(l["game_date"] for l in legs),
@@ -4684,7 +4726,8 @@ def log_entry(legs, entry_type="power", stake=0.0, payout=None):
            "legs": ";".join(ids), "status": "pending", "returned": "", "profit": ""}
     ents = pd.concat([ents, pd.DataFrame([{k: str(v) for k, v in row.items()}])], ignore_index=True)
     save_entries(ents)
-    return f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win {pay or '?'}x (legs #{', #'.join(ids)})"
+    return (f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win {pay or '?'}x "
+            f"(legs #{', #'.join(ids)})", eid, new_ids)
 
 
 @_locked
@@ -5007,6 +5050,362 @@ try:
     learn_calibration()   # pick up what past results taught it
 except Exception:  # noqa: BLE001
     pass
+
+
+# ======================================================= SLIP LADDER =====
+# From the bets you tick, build one 2-, 3-, 4-, 5- and 6-pick slip. The rules keep one bad
+# game from sinking the whole night (Cavs–Bulls, Dec 3: seven legs, three slips, all gone):
+#   * a game shows up in at most LADDER_GAME_CAP slips
+#   * a pick CAN repeat in another slip, but it tries hard not to: every time a pick is already
+#     used, that combo's score is multiplied by LADDER_REPEAT_PENALTY — so a repeat only wins when
+#     the fresh options are clearly worse. Repeats are listed with a warning.
+#   * inside a slip, two legs from the same game only when they help each other (a stack,
+#     e.g. a team's spread + to win); otherwise one leg per game
+#   * the strongest picks go in the smallest slips; each slip takes the combo with the best
+#     chance of ALL its legs hitting
+# If there aren't enough different games, the caps loosen one step at a time and the slip says so.
+# The ladder is saved for the day so the pre-game check can re-check every leg and rebuild it.
+
+LADDER_SIZES = (2, 3, 4, 5, 6)
+LADDER_GAME_CAP = 2
+LADDER_REPEAT_PENALTY = 0.80   # 0.80 = a repeat has to be 25% likelier to hit to beat a fresh combo
+LADDER_POOL = 18          # the strongest ticked picks it considers (more = slower, rarely better)
+LADDER_SIMS = 20000
+
+_STAT_WORDS = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists", "3PM": "3-Pointers Made",
+               "PRA": "Pts + Rebs + Asts", "PR": "Points + Rebounds", "PA": "Points + Assists",
+               "RA": "Rebounds + Assists", "STL": "Steals", "BLK": "Blocks", "TOV": "Turnovers",
+               "STOCKS": "Blocks + Steals", "PASS_YDS": "Passing Yards", "PASS_TD": "Passing TDs",
+               "PASS_ATT": "Passing Attempts", "COMP": "Completions", "INT": "Interceptions",
+               "RUSH_YDS": "Rushing Yards", "RUSH_ATT": "Rushing Attempts", "REC_YDS": "Receiving Yards",
+               "REC": "Receptions", "RUSH_REC_YDS": "Rush + Rec Yards", "PASS_RUSH_YDS": "Pass + Rush Yards"}
+
+
+def team_leg(sport, ga, bet):
+    """A game pick (spread / to win / total) shaped like a prop leg so it can go in a slip."""
+    g = ga["game"]
+    gday = pd.Timestamp(g["date"]).tz_localize("UTC").tz_convert("America/New_York").tz_localize(None).normalize()
+    return {"kind": "team", "sport": sport, "player": f"{ga['away']} @ {ga['home']}", "stat": bet["market"],
+            "line": float(bet["line"]), "pick": bet["pick"], "prob": float(bet["prob"]), "mult": 1.0,
+            "label": bet["label"], "game_id": str(g["id"]), "game_date": str(gday.date()),
+            "game_start": str(g.get("date") or ""), "my_team": bet["pick"] if bet["market"] != "TOTAL" else "",
+            "team": ga["home"], "opponent": ga["away"], "status": "",
+            "projection": float(ga["model"]["margin"] if bet["market"] != "TOTAL" else ga["model"]["total"]),
+            "agree": sum(1 for t, _ in ga["reasons"] if t == bet["pick"])}
+
+
+def _leg_key(l):
+    return "|".join(str(x) for x in (l.get("kind", "prop"), l["sport"], l["player"], l["stat"],
+                                     f"{float(l['line']):g}", l["pick"], l.get("game_date", "")))
+
+
+def _leg_text(l):
+    """How the leg reads on Underdog (prop lines also paste straight into 'Add a ticket')."""
+    if l.get("kind") == "team":
+        if l["stat"] == "ML":
+            return f"{l['pick']} to win — {l['player']}"
+        if l["stat"] == "SPREAD":
+            return f"{l['pick']} {float(l['line']):+g} spread — {l['player']}"
+        return f"{'Over' if l['pick'] == 'OVER' else 'Under'} {float(l['line']):g} total points — {l['player']}"
+    side = "Higher" if l["pick"] == "OVER" else "Lower"
+    return f"{l['player']} {side} {float(l['line']):g} {_STAT_WORDS.get(l['stat'], l['stat'])}"
+
+
+def _leg_game(l):
+    """Readable name of the game a leg belongs to."""
+    if l.get("kind") == "team":
+        return l["player"]
+    me, op = str(l.get("my_team") or "").upper(), str(l.get("opponent") or "").upper()
+    if me and op and op != "NONE":
+        return f"{me} vs {op}" if l.get("home") else f"{me} @ {op}"
+    return me or l["player"]
+
+
+def _compact_leg(l):
+    """What the ladder file keeps of a leg (enough to save it, or re-check it before games)."""
+    keep = ("kind", "sport", "player", "stat", "line", "pick", "prob", "raw_prob", "mult", "label", "game_id",
+            "game_date", "game_start", "my_team", "team", "opponent", "home", "status", "projection", "agree",
+            "against")
+    out = {}
+    for k in keep:
+        v = l.get(k)
+        if v is None:
+            continue
+        if isinstance(v, (np.floating, np.integer)):
+            v = v.item()
+        if isinstance(v, float) and math.isnan(v):
+            continue
+        out[k] = v
+    out["key"] = _leg_key(l)
+    return out
+
+
+def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
+    """One slip of each size from your picks. Returns a dict with slips, game use and notes."""
+    st = get_settings()
+    game_cap = int(game_cap or st.get("ladder_game_cap") or LADDER_GAME_CAP)
+    notes, seen, pool = [], set(), []
+    for l in sorted([l for l in legs if l and not l.get("skip")], key=lambda l: -float(l["prob"])):
+        k = _leg_key(l)
+        if k in seen:
+            continue
+        seen.add(k)
+        if _started(l.get("game_start")):
+            notes.append(f"Left out {_leg_text(l)} — that game already started.")
+            continue
+        pool.append(l)
+    if len(pool) > LADDER_POOL:
+        notes.append(f"Used your {LADDER_POOL} strongest picks; the other {len(pool) - LADDER_POOL} "
+                     "weren't needed.")
+        pool = pool[:LADDER_POOL]
+    res = {"slips": [], "notes": notes, "pool": pool, "game_cap": game_cap,
+           "built": str(pd.Timestamp.now(tz="America/Chicago").strftime("%-I:%M %p CT"))}
+    if len(pool) < 2:
+        notes.append("Tick at least 2 bets to build slips.")
+        return res
+    L = len(pool)
+    hits, links = joint_hits(pool, n=LADDER_SIMS)
+    rho = {}
+    for i, j, r_, how in links:
+        rho[(i, j)] = rho[(j, i)] = (r_, how)
+    gid = [str(l.get("game_id") or f"solo{i}") for i, l in enumerate(pool)]
+    who = [("t", gid[i], l["stat"]) if l.get("kind") == "team" else ("p", l["sport"], l["player"])
+           for i, l in enumerate(pool)]
+    probs = np.array([float(l["prob"]) for l in pool])
+
+    def ok(idx):
+        if len({who[i] for i in idx}) < len(idx):
+            return False
+        by_g = {}
+        for i in idx:
+            by_g.setdefault(gid[i], []).append(i)
+        for grp in by_g.values():
+            if len(grp) > 2:
+                return False
+            if len(grp) == 2 and rho.get((grp[0], grp[1]), (0, ""))[0] < STACK_MIN:
+                return False          # same game but they don't help each other → one leg per game
+        return True
+
+    def linked(idx):
+        return any((a, b) in rho for a, b in itertools.combinations(idx, 2))
+
+    def chance(idx):
+        if linked(idx):
+            return float(hits[:, list(idx)].all(axis=1).mean())
+        return float(np.prod(probs[list(idx)]))
+
+    use_pick, use_game = [0] * L, {}
+    for n in sizes:
+        if n > L:
+            notes.append(f"No {n}-pick slip — you ticked {L} bet(s). Tick more to fill it.")
+            continue
+        gc, best = game_cap, None
+        while True:
+            elig = [i for i in range(L) if use_game.get(gid[i], 0) < gc]
+            for combo in itertools.combinations(elig, n):
+                if not ok(combo):
+                    continue
+                score = chance(combo) * LADDER_REPEAT_PENALTY ** sum(use_pick[i] for i in combo)
+                if best is None or score > best[0]:
+                    best = (score, combo)
+            if best or gc >= len(sizes):
+                break
+            gc += 1                     # not enough different games: let a game into one more slip
+        if not best:
+            notes.append(f"Couldn't build a {n}-pick slip — not enough different games in your picks.")
+            continue
+        combo = list(best[1])
+        for i in combo:
+            use_pick[i] += 1
+        for g_ in {gid[i] for i in combo}:
+            use_game[g_] = use_game.get(g_, 0) + 1
+        loosened = [f"not enough different games, so a game could be in {gc} slips"] if gc > game_cap else []
+        res["slips"].append(_slip_info(pool, combo, hits, rho, loosened))
+    res["games"] = sorted(((_leg_game(pool[next(i for i in range(L) if gid[i] == g_)]), c)
+                           for g_, c in use_game.items()), key=lambda x: -x[1])
+    res["repeats"] = [(_leg_text(pool[i]), use_pick[i]) for i in range(L) if use_pick[i] > 1]
+    if res["slips"] and bankroll_now() <= 0:
+        notes.append("Set your bankroll in Settings to get a suggested stake on each slip.")
+    _LAST["ladder"] = res
+    return res
+
+
+def _slip_info(pool, combo, hits, rho, loosened=()):
+    n = len(combo)
+    legs = [pool[i] for i in combo]
+    if any((a, b) in rho for a, b in itertools.combinations(combo, 2)):
+        dist = _dist_from_hits(hits, combo)
+    else:
+        dist = _hit_distribution([float(l["prob"]) for l in legs])
+    p_all = float(dist[n])
+    boost = float(np.prod([float(l.get("mult", 1) or 1) for l in legs]))
+    pay = POWER_PAYOUTS.get(n, 0) * boost
+    ev = p_all * pay - 1
+    kelly = max(0.0, (p_all * pay - 1) / (pay - 1)) if pay > 1 else 0.0
+    stake = suggest_stake(kelly) if ev > 0 else None
+    stacks = []
+    for a, b in itertools.combinations(combo, 2):
+        if (a, b) not in rho:
+            continue
+        txt = f"{_leg_text(pool[a])} + {_leg_text(pool[b])} ({rho[(a, b)][1]})"
+        if pool[a].get("kind") == "team" and pool[b].get("kind") == "team":
+            txt += (" — Underdog usually pays less when you pair these, so check that its payout beats the "
+                    "'worth it' number above")
+        stacks.append(txt)
+    return {"n": n, "legs": legs, "p_all": p_all, "miss1": float(dist[n - 1]) if n >= 2 else None,
+            "pay": pay, "ev": ev, "fair": (1 / p_all) if p_all > 0 else float("inf"), "stake": stake,
+            "stacks": stacks, "loosened": list(loosened),
+            "games": len({str(l.get("game_id") or l["player"]) for l in legs})}
+
+
+def ladder_text(res):
+    """Plain text of the slips — easy to read off while building them on Underdog."""
+    if not res or not res.get("slips"):
+        return ""
+    out = []
+    for s in res["slips"]:
+        out.append(f"{s['n']}-PICK  (all hit {s['p_all']:.0%} · needs {s['fair']:.1f}x+)")
+        out += [f"  {_leg_text(l)}" for l in s["legs"]]
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def save_ladder_store(res, entry_ids=None, new_pick_ids=None, keep_entries=False):
+    """Remember today's ladder (its picks and slips) so the pre-game check can rebuild it."""
+    if not res or not res.get("slips"):
+        return
+    old = _load_store("ladder.json", {})
+    day = min(l["game_date"] for s in res["slips"] for l in s["legs"])
+    obj = {"date": day, "built": res.get("built", ""), "game_cap": res["game_cap"],
+           "legs": [_compact_leg(l) for l in res["pool"]],
+           "slips": [[_leg_key(l) for l in s["legs"]] for s in res["slips"]],
+           "entry_ids": [], "new_pick_ids": []}
+    if keep_entries and old.get("date") == day:
+        obj["entry_ids"], obj["new_pick_ids"] = old.get("entry_ids", []), old.get("new_pick_ids", [])
+    if entry_ids is not None:
+        obj["entry_ids"], obj["new_pick_ids"] = list(entry_ids), list(new_pick_ids or [])
+    _save_store("ladder.json", obj)
+
+
+@_locked
+def _drop_entries(eids, pick_ids):
+    """Remove still-pending entries (and only the picks they created that nothing else uses)."""
+    eids = {str(e) for e in eids}
+    ents = load_entries()
+    drop = ents[ents["entry_id"].astype(str).isin(eids) & (ents["status"] == "pending")]
+    if drop.empty:
+        return []
+    keep = ents.drop(drop.index)
+    still = {i for x in keep["legs"] for i in str(x).split(";") if i}
+    gone = {str(i) for i in pick_ids} - still
+    df = load_picks()
+    mask = df["id"].astype(str).isin(gone) & (df["result"].astype(str).str.strip() == "") & (df["source"] == "me")
+    save_picks(df[~mask])
+    save_entries(keep)
+    return list(drop["entry_id"].astype(str))
+
+
+def save_ladder(res, stake=10.0, replace=True, use_suggested=False):
+    """Save every slip as an Underdog entry (power). replace=True swaps out the ladder you saved
+    earlier today, if those slips are still pending."""
+    if not res or not res.get("slips"):
+        return "Build your slips first."
+    msgs = []
+    old = _load_store("ladder.json", {})
+    day = min(l["game_date"] for s in res["slips"] for l in s["legs"])
+    if replace and old.get("date") == day and old.get("entry_ids"):
+        gone = _drop_entries(old["entry_ids"], old.get("new_pick_ids", []))
+        if gone:
+            msgs.append(f"Replaced your earlier slips (entries #{', #'.join(gone)}).")
+    eids, new_ids = [], []
+    for s in res["slips"]:
+        amt = float(stake or 0)
+        if use_suggested:
+            amt = s["stake"][0] if s.get("stake") else 0.0
+        msg, eid, nids = _log_entry(s["legs"], "power", amt, s["pay"] or None)
+        msgs.append(msg)
+        if eid is not None:
+            eids.append(str(eid))
+            new_ids += nids
+    save_ladder_store(res, eids, new_ids)
+    save_settings(ladder_stake=float(stake or 0))
+    extra = [f"⚠️ {w}" for w in exposure_warnings(day)]
+    tw = tilt_warning()
+    return "\n\n".join(msgs + extra + ([tw] if tw else []))
+
+
+def rebuild_ladder(date=None, progress=None):
+    """Pre-game: re-check every pick in today's saved ladder (injuries, the model changing its
+    mind, games that started) and build the slips again. Returns (result, changes) or (None, why)."""
+    saved = _load_store("ladder.json", {})
+    day = str(_day(date).date())
+    if not saved.get("legs") or saved.get("date") != day:
+        return None, "No slips built for today yet — build them from ⭐ Best bets first."
+    changes, legs = [], []
+    props = [l for l in saved["legs"] if l.get("kind") != "team"]
+    teams = [l for l in saved["legs"] if l.get("kind") == "team"]
+
+    def recheck(l):
+        return analyze(l["sport"], l["player"], l["stat"], float(l["line"]), team=(l.get("team") or None),
+                       game_date=l["game_date"], show_backtest=False, quiet=True)
+    found = _parallel(recheck, props, workers=PROP_WORKERS) if props else []
+    for l, r2 in zip(props, found):
+        txt = _leg_text(l)
+        if _started(l.get("game_start")):
+            changes.append(("•", f"{txt}: game started — left out"))
+            continue
+        if isinstance(r2, Exception) or not isinstance(r2, dict):
+            changes.append(("warn", f"{txt}: couldn't re-check ({str(r2)[:60]}) — kept the earlier numbers"))
+            legs.append(l)
+            continue
+        p_now = r2["prob"] if r2["pick"] == l["pick"] else 1 - r2["prob"]
+        if str(r2.get("status", "")).lower() in ("out", "doubtful") or r2.get("skip"):
+            changes.append(("bad", f"{txt}: 🚨 {r2.get('verdict') or r2.get('status')} — taken out"))
+            continue
+        if r2["pick"] != l["pick"]:
+            changes.append(("bad", f"{txt}: the model now leans the other way ({r2['prob']:.0%} {r2['pick']}) "
+                                   "— taken out"))
+            continue
+        d = p_now - float(l["prob"])
+        if abs(d) >= 0.03:
+            changes.append(("good" if d > 0 else "warn", f"{txt}: chance {float(l['prob']):.0%} → {p_now:.0%}"))
+        if r2.get("status") and r2["status"] != l.get("status", ""):
+            changes.append(("warn", f"{txt}: now listed {str(r2['status']).upper()}"))
+        legs.append(dict(r2, prob=p_now, pick=l["pick"], mult=l.get("mult", 1)))
+    for l in teams:
+        txt = _leg_text(l)
+        if _started(l.get("game_start")):
+            changes.append(("•", f"{txt}: game started — left out"))
+            continue
+        try:
+            g = next((gg for ev in espn_scoreboard(l["sport"], pd.Timestamp(l["game_date"]))
+                      for gg in [_parse_event(ev)] if gg and str(gg["id"]) == str(l["game_id"])), None)
+            if g is not None and l["stat"] == "SPREAD" and not np.isnan(g["home_spread"]):
+                cur = g["home_spread"] if l["pick"] == _short(g["home"]) else -g["home_spread"]
+                if cur != float(l["line"]):
+                    changes.append(("good" if cur > float(l["line"]) else "warn",
+                                    f"{txt}: spread is now {cur:+g} — use whatever Underdog shows"))
+            elif g is not None and l["stat"] == "TOTAL" and not np.isnan(g["total_line"]) \
+                    and g["total_line"] != float(l["line"]):
+                changes.append(("warn", f"{txt}: total is now {g['total_line']:g}"))
+        except Exception:  # noqa: BLE001
+            pass
+        legs.append(l)
+    res = build_ladder(legs, game_cap=saved.get("game_cap"))
+    old_slips = {len(s): set(s) for s in saved.get("slips", [])}
+    for s in res["slips"]:
+        before = old_slips.get(s["n"])
+        now = {_leg_key(l) for l in s["legs"]}
+        s["new_keys"] = sorted(now - before) if before is not None else []
+        if before is not None and now != before:
+            changes.append(("warn", f"{s['n']}-pick slip changed: " + ", ".join(
+                _leg_text(l) for l in s["legs"] if _leg_key(l) in s["new_keys"]) + " swapped in"))
+    if not any(lv in ("bad", "warn") for lv, _ in changes):
+        changes.append(("good", "Nothing that matters changed — your slips are the same."))
+    res["rebuilt"] = True
+    res["had_saved"] = bool(saved.get("entry_ids"))
+    save_ladder_store(res, keep_entries=True)
+    return res, changes
 
 
 # ====================================================== PRE-GAME CHECK =====
@@ -5408,27 +5807,43 @@ def exposure_warnings(day=None):
     """Too much riding on one player or one game across today's saved entries/picks."""
     day = str(_day(day).date())
     df = load_picks()
-    mine = df[(df["source"] == "me") & (df["game_date"] == day) & (df["kind"] == "prop")]
+    mine = df[(df["source"] == "me") & (df["game_date"] == day)]
     out = []
     if mine.empty:
         return out
     ents = load_entries()
-    ents = ents[ents["game_date"] == day] if len(ents) else ents
+    ents = ents[(ents["game_date"] == day) & (ents["status"] == "pending")] if len(ents) else ents
     if len(ents) >= 2:
-        legs_by_entry = [set(str(x).split(";")) for x in ents["legs"]]
-        id2player = dict(zip(mine["id"].astype(str), mine["player"]))
-        count = {}
-        for legs in legs_by_entry:
-            for pl in {id2player.get(i) for i in legs if id2player.get(i)}:
+        by_id = mine.set_index(mine["id"].astype(str))
+        count, game_legs, game_ents = {}, {}, {}
+        for eid, legs in zip(ents["entry_id"], ents["legs"]):
+            rows = [by_id.loc[i] for i in str(legs).split(";") if i in by_id.index]
+            for pl in {r_["player"] for r_ in rows if r_["kind"] == "prop"}:
                 count[pl] = count.get(pl, 0) + 1
+            for r_ in rows:
+                g_ = str(r_["game_id"] or "")
+                if g_:
+                    game_legs[g_] = game_legs.get(g_, 0) + 1
+                    game_ents.setdefault(g_, set()).add(str(eid))
         for pl, c in count.items():
-            if c >= 3 and c / len(ents) >= 0.5:
-                out.append(f"{pl} is in {c} of your {len(ents)} entries today — if he has a bad night, they all lose.")
-    by_game = mine.groupby("game_id").size()
+            if c >= 2 and c / len(ents) >= 0.4:
+                out.append(f"{pl} is in {c} of your {len(ents)} entries today — one bad night from him "
+                           f"sinks {'both' if c == 2 else 'all ' + str(c)}.")
+        for g_, c in game_legs.items():
+            if len(game_ents[g_]) >= 3 or (c >= 3 and len(game_ents[g_]) >= 2 and c > len(game_ents[g_]) + 1):
+                sub = mine[mine["game_id"].astype(str) == g_]
+                teams = " / ".join(sorted({str(x) for x in pd.concat([sub["team"], sub["opponent"]]) if str(x)}))[:40]
+                names = ", ".join(sub["player"].unique()[:3])
+                out.append(f"{c} legs across {len(game_ents[g_])} entries come from one game"
+                           f"{' (' + teams + ')' if teams else ''}: {names}… — one blowout or cold night "
+                           "and those entries all lose. Try to keep it to about 2.")
+        return out
+    props = mine[mine["kind"] == "prop"]
+    by_game = props.groupby("game_id").size()
     for gid, c in by_game.items():
-        if gid and c >= 4 and c / len(mine) >= 0.5:
-            names = ", ".join(mine[mine["game_id"] == gid]["player"].unique()[:3])
-            out.append(f"{c} of your {len(mine)} picks today are from one game ({names}…) — "
+        if gid and c >= 4 and c / len(props) >= 0.5:
+            names = ", ".join(props[props["game_id"] == gid]["player"].unique()[:3])
+            out.append(f"{c} of your {len(props)} picks today are from one game ({names}…) — "
                        "one blowout or slow pace hits them all.")
     return out
 
@@ -7517,6 +7932,60 @@ def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=Tr
     return h
 
 
+def render_ladder(res, changes=None):
+    """The 2–6 pick slips as cards, plus how spread out they are and any warnings."""
+    if not res:
+        return ""
+    h = '<div class="se">'
+    if changes:
+        h += '<div class="card"><h4>🔁 Re-checked before games' + (f' · {_e(res.get("built", ""))}' if res.get("built") else "") \
+             + '</h4><ul class="why">' + "".join(
+                 f'<li class="{lv if lv != "•" else ""}">{_e(t)}</li>' for lv, t in changes) + "</ul>"
+        if res.get("had_saved"):
+            h += ('<div class="sub">You saved slips earlier. If you haven\'t placed them on Underdog yet, save these '
+                  'instead — they replace the earlier ones in My picks.</div>')
+        h += "</div>"
+    for t in res.get("notes", []):
+        h += f'<div class="banner blue" style="font-weight:500">{_e(t)}</div>'
+    if not res.get("slips"):
+        return h + "</div>"
+    if res.get("repeats"):
+        h += ('<div class="banner amber">⚠️ Repeats: ' + _e("; ".join(f"{t} is in {c} slips" for t, c in res["repeats"]))
+              + ". If that pick misses, every slip it's in loses. Tick a few more bets from other games to "
+                "avoid it.</div>")
+    for s in res["slips"]:
+        good = s["ev"] > 0
+        h += (f'<div class="card"><h4>🎟️ {s["n"]}-pick slip</h4>'
+              f'<span class="chip good"><b>all hit {s["p_all"]:.0%}</b></span>'
+              + (f'<span class="chip">miss by one {s["miss1"]:.0%}</span>' if s["n"] >= 3 and s.get("miss1") is not None else "")
+              + f'<span class="chip">{s["games"]} game{"s" if s["games"] != 1 else ""}</span>'
+              f'<span class="chip {"good" if good else "bad"}">at {s["pay"]:g}x: EV {s["ev"]:+.0%}</span>'
+              + (f'<span class="chip acc">stake ${s["stake"][0]:.2f}</span>' if s.get("stake") else "")
+              + f'<div class="sub">Worth it if Underdog pays more than <b>{s["fair"]:.1f}x</b> '
+              f'(standard power pays {POWER_PAYOUTS.get(s["n"], 0):g}x — Champions/boosted payouts differ).</div>'
+              '<table>')
+        new = set(s.get("new_keys") or [])
+        for l in s["legs"]:
+            tag = ' <span class="chip acc">NEW</span>' if _leg_key(l) in new else ""
+            k = _kick(l.get("game_start"))
+            h += (f'<tr><td><b>{_e(_leg_text(l))}</b>{tag}<div class="sub">{_e(l["sport"])} · {_e(_leg_game(l))}'
+                  f'{" · " + k if k else ""}{" · ⚠️ " + _e(l["status"]) if l.get("status") else ""}</div></td>'
+                  f'<td class="{"good" if float(l["prob"]) >= BREAK_EVEN["2-pick power"] else "warn"}">'
+                  f'{float(l["prob"]):.0%}</td></tr>')
+        h += "</table>"
+        h += "".join(f'<div class="sub">🔗 Stack (helps each other): {_e(x)}</div>' for x in s["stacks"])
+        h += "".join(f'<div class="sub warn">↔ {_e(x)}</div>' for x in s["loosened"])
+        h += "</div>"
+    games = res.get("games") or []
+    if games:
+        h += ('<div class="card"><h4>How spread out your slips are</h4><table><tr><th>Game</th><th>Slips</th></tr>'
+              + "".join(f'<tr><td>{_e(g)}</td><td class="{"warn" if c > res["game_cap"] else ""}">{c}</td></tr>'
+                        for g, c in games)
+              + f'</table><div class="sub">Rule: a game shows up in at most {res["game_cap"]} slips, so one bad game '
+              "can't sink the night. Two legs from one game only go together when they help each other.</div></div>")
+    return h + "</div>"
+
+
 def render_slate():
     legs = _LAST.get("slate") or []
     if not legs:
@@ -7785,6 +8254,35 @@ FAQ = [
          "**📒 My picks** — your record, profit, what's working, and the pre-game check.\n\n"
          "**🧪 Backtest** — how the model would have done this season against real lines.\n\n"
          "**⚙️ Settings** — data check, keys, bankroll, payouts, colors, updates."),
+    ]),
+    ("🎟️ Building your slips (2- to 6-pick)", [
+        ("How do I get my 2-, 3-, 4-, 5- and 6-pick slips?",
+         "1. **⭐ Best bets** → **Find best bets**.\n"
+         "2. Tick the bets you like (props and game picks both work — spreads, to-win, totals).\n"
+         "3. Press **🎟️ Build 2–6 pick slips from ticked bets**. You get one slip of each size.\n"
+         "4. Set your stake per slip and press **💾 Save all slips** so My picks tracks them.\n"
+         "5. About an hour before games: **📒 My picks → ⏱️ Pre-game check**. It re-checks every pick in "
+         "your slips, takes out anyone ruled out (or picks the model flipped on), and builds the slips again. "
+         "Anything swapped in is marked **NEW**. Save again if you haven't placed them yet — it replaces the "
+         "earlier ones."),
+        ("What rules does it follow?",
+         "**Games spread out** — a game shows up in at most 2 slips (change it with the slider). On Dec 3, "
+         "seven legs from Cavs–Bulls sat in three slips and all three lost together; this stops that.\n\n"
+         "**One leg per game inside a slip** — unless two legs help each other (a **stack**, like a team's "
+         "spread + to win: if they cover, they won).\n\n"
+         "**Strongest picks go in the smallest slips**, and each slip takes the combo with the best chance "
+         "of ALL its legs hitting.\n\n"
+         "**Repeats are allowed but avoided** — it only reuses a pick when every fresh option is clearly "
+         "worse, and it warns you in orange when it does."),
+        ("How many bets should I tick?",
+         "All five slips use 20 leg spots. To fill them **without repeats and with games spread out**, tick "
+         "about **12 or more bets from at least 10 different games** (college hoops nights make this easy). "
+         "Tick fewer and it still builds them, but with repeats or games in more slips — it tells you which. "
+         "Tick fewer than 6 and the bigger slips get skipped."),
+        ("What's “needs 4.2x+” on a slip?",
+         "The payout the slip must beat to be worth it, given the chances of its legs. Underdog's Champions "
+         "and boosted payouts aren't the standard ones, so compare this number to what Underdog actually "
+         "shows for that slip."),
     ]),
     ("📖 Words you'll see", [
         ("Line / prop / over / under",
@@ -8191,6 +8689,48 @@ def launch_app(share=True):
             return "No lines posted for this game yet."
         return log_team_bet(last["sport"], last["ga"], max(ok, key=lambda x: x["prob"]), source="me")
 
+    def ticked_legs(chosen):
+        table_ = current_choices()
+        legs = []
+        for label in chosen or []:
+            kind, x = table_.get(label, (None, None))
+            if kind == "prop":
+                legs.append(x)
+            elif kind == "team":
+                legs.append(team_leg(x["sport"], x["ga"], x["bet"]))
+        return legs
+
+    def run_ladder(legs, game_cap, empty_msg):
+        if not legs:
+            return (f'<div class="se"><div class="banner amber">{_e(empty_msg)}</div></div>', "",
+                    gr.update(visible=False))
+        save_settings(ladder_game_cap=int(game_cap or LADDER_GAME_CAP))
+        try:
+            res = build_ladder(legs, game_cap=int(game_cap or LADDER_GAME_CAP))
+        except Exception as err:  # noqa: BLE001
+            log_error("slip builder", err)
+            return err_html(f"Couldn't build slips: {err}"), "", gr.update(visible=False)
+        if res.get("slips"):
+            save_ladder_store(res, keep_entries=True)
+        return render_ladder(res), ladder_text(res), gr.update(visible=bool(res.get("slips")))
+
+    def ladder_from_best(chosen, game_cap):
+        if not _LAST.get("best"):
+            return run_ladder([], game_cap, "Run Best bets first.")
+        return run_ladder(ticked_legs(chosen), game_cap,
+                          "Tick the bets you want in your slips first (at least 2 — 12+ from different games "
+                          "fills all five slips without repeats).")
+
+    def ladder_from_slate(game_cap):
+        return run_ladder(_LAST.get("slate") or [], game_cap, "Press Rank picks first.")
+
+    def save_ladder_btn(stake, replace, suggested):
+        try:
+            return save_ladder(_LAST.get("ladder"), stake or 0, bool(replace), bool(suggested))
+        except Exception as err:  # noqa: BLE001
+            log_error("save slips", err)
+            return f"⚠️ Couldn't save: {str(err)[:200]}"
+
     def save_entry(etype, stake, payout):
         msg = log_entry(_LAST.get("slate") or [], etype, stake or 0, payout or None)
         extra = [f"⚠️ {w}" for w in exposure_warnings()]
@@ -8264,9 +8804,22 @@ def launch_app(share=True):
                 + (f" · daily limit ${st['daily_loss_limit']:,.0f}" if st["daily_loss_limit"] else "")
                 + (" · same-game combos allowed" if st["allow_same_game"] else ""))
 
-    def run_pregame():
+    def run_pregame(progress=gr.Progress()):
+        progress(0, "Re-checking your saved picks…")
         text, rows = _capture(pregame_check, want_result=True)
-        return render_pregame(rows) if isinstance(rows, list) else err_html(text)
+        html_ = render_pregame(rows) if isinstance(rows, list) else err_html(text)
+        saved = _load_store("ladder.json", {})
+        if saved.get("date") != str(_day().date()):
+            return html_, "", gr.update(visible=False)
+        progress(0.5, "Re-checking your slips and building them again…")
+        try:
+            res, changes = rebuild_ladder()
+        except Exception as err:  # noqa: BLE001
+            log_error("rebuild slips", err)
+            return html_ + err_html(f"Couldn't rebuild your slips: {err}"), "", gr.update(visible=False)
+        if res is None:
+            return html_, "", gr.update(visible=False)
+        return html_ + render_ladder(res, changes), ladder_text(res), gr.update(visible=bool(res.get("slips")))
 
     def run_backtest(sport_, last, strict, progress=gr.Progress()):
         progress(0, "Starting…")
@@ -8309,6 +8862,27 @@ def launch_app(share=True):
 
     st0 = get_settings()
     set_accent_js = "(c) => { document.documentElement.style.setProperty('--se-accent', c); return c; }"
+
+    def ladder_save_box():
+        """Stake + save controls for a set of built slips (hidden until there are slips)."""
+        with gr.Column(visible=False) as box:
+            with gr.Accordion("📋 Slips as plain text (to read off while building them on Underdog)", open=False):
+                txt = gr.Code(language=None, lines=14)
+            with gr.Row():
+                stake_ = gr.Number(label="Stake per slip $", value=float(st0.get("ladder_stake") or 10))
+                sugg_ = gr.Checkbox(value=False, label="Use suggested stakes instead",
+                                    info="Quarter-Kelly from your bankroll; $0 on slips the payout doesn't cover")
+                repl_ = gr.Checkbox(value=True, label="Replace the slips I saved earlier today",
+                                    info="Turn off if you already placed the earlier ones on Underdog")
+            save_ = gr.Button("💾 Save all slips as my Underdog entries", variant="primary")
+            msg_ = gr.Markdown()
+        save_.click(save_ladder_btn, [stake_, repl_, sugg_], msg_)
+        return box, txt
+
+    def game_cap_slider():
+        return gr.Slider(1, 4, value=int(st0.get("ladder_game_cap") or LADDER_GAME_CAP), step=1,
+                         label="Most slips one game can be in",
+                         info="2 = one bad game can sink at most 2 of your 5 slips")
 
     with gr.Blocks(**blocks_kw) as demo:
         hero = gr.HTML(hero_html())
@@ -8354,6 +8928,15 @@ def launch_app(share=True):
                     gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
                     saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
                 saveb_msg = gr.Markdown()
+                gr.HTML('<div class="se"><div class="section">🎟️ Build my slips</div><div class="sub">'
+                        "Makes one 2-, 3-, 4-, 5- and 6-pick slip from the bets you ticked — strongest picks in "
+                        "the smallest slips, games spread out, repeats only when there's no good fresh option. "
+                        "The pre-game check (My picks) re-checks them and rebuilds if something changed.</div></div>")
+                with gr.Row():
+                    lcap = game_cap_slider()
+                    lbtn = gr.Button("🎟️ Build 2–6 pick slips from ticked bets", variant="primary")
+                lout = gr.HTML()
+                lbox, ltxt = ladder_save_box()
             with gr.Accordion("Full text", open=False):
                 outb_t = gr.Code(language=None, lines=20)
             gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort],
@@ -8369,6 +8952,7 @@ def launch_app(share=True):
             for comp in (bsort, bteams, bhide):
                 comp.change(refilter, [bsort, bteams, bhide], [outb, bpick])
             saveb.click(save_best_mine, bpick, saveb_msg)
+            lbtn.click(ladder_from_best, [bpick, lcap], [lout, ltxt, lbox])
 
         with gr.Tab("🔎 One prop"):
             gr.HTML(_guide(["Choose the sport, start typing the player, pick the stat.",
@@ -8418,12 +9002,19 @@ def launch_app(share=True):
                 save2 = gr.Button("💾 Save picks")
                 save3 = gr.Button("🎟️ Save as Underdog entry", variant="primary")
             save2_msg = gr.Markdown()
+            with gr.Accordion("🎟️ Build 2–6 pick slips from these picks", open=False):
+                with gr.Row():
+                    ecap = game_cap_slider()
+                    ebtn = gr.Button("🎟️ Build slips (press Rank picks first)")
+                eout = gr.HTML()
+                ebox, etxt = ladder_save_box()
             with gr.Accordion("Full text", open=False):
                 out2_t = gr.Code(language=None, lines=20)
             go2.click(run_slate, [slate_box, entry_pay], [out2, out2_t])
             save2.click(lambda: "\n\n".join(log_pick(l) for l in _LAST["slate"]) or "Rank some picks first.",
                         None, save2_msg)
             save3.click(save_entry, [etype, estake, epay], save2_msg)
+            ebtn.click(ladder_from_slate, ecap, [eout, etxt, ebox])
 
         with gr.Tab("🏟️ Games"):
             gr.HTML(_guide(["Pick a sport and press <b>All games</b> to rank every game by edge.",
@@ -8449,14 +9040,16 @@ def launch_app(share=True):
             save4.click(save_game_bet, None, save4_msg)
 
         with gr.Tab("📒 My picks"):
-            gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news.",
+            gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news — "
+                            "and rebuilds today's 2–6 pick slips if anything changed.",
                             "After games: <b>Grade finished picks</b> fills in results automatically.",
                             "The cards show your record, profit and which kinds of picks actually work."]))
             with gr.Row():
                 grade_btn = gr.Button("Grade finished picks", variant="primary")
-                pre_btn = gr.Button("⏱️ Pre-game check (today's picks)")
+                pre_btn = gr.Button("⏱️ Pre-game check (picks + slips)")
                 refresh_btn = gr.Button("Refresh")
             pre_out = gr.HTML()
+            pbox, ptxt = ladder_save_box()
             with gr.Accordion("📥 Add a ticket you already played", open=False):
                 gr.Markdown("Copy the legs off your Underdog ticket, one per line — any of these work:\n"
                             "`Ty Jerome Higher 21.5 Points` · `Josh Allen lower 245.5 passing yards` · "
@@ -8495,7 +9088,7 @@ def launch_app(share=True):
                 up = gr.File(label="Restore a pick log (.csv)", file_types=[".csv"])
                 up_msg = gr.Markdown()
             grade_btn.click(do_grade, None, [dash, table, report_t])
-            pre_btn.click(run_pregame, None, pre_out)
+            pre_btn.click(run_pregame, None, [pre_out, ptxt, pbox])
             refresh_btn.click(tracker_view, None, [dash, table, report_t])
             fix_btn.click(lambda i, v: set_result(i, v) if i is not None and v is not None else "Enter both.",
                           [fix_id, fix_val], fix_msg)
