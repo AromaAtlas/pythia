@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.04.3"     # bumped with every update
+VERSION = "2026.12.04.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -585,6 +585,17 @@ def _ver_tuple(v):
 
 
 def _update_url():
+    """The newest pythia.py, pinned to GitHub's latest commit — a pinned address can't be served
+    stale from GitHub's cache (the plain branch address can lag a push by ~5 minutes)."""
+    import requests
+    try:
+        r = requests.get(f"https://api.github.com/repos/{UPDATE_REPO}/commits/{UPDATE_BRANCH}",
+                         headers={"Accept": "application/vnd.github.sha"}, timeout=10)
+        sha = r.text.strip() if r.ok else ""
+        if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+            return f"https://raw.githubusercontent.com/{UPDATE_REPO}/{sha}/pythia.py"
+    except Exception:  # noqa: BLE001
+        pass
     return f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/pythia.py"
 
 
@@ -651,8 +662,11 @@ def install_update():
                     push_data()
             except Exception:  # noqa: BLE001
                 pass
-            from huggingface_hub import HfApi
-            HfApi(token=os.environ["HF_TOKEN"]).restart_space(space)
+            try:
+                from huggingface_hub import HfApi
+                HfApi(token=os.environ["HF_TOKEN"]).restart_space(space)
+            except Exception as err:  # noqa: BLE001
+                log_error("restarting after an update", err)
         threading.Thread(target=restart, daemon=True).start()
         return (f"✅ Installed version {v}. The app is restarting — reload this page in about a minute. "
                 "(The Space must use a write token for this; if it doesn't come back, use "
