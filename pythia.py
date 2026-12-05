@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.05.2"     # bumped with every update
+VERSION = "2026.12.05.3"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5483,21 +5483,38 @@ def ladder_text(res):
     return "\n".join(out).strip()
 
 
+LADDER_FILES = {"day": "ladder_day.json", "night": "ladder_night.json", "all": "ladder.json"}
+
+
+def ladder_slot(legs):
+    """'day' / 'night' if every pick is in that window, else 'all'. Day slips and night slips are
+    kept apart, so saving tonight's slips never replaces this afternoon's."""
+    sl = {_slot(l.get("game_start")) for l in legs or []} - {""}
+    return sl.pop() if len(sl) == 1 else "all"
+
+
+def _ladder_file(res_or_slot):
+    sl = res_or_slot if isinstance(res_or_slot, str) else \
+        (res_or_slot.get("slot") or ladder_slot(res_or_slot.get("pool") or []))
+    return LADDER_FILES.get(sl, "ladder.json")
+
+
 def save_ladder_store(res, entry_ids=None, new_pick_ids=None, keep_entries=False):
     """Remember today's ladder (its picks and slips) so the pre-game check can rebuild it."""
     if not res or not res.get("slips"):
         return
-    old = _load_store("ladder.json", {})
+    res.setdefault("slot", ladder_slot(res.get("pool") or []))
+    old = _load_store(_ladder_file(res), {})
     day = min(l["game_date"] for s in res["slips"] for l in s["legs"])
     obj = {"date": day, "built": res.get("built", ""), "game_cap": res["game_cap"],
            "legs": [_compact_leg(l) for l in res["pool"]],
            "slips": [[_leg_key(l) for l in s["legs"]] for s in res["slips"]],
-           "entry_ids": [], "new_pick_ids": []}
+           "entry_ids": [], "new_pick_ids": [], "slot": res["slot"]}
     if keep_entries and old.get("date") == day:
         obj["entry_ids"], obj["new_pick_ids"] = old.get("entry_ids", []), old.get("new_pick_ids", [])
     if entry_ids is not None:
         obj["entry_ids"], obj["new_pick_ids"] = list(entry_ids), list(new_pick_ids or [])
-    _save_store("ladder.json", obj)
+    _save_store(_ladder_file(res), obj)
 
 
 @_locked
@@ -5524,12 +5541,15 @@ def save_ladder(res, stake=10.0, replace=True, use_suggested=False):
     if not res or not res.get("slips"):
         return "Build your slips first."
     msgs = []
-    old = _load_store("ladder.json", {})
+    res.setdefault("slot", ladder_slot(res.get("pool") or []))
+    old = _load_store(_ladder_file(res), {})
     day = min(l["game_date"] for s in res["slips"] for l in s["legs"])
+    what = {"day": "day", "night": "night"}.get(res["slot"], "")
     if replace and old.get("date") == day and old.get("entry_ids"):
         gone = _drop_entries(old["entry_ids"], old.get("new_pick_ids", []))
         if gone:
-            msgs.append(f"Replaced your earlier slips (entries #{', #'.join(gone)}).")
+            msgs.append(f"Replaced your earlier {what + ' ' if what else ''}slips (entries #{', #'.join(gone)})."
+                        + (" Your other slips weren't touched." if what else ""))
     eids, new_ids = [], []
     for s in res["slips"]:
         amt = float(stake or 0)
@@ -5547,10 +5567,11 @@ def save_ladder(res, stake=10.0, replace=True, use_suggested=False):
     return "\n\n".join(msgs + extra + ([tw] if tw else []))
 
 
-def rebuild_ladder(date=None, progress=None):
+def rebuild_ladder(date=None, progress=None, slot="all"):
     """Pre-game: re-check every pick in today's saved ladder (injuries, the model changing its
-    mind, games that started) and build the slips again. Returns (result, changes) or (None, why)."""
-    saved = _load_store("ladder.json", {})
+    mind, games that started) and build the slips again. Returns (result, changes) or (None, why).
+    slot: which ladder — 'day', 'night' or 'all' (mixed)."""
+    saved = _load_store(_ladder_file(slot), {})
     day = str(_day(date).date())
     if not saved.get("legs") or saved.get("date") != day:
         return None, "No slips built for today yet — build them from ⭐ Best bets first."
@@ -5605,6 +5626,7 @@ def rebuild_ladder(date=None, progress=None):
             pass
         legs.append(l)
     res = build_ladder(legs, game_cap=saved.get("game_cap"))
+    res["slot"] = saved.get("slot") or slot
     old_slips = {len(s): set(s) for s in saved.get("slips", [])}
     for s in res["slips"]:
         before = old_slips.get(s["n"])
@@ -7967,6 +7989,37 @@ def _kick(when):
     return t.tz_convert("America/Chicago").strftime("%-I:%M %p CT")
 
 
+# ----- day / night split: games starting before 4 PM Central are "day" games
+SLOT_SPLIT_HOUR = 16
+SLOTS = {"All games": None, "☀️ Day games (before 4 PM CT)": "day",
+         "🌙 Night games (4 PM CT and later)": "night"}
+SLOT_ICON = {"day": "☀️", "night": "🌙", "": ""}
+
+
+def _slot(when):
+    """'day' (starts before 4 PM CT), 'night', or '' if the start time isn't known."""
+    t = _start_ts(when) if when else None
+    if t is None:
+        return ""
+    return "day" if t.tz_convert("America/Chicago").hour < SLOT_SPLIT_HOUR else "night"
+
+
+def _item_start(x):
+    """Start time of a prop result, a game pick or a slip leg."""
+    if isinstance(x, dict) and "ga" in x:
+        return x["ga"]["game"].get("date")
+    return x.get("game_start")
+
+
+def _slot_rank(x):
+    return {"day": 0, "night": 1}.get(_slot(_item_start(x)), 2)
+
+
+def _short_kick(when):
+    t = _start_ts(when) if when else None
+    return t.tz_convert("America/Chicago").strftime("%-I:%M %p") if t is not None else ""
+
+
 def _prop_teams(r):
     return {str(r.get("my_team") or "").upper()} - {""}
 
@@ -7986,19 +8039,28 @@ def _matchup_html(r):
     return f' <span class="chip">{vs}{" · " + k if k else ""}</span>{tag}'
 
 
-def filter_best(b, teams=None, hide_started=True):
-    """Keep only picks for the chosen teams, and drop games that already started."""
+def filter_best(b, teams=None, hide_started=True, slot=None):
+    """Keep only picks for the chosen teams (and day/night window), and drop games that already
+    started. A pick with no known start time is kept in both windows."""
     if not b:
         return b
     teams = {str(t).upper() for t in (teams or []) if t}
+    slot = SLOTS.get(slot, slot)
+
+    def in_slot(when):
+        return not slot or _slot(when) in (slot, "")
 
     def keep_prop(r):
         if hide_started and _started(r.get("game_start")):
+            return False
+        if not in_slot(r.get("game_start")):
             return False
         return not teams or bool(_prop_teams(r) & teams)
 
     def keep_game(x):
         if hide_started and _started(x["ga"]["game"].get("date")):
+            return False
+        if not in_slot(x["ga"]["game"].get("date")):
             return False
         return not teams or bool(_game_teams(x) & teams)
     out = dict(b)
@@ -8109,11 +8171,18 @@ def load_last_best(max_hours=18):
         return None
 
 
-def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=True):
+def _slot_header(sl):
+    name = {"day": "☀️ Day games — before 4 PM CT", "night": "🌙 Night games — 4 PM CT and later"}.get(
+        sl, "Start time not known")
+    return (f'<div class="section" style="margin:12px 0 2px;font-size:1.02em">{name}</div>')
+
+
+def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=True, slot=None):
     if not b:
         return ""
-    b = filter_best(b, teams, hide_started)
-    b = dict(b, props=sort_props(b["props"], sort_by))
+    b = filter_best(b, teams, hide_started, slot)
+    # day games first, then night — your sort order inside each
+    b = dict(b, props=sorted(sort_props(b["props"], sort_by), key=_slot_rank))
     be = BREAK_EVEN["2-pick power"]
     warn = loss_limit_warning()
     h = '<div class="se">' + (f'<div class="banner red">{_e(warn)}</div>' if warn else "")
@@ -8124,7 +8193,9 @@ def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=Tr
     if tw:
         h += f'<div class="banner amber">{_e(tw)}</div>'
     sc0 = b.get("scan") or {}
+    n_slot = {k: sum(_slot(_item_start(x)) == k for x in list(b["props"]) + list(b["team"])) for k in ("day", "night")}
     h += ('<div class="row">' + _tile("Props ⭐", len(b["props"])) + _tile("Game picks ⭐", len(b["team"]))
+          + (_tile("☀️ Day / 🌙 Night", f'{n_slot["day"]} / {n_slot["night"]}') if any(n_slot.values()) else "")
           + _tile("Props checked", sc0.get("props_checked", "—"))
           + (_tile("Sportsbook credits", sc0["credits_left"]) if sc0.get("credits_left") is not None else "")
           + (_tile("Bankroll", f"${bankroll_now():,.0f}") if bankroll_now() > 0 else "") + "</div>")
@@ -8134,13 +8205,20 @@ def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=Tr
             why_h.append("not on the teams you picked")
         if hide_started:
             why_h.append("games already started")
+        if SLOTS.get(slot, slot):
+            why_h.append("outside the " + ("day" if SLOTS.get(slot, slot) == "day" else "night") + " window")
         h += (f'<div class="banner blue">Hiding {b["hidden"]} pick(s) — {" or ".join(why_h)}. '
               'Change the filter above the results to see them.</div>')
     h += ('<div class="sub" style="margin:4px 2px">How to read it: the green % is the chance the pick wins; '
           f'anything above {be:.1%} beats a 2-pick power entry. ▲ lines are the strongest reasons for it.</div>')
     if b["props"]:
         h += f'<div class="card"><h4>Player props</h4><div class="sub">Sorted by {_e(sort_by.lower())}</div>'
+        last_slot = None
         for rank, r in enumerate(b["props"], 1):
+            sl = _slot(r.get("game_start"))
+            if sl != last_slot and n_slot["day"] and n_slot["night"]:
+                h += _slot_header(sl)
+            last_slot = sl
             sup = _supporting(r["reasons"], r["pick"], 3)
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
                   f'<b class="acc">#{rank}</b> <b>{_e(r["player"])}</b> <span class="sub">{_e(r["sport"])}</span>'
@@ -8162,7 +8240,12 @@ def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=Tr
         h += '<div class="card"><h4>Player props</h4><div class="sub">Nothing clears the bar today. Passing is a fine result.</div></div>'
     if b["team"]:
         h += '<div class="card"><h4>Game picks</h4><div class="sub">Sorted by chance, highest first</div>'
-        for rank, x in enumerate(sorted(b["team"], key=lambda x: -x["bet"]["prob"]), 1):
+        last_slot = None
+        for rank, x in enumerate(sorted(b["team"], key=lambda x: (_slot_rank(x), -x["bet"]["prob"])), 1):
+            sl = _slot(_item_start(x))
+            if sl != last_slot and n_slot["day"] and n_slot["night"]:
+                h += _slot_header(sl)
+            last_slot = sl
             ga, bet = x["ga"], x["bet"]
             sup = _supporting(ga["reasons"], bet["pick"], 3)
             h += (f'<div style="padding:10px 0;border-bottom:1px solid var(--border-color-primary)">'
@@ -8903,7 +8986,7 @@ def launch_app(share=True):
         return (render_game(ga, sport.upper()) if ga else err_html(text)), text
 
     def run_best(sports_, date, use_board, props_text, max_props, deep, strict="Normal", every=False,
-                 sort_by="Chance (highest first)", progress=gr.Progress()):
+                 sort_by="Chance (highest first)", slot="All games", progress=gr.Progress()):
         if not sports_:
             return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
                     gr.update(choices=[], value=[]), gr.update(choices=[], value=[]), gr.update())
@@ -8919,38 +9002,45 @@ def launch_app(share=True):
         if b:
             _LAST["best_saved"] = pd.Timestamp.now(tz="America/Chicago")
             threading.Thread(target=save_last_best, daemon=True).start()
-        return ((render_best(b, sort_by or "Chance (highest first)") if b else err_html(text)), text,
-                gr.update(choices=list(best_choices(sort_by)), value=[]),
+        return ((render_best(b, sort_by or "Chance (highest first)", slot=slot) if b else err_html(text)), text,
+                gr.update(choices=list(best_choices(sort_by, slot=slot)), value=[]),
                 gr.update(choices=best_teams(b), value=[]), gr.update(value=True))
 
     def current_choices():
         return _LAST.get("choices") or best_choices()
 
-    def best_choices(sort_by=None, teams=None, hide_started=True):
-        """Every bet Best bets found (after the team / started filter), as tick-box labels."""
+    def best_choices(sort_by=None, teams=None, hide_started=True, slot=None):
+        """Every bet Best bets found (after the team / started / day-night filter), as tick-box
+        labels — day games first, each marked ☀️ or 🌙 with its start time."""
         b = _LAST.get("best")
         out = {}
         if not b:
             return out
-        b = filter_best(b, teams, hide_started)
+        b = filter_best(b, teams, hide_started, slot)
         _LAST["choices"] = out
         props = sort_props(list(b["props"]), sort_by or "Chance (highest first)") if b["props"] else []
+        props = sorted(props, key=_slot_rank)
+
+        def when(x):
+            st_ = _item_start(x)
+            ic, k = SLOT_ICON.get(_slot(st_), ""), _short_kick(st_)
+            return f" · {ic} {k}" if k else ""
         n = 0
         for r in props:
             n += 1
             tm_ = f' ({r["my_team"]})' if r.get("my_team") else ""
             out[f'{n}. ⭐ {r["prob"]:.0%} · {r["player"]}{tm_} {r["pick"]} {r["line"]:g} {r["stat"]} '
-                f'— {r["sport"]}'] = ("prop", r)
-        for x in b["team"]:
+                f'— {r["sport"]}{when(r)}'] = ("prop", r)
+        for x in sorted(b["team"], key=_slot_rank):
             n += 1
             dog = " · underdog, priced as value" if x["bet"]["market"] == "ML" and x["bet"]["prob"] < 0.5 else ""
             out[f'{n}. ⭐ {x["bet"]["prob"]:.0%} · {x["ga"]["away"]} @ {x["ga"]["home"]} — {x["bet"]["label"]} '
-                f'({x["sport"]}){dog}'] = ("team", x)
-        for r in b.get("near_props", [])[:40]:
+                f'({x["sport"]}){dog}{when(x)}'] = ("team", x)
+        for r in sorted(b.get("near_props", []), key=_slot_rank)[:40]:
             n += 1
             tm_ = f' ({r["my_team"]})' if r.get("my_team") else ""
             out[f'{n}. close call {r["prob"]:.0%} · {r["player"]}{tm_} {r["pick"]} {r["line"]:g} {r["stat"]} '
-                f'— {r["sport"]}'] = ("prop", r)
+                f'— {r["sport"]}{when(r)}'] = ("prop", r)
         return out
 
     def save_best_mine(chosen):
@@ -9002,6 +9092,8 @@ def launch_app(share=True):
         except Exception as err:  # noqa: BLE001
             log_error("slip builder", err)
             return err_html(f"Couldn't build slips: {err}"), "", gr.update(visible=False)
+        res["slot"] = ladder_slot(legs)
+        _LAST["ladders"] = None          # the slips on screen are now these
         if res.get("slips"):
             save_ladder_store(res, keep_entries=True)
         return render_ladder(res), ladder_text(res), gr.update(visible=bool(res.get("slips")))
@@ -9018,6 +9110,9 @@ def launch_app(share=True):
 
     def save_ladder_btn(stake, replace, suggested):
         try:
+            many = [r_ for r_ in (_LAST.get("ladders") or []) if r_ and r_.get("slips")]
+            if many:       # after a pre-game check: day and night slips each replace only their own
+                return "\n\n".join(save_ladder(r_, stake or 0, bool(replace), bool(suggested)) for r_ in many)
             return save_ladder(_LAST.get("ladder"), stake or 0, bool(replace), bool(suggested))
         except Exception as err:  # noqa: BLE001
             log_error("save slips", err)
@@ -9100,18 +9195,38 @@ def launch_app(share=True):
         progress(0, "Re-checking your saved picks…")
         text, rows = _capture(pregame_check, want_result=True)
         html_ = render_pregame(rows) if isinstance(rows, list) else err_html(text)
-        saved = _load_store("ladder.json", {})
-        if saved.get("date") != str(_day().date()):
+        today_ = str(_day().date())
+        todo = []
+        for sl in ("day", "night", "all"):
+            saved = _load_store(LADDER_FILES[sl], {})
+            if saved.get("date") != today_ or not saved.get("legs"):
+                continue
+            if all(_started(l.get("game_start")) for l in saved["legs"]):
+                continue               # those games are underway — nothing left to change
+            todo.append(sl)
+        if not todo:
+            _LAST["ladders"] = None
             return html_, "", gr.update(visible=False)
-        progress(0.5, "Re-checking your slips and building them again…")
-        try:
-            res, changes = rebuild_ladder()
-        except Exception as err:  # noqa: BLE001
-            log_error("rebuild slips", err)
-            return html_ + err_html(f"Couldn't rebuild your slips: {err}"), "", gr.update(visible=False)
-        if res is None:
-            return html_, "", gr.update(visible=False)
-        return html_ + render_ladder(res, changes), ladder_text(res), gr.update(visible=bool(res.get("slips")))
+        names = {"day": "☀️ Day slips", "night": "🌙 Night slips", "all": "Your slips"}
+        out_h, out_t, done = html_, [], []
+        for i, sl in enumerate(todo):
+            progress(0.5 + 0.5 * i / len(todo), f"Re-checking your {names[sl].split(' ', 1)[-1].lower()}…")
+            try:
+                res, changes = rebuild_ladder(slot=sl)
+            except Exception as err:  # noqa: BLE001
+                log_error("rebuild slips", err)
+                out_h += err_html(f"Couldn't rebuild your {names[sl].lower()}: {err}")
+                continue
+            if res is None:
+                continue
+            if len(todo) > 1:
+                out_h += f'<div class="se"><div class="section">{names[sl]}</div></div>'
+                out_t.append(f"===== {names[sl].split(' ', 1)[-1].upper()} =====")
+            out_h += render_ladder(res, changes)
+            out_t.append(ladder_text(res))
+            done.append(res)
+        _LAST["ladders"] = done
+        return out_h, "\n\n".join(out_t), gr.update(visible=any(r_.get("slips") for r_ in done))
 
     def run_backtest(sport_, last, strict, progress=gr.Progress()):
         progress(0, "Starting…")
@@ -9208,6 +9323,8 @@ def launch_app(share=True):
                 bteams = gr.Dropdown(choices=[], value=[], multiselect=True, label="Only these teams",
                                      info="Leave empty for every team")
                 bhide = gr.Checkbox(value=True, label="Hide games that already started")
+                bslot = gr.Radio(list(SLOTS), value="All games", label="Games",
+                                 info="Split at 4 PM Central — build day slips and night slips separately")
             outb = gr.HTML()
             with gr.Column(visible=False) as bres:
                 gr.HTML('<div class="se"><div class="section">✅ Which ones are you playing?</div><div class="sub">'
@@ -9223,6 +9340,8 @@ def launch_app(share=True):
                 gr.HTML('<div class="se"><div class="section">🎟️ Build my slips</div><div class="sub">'
                         "Makes one 2-, 3-, 4-, 5- and 6-pick slip from the bets you ticked — strongest picks in "
                         "the smallest slips, games spread out, repeats only when there's no good fresh option. "
+                        "Pick ☀️ Day or 🌙 Night above first to build that set on its own — saving one never "
+                        "replaces the other. "
                         "The pre-game check (My picks) re-checks them and rebuilds if something changed.</div></div>")
                 with gr.Row():
                     lcap = game_cap_slider()
@@ -9231,18 +9350,18 @@ def launch_app(share=True):
                 lbox, ltxt = ladder_save_box()
             with gr.Accordion("Full text", open=False):
                 outb_t = gr.Code(language=None, lines=20)
-            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort],
+            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort, bslot],
                       [outb, outb_t, bpick, bteams, bhide]).then(
                 lambda: (gr.update(visible=bool(_LAST.get("best"))), gr.update(visible=bool(_LAST.get("best")))),
                 None, [bres, bfilt])
 
-            def refilter(how, teams_, hide_):
+            def refilter(how, teams_, hide_, slot_):
                 if not _LAST.get("best"):
                     return "", gr.update()
-                return (render_best(_LAST["best"], how, teams_, bool(hide_)),
-                        gr.update(choices=list(best_choices(how, teams_, bool(hide_))), value=[]))
-            for comp in (bsort, bteams, bhide):
-                comp.change(refilter, [bsort, bteams, bhide], [outb, bpick])
+                return (render_best(_LAST["best"], how, teams_, bool(hide_), slot_),
+                        gr.update(choices=list(best_choices(how, teams_, bool(hide_), slot_)), value=[]))
+            for comp in (bsort, bteams, bhide, bslot):
+                comp.change(refilter, [bsort, bteams, bhide, bslot], [outb, bpick])
             saveb.click(save_best_mine, bpick, saveb_msg)
             lbtn.click(ladder_from_best, [bpick, lcap], [lout, ltxt, lbox])
 
