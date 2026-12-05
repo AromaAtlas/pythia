@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.04.4"     # bumped with every update
+VERSION = "2026.12.04.5"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3932,6 +3932,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "role": role, "pos": my_pos,
             "series": {str(pd.Timestamp(d_).date()): float(v_) for d_, v_ in zip(hist["GAME_DATE"], hist["TARGET"])},
             "market": mkt, "model_p_over": model_p_over, "clash": clash,
+            "cat_off": category_off(sport, stat, side_pick),
             "shop": shop, "middle_p": middle_p, "timing": timing, "stale": stale, "lean": lean,
             "bias_adj": bias_adj,
             "team_name": (g[side]["name"] if g is not None else str(my_team)),
@@ -4082,6 +4083,11 @@ def best_entries(legs, top_legs=12, show=5, allow_same_game=None):
                 continue
             games = [l["game_id"] for l in combo if l.get("game_id")]
             same = len(games) != len(set(games))
+            if games and max(games.count(g_) for g_ in set(games)) > 2:
+                continue                       # never 3+ legs riding on one game
+            teams_ = [f"{l['sport']}:{str(l.get('my_team') or '').upper()}" for l in combo if l.get("my_team")]
+            if teams_ and max(teams_.count(t_) for t_ in set(teams_)) > 2:
+                continue                       # never 3+ legs on one team
             idx = [pos[id(l)] for l in combo]
             if same and not allow_same_game:
                 # same-game legs are fine when they HELP each other (a stack), not when they fight
@@ -4106,8 +4112,7 @@ def best_entries(legs, top_legs=12, show=5, allow_same_game=None):
                              "kelly": _entry_kelly(dist, n, "flex", boost), "legs": combo, "links": lk})
     if not rows:
         if skipped_same and not allow_same_game:
-            print("\n(Every combo had two legs from the same game — trying again with same-game allowed.)")
-            return best_entries(legs, top_legs, show, allow_same_game=True)
+            print("\n(Every combo doubled up on a game in a way that hurts — pick legs from more games.)")
         return pd.DataFrame()
     df = pd.DataFrame(rows).sort_values("EV per $1", ascending=False).reset_index(drop=True)
     print("\n================ Best Underdog entries (expected return) ================")
@@ -5154,8 +5159,9 @@ except Exception:  # noqa: BLE001
 
 LADDER_SIZES = (2, 3, 4, 5, 6)
 LADDER_GAME_CAP = 2
-LADDER_REPEAT_PENALTY = 0.80   # 0.80 = a repeat has to be 25% likelier to hit to beat a fresh combo
-LADDER_POOL = 18          # the strongest ticked picks it considers (more = slower, rarely better)
+LADDER_TEAM_CAP = 2       # a TEAM's players show up in at most this many slips — never loosened
+LADDER_REPEAT_PENALTY = 0.60   # 0.60 = a repeated pick has to be ~65% likelier to hit to beat a fresh one
+LADDER_POOL = 24          # the strongest ticked picks it considers
 LADDER_SIMS = 20000
 
 _STAT_WORDS = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists", "3PM": "3-Pointers Made",
@@ -5240,6 +5246,10 @@ def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
             notes.append(f"Left out {_leg_text(l)} — that game already started.")
             continue
         pool.append(l)
+    bad = [l for l in pool if l.get("kind") != "team" and category_off(l["sport"], l["stat"], l["pick"])]
+    if bad:
+        notes.append("Heads-up: " + "; ".join(f"{_leg_text(l)} — {category_off(l['sport'], l['stat'], l['pick'])}"
+                                              for l in bad[:4]))
     if len(pool) > LADDER_POOL:
         notes.append(f"Used your {LADDER_POOL} strongest picks; the other {len(pool) - LADDER_POOL} "
                      "weren't needed.")
@@ -5257,6 +5267,11 @@ def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
     gid = [str(l.get("game_id") or f"solo{i}") for i, l in enumerate(pool)]
     who = [("t", gid[i], l["stat"]) if l.get("kind") == "team" else ("p", l["sport"], l["player"])
            for i, l in enumerate(pool)]
+    # the TEAM each leg rides on: one bad night for a team (or one game the model misread) sinks
+    # every leg on it — so teams are spread out across slips, not just games
+    tm = [frozenset({f"{l['sport']}:{str(l.get('team') or '').upper()}", f"{l['sport']}:{str(l.get('opponent') or '').upper()}"})
+          if l.get("kind") == "team" else frozenset({f"{l['sport']}:{str(l.get('my_team') or l.get('team') or gid[i]).upper()}"})
+          for i, l in enumerate(pool)]
     probs = np.array([float(l["prob"]) for l in pool])
 
     def ok(idx):
@@ -5265,11 +5280,21 @@ def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
         by_g = {}
         for i in idx:
             by_g.setdefault(gid[i], []).append(i)
+        pairs = 0
         for grp in by_g.values():
             if len(grp) > 2:
                 return False
-            if len(grp) == 2 and rho.get((grp[0], grp[1]), (0, ""))[0] < STACK_MIN:
-                return False          # same game but they don't help each other → one leg per game
+            if len(grp) == 2:
+                if rho.get((grp[0], grp[1]), (0, ""))[0] < STACK_MIN:
+                    return False      # same game but they don't help each other → one leg per game
+                pairs += 1
+        if pairs > 1:
+            return False              # at most one same-game pair (a stack) in a slip
+        seen_t = set()
+        for i in idx:                 # one leg per team, except the stack pair above
+            if tm[i] & seen_t and not any(gid[i] == gid[j] for j in idx if j != i):
+                return False
+            seen_t |= tm[i]
         return True
 
     def linked(idx):
@@ -5280,32 +5305,36 @@ def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
             return float(hits[:, list(idx)].all(axis=1).mean())
         return float(np.prod(probs[list(idx)]))
 
-    use_pick, use_game = [0] * L, {}
+    use_pick, use_game, use_team = [0] * L, {}, {}
+    team_cap = int(st.get("ladder_team_cap") or LADDER_TEAM_CAP)
     for n in sizes:
         if n > L:
             notes.append(f"No {n}-pick slip — you ticked {L} bet(s). Tick more to fill it.")
             continue
         gc, best = game_cap, None
-        while True:
-            elig = [i for i in range(L) if use_game.get(gid[i], 0) < gc]
-            for combo in itertools.combinations(elig, n):
-                if not ok(combo):
-                    continue
-                score = chance(combo) * LADDER_REPEAT_PENALTY ** sum(use_pick[i] for i in combo)
-                if best is None or score > best[0]:
-                    best = (score, combo)
-            if best or gc >= len(sizes):
-                break
-            gc += 1                     # not enough different games: let a game into one more slip
+        # hard limits: a game in at most `game_cap` slips, a team in at most `team_cap` slips.
+        # If that can't fill a slip, it's left out (and you're told) — never quietly loosened.
+        elig = [i for i in range(L) if use_game.get(gid[i], 0) < gc
+                and all(use_team.get(t_, 0) < team_cap for t_ in tm[i])]
+        elig = sorted(elig, key=lambda i: -probs[i])[:16]     # keep the search quick
+        for combo in itertools.combinations(elig, n):
+            if not ok(combo):
+                continue
+            score = chance(combo) * LADDER_REPEAT_PENALTY ** sum(use_pick[i] for i in combo)
+            if best is None or score > best[0]:
+                best = (score, combo)
         if not best:
-            notes.append(f"Couldn't build a {n}-pick slip — not enough different games in your picks.")
+            notes.append(f"Couldn't build a {n}-pick slip without putting the same team or game in too many "
+                         "slips — tick picks from more teams to fill it.")
             continue
         combo = list(best[1])
         for i in combo:
             use_pick[i] += 1
         for g_ in {gid[i] for i in combo}:
             use_game[g_] = use_game.get(g_, 0) + 1
-        loosened = [f"not enough different games, so a game could be in {gc} slips"] if gc > game_cap else []
+        for t_ in set().union(*[tm[i] for i in combo]):
+            use_team[t_] = use_team.get(t_, 0) + 1
+        loosened = []
         res["slips"].append(_slip_info(pool, combo, hits, rho, loosened))
     res["games"] = sorted(((_leg_game(pool[next(i for i in range(L) if gid[i] == g_)]), c)
                            for g_, c in use_game.items()), key=lambda x: -x[1])
@@ -5747,9 +5776,10 @@ def _edge_stats():
     st_ = get_settings().get("edge_stats") or {}
     if st_.get("date") == today:
         _EDGE.update(date=today, t=time.time(), side=st_.get("side", {}),
-                     bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()})
+                     bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()},
+                     off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()})
         return _EDGE
-    side, bias = {}, {}
+    side, bias, off = {}, {}, {}
     try:
         sh = load_shadow()
         g = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])].copy()
@@ -5770,14 +5800,39 @@ def _edge_stats():
             if n >= 10:
                 err = float((grp["a"] - grp["P"]).mean())
                 bias[(sp, st)] = {"n": n, "err": err, "adj": err * n / (n + BIAS_SHRINK)}
+        # kinds of pick that keep LOSING (e.g. college 3-pointer unders): judged on the props the
+        # model actually leaned on (55%+), by sport · kind of stat · over/under
+        strong = g[pd.to_numeric(g["prob"], errors="coerce") >= 0.55].copy()
+        strong["won"] = ((strong["a"] > strong["L"]) == (strong["pick"] == "OVER")).astype(float)
+        strong["grp"] = strong["stat"].map(stat_group)
+        for (sp, grp_, side_), sub in strong.groupby(["sport", "grp", "pick"]):
+            n = len(sub)
+            hit = float(sub["won"].mean())
+            if n >= CAT_OFF_MIN and hit + math.sqrt(0.25 / n) < CAT_OFF_LINE:
+                off[(sp, grp_, side_)] = {"hit": hit, "n": n}
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias, date=today)
+    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, date=today)
     try:
-        save_settings(edge_stats={"date": today, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()}})
+        save_settings(edge_stats={"date": today, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
+                                  "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()}})
     except Exception:  # noqa: BLE001
         pass
     return _EDGE
+
+
+CAT_OFF_MIN = 40      # graded leans of one kind before it can be switched off
+CAT_OFF_LINE = 0.52   # switched off when even its hit rate + one margin of error is under this
+
+
+def category_off(sport, stat, pick):
+    """Why this kind of pick is switched off (it's been losing), or None. Re-judged every
+    morning, so it comes back on by itself once it stops losing."""
+    v = (_edge_stats().get("off") or {}).get((sport, stat_group(stat), pick))
+    if not v:
+        return None
+    return (f"{sport} {stat_group(stat)} {'overs' if pick == 'OVER' else 'unders'} have hit only "
+            f"{v['hit']:.0%} of {v['n']} graded leans")
 
 
 def side_lean(sport):
@@ -7302,13 +7357,15 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
             skipped.append(f"{r['player']}: " + (f"listed {r['status']}" if r["status"] else
                            f"hasn't played his team's last {r['missed']} games"))
             continue
-        if r["eff_prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash"):
+        if r["eff_prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash") \
+                and not r.get("cat_off"):
             prop_recs.append(r)
         elif r["prob"] >= 0.52:
             r["why_not"] = (f"{r['prob']:.0%} but pays ×{r['mult']:.2f} — counts as {r['eff_prob']:.0%}, needs {prop_bar:.1%}"
                             if r["prob"] >= prop_bar > r["eff_prob"]
                             else f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
                             else "model and sportsbooks disagree sharply" if r.get("clash")
+                            else f"{r['cat_off']} — switched off for now" if r.get("cat_off")
                             else f"reasons split {r['agree']} for / {r['against']} against")
             prop_near.append(r)
     if max_props and len(uniq) > max_props:
@@ -7871,6 +7928,9 @@ def best_teams(b):
 
 def _edge_chips(r):
     c = ""
+    if r.get("cat_off"):
+        c += f'<span class="chip warn">⛔ {_e(r["cat_off"])}</span>'
+
     sh = r.get("shop")
     if sh:
         c += (f'<span class="chip good">🛒 Better on {_e(sh["site"])}: {_e(r["pick"])} {sh["line"]:g} '
@@ -8541,6 +8601,17 @@ FAQ = [
          "Every morning around 9 AM Central the app tests itself — data sources, a real prop and game, "
          "saving, the backup, background jobs. If something's wrong the header says so; copy the report from "
          "Settings → Health check and send it to Claude."),
+    ]),
+    ("🎟️ Slips & switched-off picks", [
+        ("Why don't my slips all use my top picks?",
+         "On purpose. A team's players appear in **at most 2 slips**, and a game in at most 2 — so one bad "
+         "night for one team can't sink every slip. Slips also share picks as little as they can, so more of "
+         "the bets you ticked get used. If it can't fill a slip without breaking that, it leaves the slip out "
+         "and tells you — tick picks from more teams."),
+        ("What does ⛔ switched off mean?",
+         "Some kinds of pick keep losing (e.g. college 3-pointer unders). Once one kind has 40+ graded leans "
+         "and is clearly under break-even, the app stops starring it and says why. It re-checks every morning "
+         "and turns it back on by itself when the results recover."),
     ]),
     ("📒 Tracking", [
         ("Does it learn from props I don't bet?",
