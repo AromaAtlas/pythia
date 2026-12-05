@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.05.1"     # bumped with every update
+VERSION = "2026.12.05.2"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -4490,7 +4490,11 @@ def grade_picks(verbose=True):
                 if st_ != "ok":
                     if st_ == "dnp":
                         df.loc[idx, "result"] = "VOID"
-                        notes.append(f"#{r['id']} {r['player']}: didn't play that day → VOID")
+                        notes.append(f"#{r['id']} {r['player']}: his team's game is over and he didn't play "
+                                     f"(out/injured) → VOID. Underdog voids it too — if they didn't, set it by hand")
+                    elif st_ == "nogame":
+                        notes.append(f"#{r['id']} {r['player']}: his team didn't play on {gday.date()} — the "
+                                     f"pick's date or team is off; delete it or set it by hand")
                     else:
                         notes.append(f"#{r['id']} {r['player']}: box score not posted yet, try later")
                     continue
@@ -4608,33 +4612,76 @@ def log_shadow(results, recommended_keys=()):
         _mark_dirty()
 
 
+def _team_game_state(sport, team_obj, gday):
+    """'final' if the team's game on that day is over, 'pending' if it isn't yet,
+    'none' if the team had no game that day (None if the schedule can't be read)."""
+    if not team_obj:
+        return None
+    try:
+        sc = team_schedule(sport, team_obj["id"], _season_start(gday))
+    except Exception:  # noqa: BLE001
+        return None
+    day = sc[sc["date"].dt.normalize() == gday]
+    if day.empty:
+        return "none"
+    return "final" if day["completed"].all() else "pending"
+
+
 def _prop_actual(sport, player, stat, team, gday):
-    """(value, 'ok'|'dnp'|'pending') for a player's stat on a day."""
+    """(value, 'ok'|'dnp'|'pending'|'nogame') for a player's stat on a day.
+    'dnp' as soon as his team's game is final and he isn't in the box score (sat out / injured),
+    'nogame' if his team didn't play that day (the pick's date or team is wrong)."""
     _, loader = SPORTS[sport]
     when = gday + pd.Timedelta(days=1)
+    seen = []          # teams we looked him up on
 
     def day_rows(tm):
-        logs = loader(player, stat, team=tm or None, date=when)["logs"]
+        try:
+            data = loader(player, stat, team=tm or None, date=when)
+        except ValueError as err:
+            # "No games found for X with TEAM" = he's on that roster but hasn't played a game
+            # for them we can read (just traded, or hurt since the trade)
+            if sport in ("NBA", "CBB") and str(err).startswith("No games found"):
+                t_ = espn_team(sport, tm) if tm else (_find_nba_team(player) if sport == "NBA" else None)
+                if t_:
+                    seen.append(t_)
+                    return None
+            raise
+        if data.get("team_obj"):
+            seen.append(data["team_obj"])
+        logs = data["logs"]
         return logs[pd.to_datetime(logs["GAME_DATE"]).dt.normalize() == gday]
+
+    first_err = None
     try:
         hit = day_rows(team)
-    except ValueError:
+    except ValueError as err:
         if not (team and sport == "NBA"):
             raise
-        hit = None
+        hit, first_err = None, err
     # the team saved on the pick can be wrong (a trade, or the opponent's name got saved) —
     # an NBA player can be found on today's rosters without it
     if (hit is None or hit.empty) and team and sport == "NBA":
         try:
             alt = day_rows(None)
-            if hit is None or not alt.empty:
+            if alt is not None and not alt.empty:
                 hit = alt
         except ValueError:
-            if hit is None:
-                raise
-    if hit.empty:
-        return None, ("dnp" if gday < _day() - pd.Timedelta(days=4) else "pending")
-    return float(hit["TARGET"].iloc[0]), "ok"
+            if first_err is not None and not seen:
+                raise first_err
+    if hit is not None and not hit.empty:
+        return float(hit["TARGET"].iloc[0]), "ok"
+    # his current roster team decides (it's looked up last); the saved team only counts if
+    # the roster team had no game that day (he was traded after the pick)
+    states = [_team_game_state(sport, t_, gday) for t_ in reversed(seen)]
+    for s_ in states:
+        if s_ == "final":
+            return None, "dnp"
+        if s_ == "pending":
+            return None, "pending"
+    if states and all(s_ == "none" for s_ in states):
+        return None, "nogame"
+    return None, ("dnp" if gday < _day() - pd.Timedelta(days=4) else "pending")
 
 
 def grade_shadow():
