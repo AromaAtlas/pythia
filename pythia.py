@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.04.5"     # bumped with every update
+VERSION = "2026.12.05.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -807,6 +807,25 @@ def _cached_json(url, params=None):
         return None
 
 
+SUMMARY_RECHECK_MIN = 10    # an unfinished game page is re-downloaded at most every 10 minutes
+
+
+def _summary_final(data):
+    """True if a saved ESPN game page is from after the final buzzer."""
+    if not isinstance(data, dict):
+        return False
+    comp = ((data.get("header") or {}).get("competitions") or [{}])[0] or {}
+    st = (comp.get("status") or {}).get("type") or {}
+    if st:
+        return bool(st.get("completed")) or st.get("state") == "post"
+    # pages saved by old versions without the header: trust them only if they hold real stats
+    for tp in (data.get("boxscore") or {}).get("players", []) or []:
+        for s_ in tp.get("statistics", []) or []:
+            if any(a.get("stats") for a in s_.get("athletes", []) or []):
+                return True
+    return False
+
+
 def _get_json(url, params=None, headers=None, ttl_hours=6, tries=3):
     """GET JSON with a disk cache. ttl_hours=None caches forever (finished games)."""
     import requests
@@ -815,8 +834,19 @@ def _get_json(url, params=None, headers=None, ttl_hours=6, tries=3):
     if ttl_hours != 0 and os.path.exists(path):
         age = time.time() - os.path.getmtime(path)
         if ttl_hours is None or age < ttl_hours * 3600:
-            with open(path) as f:
-                return json.load(f)
+            try:
+                with open(path) as f:
+                    cached = json.load(f)
+            except Exception:  # noqa: BLE001 — a half-written file: download again
+                cached = None
+            # Every lookup of one game page shares this file. The referee/stadium checks save it
+            # BEFORE tip-off (no stats in it), so "keep forever" may only trust it once the game
+            # in it is final — otherwise grading would read the pre-game copy forever.
+            stale = cached is None or (ttl_hours is None and "/summary" in url
+                                       and not _summary_final(cached)
+                                       and age > SUMMARY_RECHECK_MIN * 60)
+            if not stale:
+                return cached
     hdrs = {"User-Agent": "Mozilla/5.0"} | (headers or {})
     for attempt in range(tries):
         try:
@@ -2080,9 +2110,10 @@ def historical_lines(sport, event_id, row=None):
     key = ("hlines", sport, str(event_id))
     if key in _cache:
         return _cache[key]
-    out = None
+    out, final = None, False
     try:
         summ = _get_json(f"{_espn_base(sport)}/summary", {"event": event_id}, ttl_hours=None)
+        final = _summary_final(summ)
         for pc in summ.get("pickcenter") or []:
             ps, tot, ml = pc.get("pointSpread") or {}, pc.get("total") or {}, pc.get("moneyline") or {}
             o = {"provider": _dig(pc, "provider", "name") or "",
@@ -2125,7 +2156,8 @@ def historical_lines(sport, event_id, row=None):
                        "ml_away_open": np.nan, "ml_away_close": _num(h.get("away_moneyline"))}
         except Exception:  # noqa: BLE001
             out = None
-    _cache[key] = out
+    if final or out is not None and out.get("provider") == "nflverse close":
+        _cache[key] = out          # closing lines are only "closing" once the game is over
     return out
 
 
@@ -2498,7 +2530,8 @@ def espn_box(sport, event_id):
                 rec.update(dict(zip(names, stats)))
                 rows.append(rec)
         out[str((tp.get("team") or {}).get("id"))] = rows
-    _cache[key] = out
+    if _summary_final(data):          # a box from before/during the game is not kept in memory
+        _cache[key] = out
     return out
 
 
@@ -4578,9 +4611,27 @@ def log_shadow(results, recommended_keys=()):
 def _prop_actual(sport, player, stat, team, gday):
     """(value, 'ok'|'dnp'|'pending') for a player's stat on a day."""
     _, loader = SPORTS[sport]
-    data = loader(player, stat, team=team or None, date=gday + pd.Timedelta(days=1))
-    logs = data["logs"]
-    hit = logs[pd.to_datetime(logs["GAME_DATE"]).dt.normalize() == gday]
+    when = gday + pd.Timedelta(days=1)
+
+    def day_rows(tm):
+        logs = loader(player, stat, team=tm or None, date=when)["logs"]
+        return logs[pd.to_datetime(logs["GAME_DATE"]).dt.normalize() == gday]
+    try:
+        hit = day_rows(team)
+    except ValueError:
+        if not (team and sport == "NBA"):
+            raise
+        hit = None
+    # the team saved on the pick can be wrong (a trade, or the opponent's name got saved) —
+    # an NBA player can be found on today's rosters without it
+    if (hit is None or hit.empty) and team and sport == "NBA":
+        try:
+            alt = day_rows(None)
+            if hit is None or not alt.empty:
+                hit = alt
+        except ValueError:
+            if hit is None:
+                raise
     if hit.empty:
         return None, ("dnp" if gday < _day() - pd.Timedelta(days=4) else "pending")
     return float(hit["TARGET"].iloc[0]), "ok"
