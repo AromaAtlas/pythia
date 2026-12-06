@@ -36,10 +36,15 @@ STORAGE
   payouts.json, venues.json, board/ and games_cache.tar.gz (every downloaded
   game packed into one file — Colab works from a fast local copy).
 
-WHAT GOES INTO A PLAYER PROJECTION
-  * Three estimates blended: machine learning on his games (recent games count
-    more), a weighted recent-form average, and his production per minute (or
-    per touch) × his expected minutes. The line itself gets a 20% vote.
+WHAT GOES INTO A PLAYER PROJECTION   (re-tested on real games Dec 2026 — see ACCURACY PATCH)
+  * Main estimate (75%): his expected minutes (football: touches) × his production per
+    minute, both recency-weighted (QBs/receivers: a recent-games average). The older
+    blend (machine learning + recent-form averages + per-minute × minutes) keeps 25%.
+    The line itself gets a 20% vote.
+  * Swing: his own out-of-sample misses, mixed with the league-wide swing for his level;
+    rushing/receiving yards use a skewed curve (they're lopsided).
+  * Teammates in/out (basketball): regulars ruled out tonight vs his recent games (+),
+    regulars back after missing his recent games (−), by minutes and chance to play.
   * Basketball matchup = what the opponent allows in THAT stat (from box
     scores) and the game's expected pace.
   * His injury is scored for severity: the report's wording (soreness vs
@@ -53,7 +58,7 @@ WHAT GOES INTO A PLAYER PROJECTION
       - NBA / college: opponent's points allowed per game (ESPN)
   * Then transparent adjustments, each printed with its multiplier:
       - Vegas implied team total vs his team's normal scoring (ESPN odds)
-      - Teammates out: his real numbers with vs without them this season
+      - Teammates out: his real numbers with vs without them this season (football)
       - Blowout risk for starters (big spreads, basketball)
       - Game script (football): big favorites run more, big underdogs pass more
       - Weather (outdoor football): wind, rain/snow, cold at kickoff (Open-Meteo)
@@ -72,6 +77,8 @@ WHAT GOES INTO A TEAM PICK
     the last week, head-to-head, scoring, injuries, weather, field surface and
     each team's record on it, altitude
   * Weather adjustment to the total for outdoor football
+  * NFL: who starts at QB tonight vs who's in the team's rating (EPA per play; sized from
+    closing spreads 2013-26), and cover chances that know 3 and 7 are key numbers
   * Compared to the market spread, total and moneyline -> cover %, over %, edge
   * Walk-forward backtest: how it would have done on recent game days, including
     against the spread when ESPN still has those lines
@@ -128,7 +135,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.05.4"     # bumped with every update
+VERSION = "2026.12.06.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -176,6 +183,94 @@ INACTIVE_GAMES = 2
 TEAMMATE_CAP = (0.95, 1.12)    # all teammates-out effects combined
 TOTAL_ADJ_CAP = {"NBA": (0.87, 1.13), "CBB": (0.87, 1.13),   # everything combined
                  "NFL": (0.82, 1.15), "CFB": (0.82, 1.15)}    # football: weather can matter more
+
+# ---------------------------------------------------------------- 2026-12-06 ACCURACY PATCH
+# Every number below was measured on REAL games before it went in: ~14,000 NBA props from the
+# 2025-26 season, ~6,000 college hoops player-games, ~3,500 NFL props from 2025-26, and every NFL game
+# since 1999 with a closing line (box scores: sportsdataverse / nflverse, the same ESPN numbers
+# the app reads).
+MODEL_GEN = 2   # bumped whenever the projection math changes. The self-learning (over/under lean,
+                # per-stat bias) only learns from props graded with the SAME math, so old corrections
+                # can't double-correct things this version already fixes.
+
+# Recent-form projection = his expected minutes (football: touches) × his production per minute.
+# (half-life of minutes, half-life of production) in games: a game that many games ago counts half.
+# Production is also weighted by minutes played (a 34-minute game says more than a 6-minute one).
+# NBA 2025-26: cut the typical miss 1.4–2.4% in every stat vs the old blend; college hoops 0.5–1%.
+FORM_HALF_LIFE = {"NBA": (4, 18), "CBB": (4, 18), "NFL": (3, 10), "CFB": (3, 10)}
+FORM_WEIGHT = {"NBA": 0.75, "CBB": 0.75, "NFL": 0.75, "CFB": 0.75}   # the old blend keeps the rest
+# Football is different by position (2025-26 NFL): a running back's carries × yards-per-touch works
+# best, but for QBs and receivers a plain recent-games average (half-life FOOTBALL_EWMA games) beat
+# touches × rate — passing and targets swing too much game to game for a per-touch rate to help.
+FOOTBALL_RATE_STATS = {"RUSH_YDS", "RUSH_ATT", "RUSH_TD", "RUSH_REC_YDS"}
+FOOTBALL_EWMA = 5
+# NFL projections ran a little high for everyone (actual ÷ projection 0.95–0.99 by stat, the old
+# projection too — players get hurt mid-game, hot stretches cool off). Half of it is taken off:
+FOOTBALL_LEVEL = {"COMP": 0.975, "PASS_ATT": 0.985, "PASS_YDS": 0.988, "REC": 0.98, "REC_YDS": 0.994,
+                  "RUSH_ATT": 0.98, "RUSH_REC_YDS": 0.986, "RUSH_YDS": 0.976, "TARGETS": 0.98,
+                  "PASS_RUSH_YDS": 0.988}
+
+# How much a player's number swings around his projection. League-wide: miss² ≈ a·proj + b·proj²
+# (maximum-likelihood fit per stat on real games); his own recent misses take over as he piles up
+# games (SPREAD_PRIOR_GAMES = how many of his games count as much as the league-wide number).
+SPREAD_PRIOR_GAMES = 40
+VAR_FIT = {"PTS": (3.64, 0.0), "REB": (1.47, 0.0), "AST": (1.25, 0.042), "3PM": (1.23, 0.0),
+           "PRA": (3.79, 0.0), "PR": (3.66, 0.0), "PA": (3.70, 0.0), "RA": (1.76, 0.0),
+           "STL": (1.05, 0.0), "BLK": (1.20, 0.0), "STOCKS": (1.23, 0.0), "TOV": (1.08, 0.0)}
+VAR_DEFAULT = (1.5, 0.0)
+NFL_VAR_FIT = {"COMP": (2.62, 0.0), "PASS_ATT": (3.51, 0.0), "PASS_YDS": (35.4, 0.0), "REC": (1.44, 0.0),
+               "REC_YDS": (22.7, 0.0), "RUSH_ATT": (2.30, 0.0), "RUSH_REC_YDS": (23.3, 0.0),
+               "RUSH_YDS": (22.3, 0.0), "TARGETS": (1.8, 0.0), "PASS_TD": (1.1, 0.0), "INT": (1.0, 0.0),
+               "RUSH_TD": (1.0, 0.0), "REC_TD": (1.0, 0.0), "PASS_RUSH_YDS": (36.0, 0.0)}
+NFL_VAR_DEFAULT = (2.0, 0.0)
+# Shape of the outcome: rushing and receiving yards are lopsided (lots of short days, a few huge
+# ones) — a skewed count curve called the line far better than the bell curve on 2025-26 NFL games
+# (rushing yards: error 0.247 → 0.234 at the line). Passing stats and basketball stay on the bell curve
+# (they tested better that way).
+SKEWED_STATS = {"RUSH_YDS", "RUSH_ATT", "RUSH_REC_YDS", "REC_YDS"}
+# NFL matchup (defense vs his position) and game script, re-measured on 2025-26:
+NFL_MATCHUP_K = 0.3                 # was 0.5 — the real effect is about a third of the gap
+SCRIPT_PER_7 = {"PASS_ATT": -0.035, "COMP": -0.03, "PASS_YDS": -0.01, "RUSH_ATT": 0.02, "RUSH_YDS": 0.02,
+                "RUSH_REC_YDS": 0.01, "RUSH_TD": 0.02}   # per 7 points his team is favored by
+
+# Teammates in / out (basketball). Measured on 2025-26: when regulars who'd been playing are ruled
+# out, everyone left gets more (+15% points on average when ~45 minutes of regulars sit); when a
+# regular RETURNS after missing his teammates' recent games, their numbers dip (−6% points, −10%
+# rebounds). Effect = exp(β × minutes that changed ÷ team minutes), per stat:
+LINEUP_OUT = {"PTS": 0.85, "PR": 0.85, "PA": 0.85, "PRA": 0.85, "AST": 0.75, "REB": 0.65, "RA": 0.72,
+              "3PM": 0.55, "TOV": 0.75, "STL": 0.3, "BLK": 0.3, "STOCKS": 0.3}
+LINEUP_BACK = {"PTS": 0.35, "PR": 0.35, "PA": 0.35, "PRA": 0.35, "AST": 0.3, "REB": 0.5, "RA": 0.4,
+               "3PM": 0.3, "TOV": 0.3, "STL": 0.1, "BLK": 0.1, "STOCKS": 0.1}
+LINEUP_CAP = (0.80, 1.30)      # roster changes are the biggest real effect — own, wider cap
+TEAM_MINUTES = {"NBA": 240.0, "CBB": 200.0}
+LINEUP_MIN_MPG = 12            # only rotation players count
+PLAY_CHANCE = {"out": 0.0, "injured reserve": 0.0, "suspension": 0.0, "doubtful": 0.1,
+               "questionable": 0.5, "game-time decision": 0.5, "day-to-day": 0.65, "probable": 0.9,
+               "available": 1.0, "active": 1.0}
+# Matchup strength per stat (how much of "opponent allows X% more to his position" to believe).
+# Measured: points ~0.3–0.4, rebounds ~0.45, assists/threes ~0.15–0.2, steals/blocks/turnovers ~0.7.
+MATCHUP_K = {"PTS": 0.35, "PR": 0.35, "PA": 0.3, "PRA": 0.35, "REB": 0.45, "AST": 0.25, "RA": 0.35,
+             "3PM": 0.25, "STL": 0.6, "BLK": 0.6, "STOCKS": 0.65, "TOV": 0.65}
+# NBA back-to-backs: players who DO suit up on the 2nd night scored/rebounded as usual in 2025-26
+# (the tired ones rest instead), so there's no longer a back-to-back cut. Rest shows up as a reason.
+
+# NFL final margins pile up on 3 and 7 (and 10, 14, 6…). Fit on every game since 1999 with a closing
+# spread: chance of each margin ∝ normal(location, NFL_KEY_SD) × weight of |margin|, with the location
+# set so the fair line splits 50/50 (that's how the market's number behaves). Scores real results far
+# better than the plain bell curve (log score −3.82 vs −3.96 per game since 2015) and prices half-points
+# around key numbers: a team that should win by exactly 3 covers −3.5 only ~45.5% (bell curve: 48.5%).
+# It still slightly UNDER-states how often games land exactly on 7 and 10, so it's on the careful side.
+NFL_KEY_SD = 13.2
+NFL_KEY_W = (0.083, 0.793, 0.790, 2.981, 0.976, 0.733, 1.253, 1.925, 0.829, 0.362, 1.307, 0.581, 0.435,
+             0.751, 1.423, 0.472, 0.702, 1.269, 0.881, 0.534, 0.957, 1.269, 0.644, 0.730, 1.347, 0.934,
+             0.852, 1.080, 1.293, 0.868, 0.877, 1.291, 0.954, 0.848, 1.099, 1.185, 0.827, 1.051, 1.275,
+             0.885, 0.942, 1.029, 0.953, 0.903, 0.877, 0.959)
+
+# NFL starting QB out: what the closing spread did when a team's main QB didn't start (2013-26,
+# 927 backup starts): about 2.6 points on average — more for a good starter, less with a decent
+# backup. Points lost = QB_BASE + QB_MAIN × (his EPA/play − avg) − QB_BACKUP × (backup's − avg).
+QB_BASE, QB_MAIN, QB_BACKUP, QB_AVG = 1.76, 9.92, 16.73, 0.041
+QB_PRIOR_PLAYS, QB_PRIOR_EPA = 250.0, -0.02     # a QB's EPA/play is pulled toward a generic starter
 
 FEATURES = ["avg_last5", "avg_last10", "avg_season", "usage_last5", "usage_season",
             "rest_days", "home", "opp_str"]
@@ -1567,6 +1662,78 @@ def predict_score(R, home_id, away_id, neutral, home_rest, away_rest):
     return ph, pa
 
 
+_NFL_M = np.arange(-70, 71)
+_NFL_LOGW = np.log(np.array([NFL_KEY_W[min(abs(int(m_)), len(NFL_KEY_W) - 1)] for m_ in _NFL_M]))
+
+
+def _nfl_pmf_at(loc):
+    lp = -0.5 * ((_NFL_M - float(loc)) / NFL_KEY_SD) ** 2 + _NFL_LOGW
+    p = np.exp(lp - lp.max())
+    return p / p.sum()
+
+
+_NFL_PMF_CACHE = {}
+
+
+def _nfl_margin_pmf(fair):
+    """Chance of each final NFL margin (home − away) when the fair margin is `fair`: the bell curve
+    reshaped by how often each margin really happens (3 and 7 far more than 2 or 9 — NFL_KEY_W), and
+    centered so a line AT the fair margin is a coin flip (ties split), like the market's own number."""
+    key = round(float(fair), 3)
+    hit = _NFL_PMF_CACHE.get(key)
+    if hit is not None:
+        return hit
+    # median of the margin with each whole-number score spread evenly over its point (k ± 0.5) = fair:
+    # at a whole number that's 'ties split', and in between it moves smoothly (7.25 ≠ 7.75)
+    k = math.floor(key + 0.5)
+    lo, hi = key - 15.0, key + 15.0
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        p = _nfl_pmf_at(mid)
+        if p[_NFL_M >= k + 1].sum() + p[_NFL_M == k].sum() * (k + 0.5 - key) > 0.5:
+            hi = mid
+        else:
+            lo = mid
+    p = _nfl_pmf_at((lo + hi) / 2)
+    if len(_NFL_PMF_CACHE) > 20000:
+        _NFL_PMF_CACHE.clear()
+    _NFL_PMF_CACHE[key] = p
+    return p
+
+
+def p_cover(sport, margin, home_spread):
+    """Chance the home side covers `home_spread` (betting notation, home −3 → −3) when the expected
+    home margin is `margin`. Pushes are left out (a pushed bet just returns the stake). NFL uses the
+    real margin shape (key numbers); other sports the bell curve."""
+    if home_spread is None or np.isnan(home_spread) or np.isnan(margin):
+        return np.nan
+    if sport == "NFL":
+        p = _nfl_margin_pmf(margin)
+        v = _NFL_M + home_spread
+        win, push = float(p[v > 0].sum()), float(p[v == 0].sum())
+        return win / max(1 - push, 1e-9)
+    return float(norm.cdf((margin + home_spread) / MARGIN_SD[sport]))
+
+
+def p_push(sport, margin, home_spread):
+    """Chance the spread pushes (whole-number NFL lines only; 0 elsewhere)."""
+    if sport != "NFL" or home_spread is None or np.isnan(home_spread) or float(home_spread) % 1:
+        return 0.0
+    p = _nfl_margin_pmf(margin)
+    return float(p[(_NFL_M + home_spread) == 0].sum())
+
+
+def p_win(sport, margin):
+    """Chance the home side wins outright (ties left out) for an expected home margin."""
+    if np.isnan(margin):
+        return np.nan
+    if sport == "NFL":
+        p = _nfl_margin_pmf(margin)
+        w_, t_ = float(p[_NFL_M > 0].sum()), float(p[_NFL_M == 0].sum())
+        return w_ / max(1 - t_, 1e-9)
+    return float(norm.cdf(margin / MARGIN_SD[sport]))
+
+
 def _game_probs(sport, g, ph, pa):
     """Win / cover / over chances. The model's numbers are blended with the market
     (TEAM_MARKET_WEIGHT) — betting lines are sharp, so a model that disagrees a lot
@@ -1583,17 +1750,18 @@ def _game_probs(sport, g, ph, pa):
     b_total = total if np.isnan(g["total_line"]) else g["total_line"] + b_t * (total - g["total_line"]) + a_t
     ph_ml, pa_ml = _american_to_prob(g["home_ml"]), _american_to_prob(g["away_ml"])
     mkt = ph_ml / (ph_ml + pa_ml) if not (np.isnan(ph_ml) or np.isnan(pa_ml)) else np.nan   # vig removed
-    p_model = float(norm.cdf(margin / MARGIN_SD[sport]))
+    p_model = p_win(sport, margin)
     if adj and not np.isnan(mk_margin):     # the learned margin already carries the market's view
-        p_win = float(norm.cdf(b_margin / MARGIN_SD[sport]))
-        p_win = p_win if np.isnan(mkt) else 0.5 * p_win + 0.5 * mkt
+        pw_ = p_win(sport, b_margin)
+        pw_ = pw_ if np.isnan(mkt) else 0.5 * pw_ + 0.5 * mkt
     else:
-        p_win = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
+        pw_ = p_model if np.isnan(mkt) else (1 - w) * p_model + w * mkt
     out = {"home_pts": ph, "away_pts": pa, "margin": margin, "total": total,
            "margin_blend": b_margin, "total_blend": b_total,
-           "p_home_win": _calibrate(p_win, "team", sport), "p_home_win_model": p_model, "mkt_home_win": mkt}
-    out["p_home_cover"] = _calibrate(norm.cdf((b_margin + g["home_spread"]) / MARGIN_SD[sport]), "team", sport) \
+           "p_home_win": _calibrate(pw_, "team", sport), "p_home_win_model": p_model, "mkt_home_win": mkt}
+    out["p_home_cover"] = _calibrate(p_cover(sport, b_margin, g["home_spread"]), "team", sport) \
         if not np.isnan(g["home_spread"]) else np.nan
+    out["p_push"] = p_push(sport, b_margin, g["home_spread"]) if not np.isnan(g["home_spread"]) else 0.0
     out["p_over"] = _calibrate(norm.cdf((b_total - g["total_line"]) / TOTAL_SD[sport]), "team", sport) \
         if not np.isnan(g["total_line"]) else np.nan
     return out
@@ -1845,6 +2013,104 @@ def crew_lean(g):
         return 0.0, ""
 
 
+def _qb_epa_rating(q, pid, before_key):
+    """A QB's EPA per play over his last 30 games (any team) before `before_key` (season, week),
+    pulled toward a generic starter (QB_PRIOR_PLAYS plays at QB_PRIOR_EPA)."""
+    h = q[(q["player_id"] == pid) & ((q["season"] < before_key[0]) |
+                                     ((q["season"] == before_key[0]) & (q["week"] < before_key[1])))]
+    h = h.sort_values(["season", "week"]).tail(30)
+    plays, epa = float(h["plays"].sum()), float(h["epa"].sum())
+    return (epa + QB_PRIOR_PLAYS * QB_PRIOR_EPA) / (plays + QB_PRIOR_PLAYS), plays
+
+
+def nfl_qb_adjust(team, when):
+    """How tonight's starting-QB situation moves this team's expected margin, in points (− = worse).
+
+    The team's rating is built from its recent games, so it already 'contains' whoever started them.
+    * Its usual starter is ruled out → the backup's drop × the share of the rating he's in.
+    * A better starter who'd been missing is listed back (probable/questionable) → the reverse.
+    Size of a QB change = what the closing spreads did, 2013-26 (QB_BASE / QB_MAIN / QB_BACKUP).
+    Returns (points, note); (0, '') when nothing changed or the data isn't there."""
+    start = _season_start(when)
+    stats, _ = _nfl_data([start - 2, start - 1, start])
+    tcol = _pick_col(stats, "team|recent_team")
+    ncol = _pick_col(stats, "player_display_name|player_name")
+    scol = next((c for c in ("sacks_suffered", "sacks") if c in stats.columns), None)
+    q = stats[stats["position"].astype(str) == "QB"].copy()
+    if "season_type" in q.columns:
+        q = q[q["season_type"].astype(str).str.upper().isin(["REG", "POST"])]
+    num = lambda c: pd.to_numeric(q[c], errors="coerce").fillna(0) if c and c in q.columns else 0.0  # noqa: E731
+    q["plays"] = num("attempts") + num(scol) + num("carries")
+    q["epa"] = num("passing_epa") + num("rushing_epa")
+    abbr = ESPN_TO_NFLV.get(team.get("abbr", ""), team.get("abbr", ""))
+    mine = q[(q[tcol] == abbr) & (q["season"] >= start - 1) & (q["plays"] > 0)]
+    cur = mine[mine["season"] == start]
+    if cur["week"].nunique() < 2:
+        return 0.0, ""
+    starters = mine.sort_values("plays").groupby(["season", "week"]).tail(1).sort_values(["season", "week"])
+    # how much each starter is 'in' the team's rating (recent games count more, last season 0.6×)
+    now_key = (start, int(cur["week"].max()) + 1)
+    wk_ago = np.where(starters["season"] == start, now_key[1] - starters["week"],
+                      now_key[1] + (19 - starters["week"]) + 30)
+    wts = 0.5 ** (wk_ago * 7 / HALF_LIFE_DAYS["NFL"]) * np.where(starters["season"] == start, 1.0, 0.6)
+    share = (pd.Series(wts, index=starters.index).groupby(starters["player_id"]).sum() / wts.sum()).to_dict()
+    names = mine.drop_duplicates("player_id", keep="last").set_index("player_id")[ncol].to_dict()
+    starts_cur = cur.sort_values("plays").groupby("week").tail(1)["player_id"].value_counts()
+    main = starts_cur.index[0]                                   # most starts this season
+    last = starters["player_id"].iloc[-1]                        # started their latest game
+    inj = _team_injuries("NFL", team)
+    qbs = list(names.values())
+
+    def chance(pid):
+        st = _status_for(names.get(pid, ""), inj, qbs)
+        return _play_chance(st) if st else 1.0, st
+
+    def drop(a, b, floor=0.5):
+        qa, _ = _qb_epa_rating(q, a, now_key)
+        qb_, _ = _qb_epa_rating(q, b, now_key) if b is not None else (QB_PRIOR_EPA, 0)
+        d = QB_BASE + QB_MAIN * (qa - QB_AVG) - QB_BACKUP * (qb_ - QB_AVG)
+        return float(np.clip(d, floor, 8.0)), qa, qb_
+
+    # the QB tonight if the expected starter can't go: most plays for them this season besides him
+    def next_up(pid):
+        others = cur[cur["player_id"] != pid].groupby("player_id")["plays"].sum().sort_values(ascending=False)
+        return others.index[0] if len(others) else None
+
+    if main == last:
+        # the usual starter has been starting: does he play tonight?
+        p_main, st_main = chance(main)
+        if p_main >= 0.999:
+            return 0.0, ""
+        backup = next_up(main)
+        d, qa, qb_ = drop(main, backup)
+        pts = -d * share.get(main, 0.0) * (1 - p_main)
+        who = names.get(backup, "an unproven backup") if backup is not None else "an unproven backup"
+        note = (f"{names.get(main, 'Starting QB')} {st_main or 'out'} → {who} likely starts: about {pts:+.1f} pts "
+                f"(EPA/play {qa:+.2f} vs {qb_:+.2f}; closing spreads since 2013 move ~2.6 pts for an average QB change)")
+    else:
+        # a fill-in started their latest game; the rating still holds the usual starter's games
+        p_main, st_main = chance(main) if _status_for(names.get(main, ""), inj, qbs) else (0.0, "")
+        p_last, st_last = chance(last)
+        tonight = last
+        if p_last < 0.5:                       # the fill-in is hurt too
+            tonight = next_up(last) if next_up(last) != main else None
+        d, qa, qb_ = drop(main, tonight, floor=-8.0)    # a fill-in can be the BETTER QB
+        sh_main = share.get(main, 0.0)
+        # main plays (prob p_main): team better than its rating; he doesn't: worse than its rating
+        pts = p_main * d * (1 - sh_main) - (1 - p_main) * d * sh_main
+        who = names.get(tonight, "an unproven backup") if tonight is not None else "an unproven backup"
+        if p_main > 0:
+            note = (f"{names.get(main, 'Their usual QB')} ({st_main}) may return after {who} started recently: "
+                    f"about {pts:+.1f} pts net (EPA/play {qa:+.2f} vs {qb_:+.2f})")
+        else:
+            note = (f"{who} starting for {names.get(main, 'the usual QB')}"
+                    + (f" ({st_main})" if st_main else "") + f", whose games are still {sh_main:.0%} of the team's "
+                    f"rating: about {pts:+.1f} pts (EPA/play {qa:+.2f} vs {qb_:+.2f})")
+    if abs(pts) < 0.3:
+        return 0.0, ""
+    return pts, note
+
+
 def game_analysis(sport, g, results, R, deep=True):
     """Model + every factor behind it for one game. deep=True adds injury impact
     (basketball) and stadium surface lookups, which take longer the first time."""
@@ -1950,11 +2216,38 @@ def game_analysis(sport, g, results, R, deep=True):
             reasons.append((other if imp >= 1 else "•",
                             f"{_short(t)} injuries: " + "; ".join(notes[:5]) + (f" — model takes off {imp:.1f} pts"
                                                                                  if imp >= 0.5 else "")))
-            if sport in OUTDOOR_SPORTS and any("(QB)" in n_ for n_ in notes):
+            if sport == "CFB" and any("(QB)" in n_ for n_ in notes):
                 reasons.append((other, f"⚠️ {_short(t)} has a QB listed out — check who starts; that's often worth "
                                        "several points and is NOT in the model"))
     ph -= imp_h
     pa -= imp_a
+    # NFL starting QB: who starts tonight vs who's in the team's rating (live games only — old injury
+    # reports aren't saved, so the season replay can't know)
+    qb_h = qb_a = 0.0
+    if sport == "NFL" and not g.get("completed"):
+        for t, side_ in ((H, "home"), (A, "away")):
+            try:
+                pts_, note_ = nfl_qb_adjust(t, when)
+            except Exception as err:  # noqa: BLE001
+                log_error("NFL QB adjustment", err, level="warn")
+                pts_, note_ = 0.0, ""
+                inj_ = _team_injuries(sport, t)
+                if len(inj_) and (inj_["pos"].astype(str).str.upper() == "QB").any() and \
+                        inj_[inj_["pos"].astype(str).str.upper() == "QB"]["status"].str.lower().isin(["out", "doubtful"]).any():
+                    note_ = (f"⚠️ {_short(t)} has a QB listed out — check who starts (couldn't size it: "
+                             f"{str(err)[:60]})")
+            if side_ == "home":
+                qb_h = pts_
+            else:
+                qb_a = pts_
+            if note_:
+                other = an if side_ == "home" else hn
+                me_ = hn if side_ == "home" else an
+                reasons.append(((me_ if pts_ > 0 else other) if abs(pts_) >= 0.3 else "•",
+                                f"{_short(t)} QB: {note_}"))
+        # a QB change moves the margin by the full amount and the total by about half
+        ph += 0.75 * qb_h - 0.25 * qb_a
+        pa += 0.75 * qb_a - 0.25 * qb_h
 
     # 8. weather + stadium
     wx = football_weather(g) if sport in OUTDOOR_SPORTS else None
@@ -1984,7 +2277,8 @@ def game_analysis(sport, g, results, R, deep=True):
 
     m = _game_probs(sport, g, ph, pa)
     m.update({"rest_home": rest_h, "rest_away": rest_a, "weather": wx, "weather_notes": wf["notes"],
-              "ctx_home": ctx_h, "ctx_away": ctx_a, "inj_home": imp_h, "inj_away": imp_a})
+              "ctx_home": ctx_h, "ctx_away": ctx_a, "inj_home": imp_h, "inj_away": imp_a,
+              "qb_home": qb_h, "qb_away": qb_a})
 
     # 9. the bets
     bets = []
@@ -1998,7 +2292,9 @@ def game_analysis(sport, g, results, R, deep=True):
                      "gap": gap, "ok": gap >= EDGE_TO_FLAG[sport] and p >= TEAM_MIN_PROB,
                      "label": f"{hn if home_side else an} {line_:+.1f}",
                      "why": f"model line {hn} {model_line:+.1f} vs market {hn} {g['home_spread']:+.1f} "
-                            f"(blended {hn} {-m['margin_blend']:+.1f})"})
+                            f"(blended {hn} {-m['margin_blend']:+.1f})"
+                            + (f"; lands exactly on the number (push) {m['p_push']:.0%} of the time"
+                               if m.get("p_push", 0) >= 0.01 else "")})
     if not np.isnan(g["total_line"]):
         over = m["p_over"] >= 0.5
         p = m["p_over"] if over else 1 - m["p_over"]
@@ -2750,7 +3046,18 @@ def team_context(sport, team_id, when, opp_id=None):
 
 def team_player_stats(sport, team_id, when):
     """Per-player minutes/points this season from box scores (basketball), and how
-    many of the team's last 10 games each player played — used for injury impact."""
+    many of the team's last 10 games each player played — used for injury impact and
+    the teammates in/out factor. Kept for the day (every prop on a team reuses it)."""
+    key = ("tps", sport, str(team_id), str(pd.Timestamp(when).date()))
+    if key in _cache:
+        return _cache[key]
+    out = _team_player_stats(sport, team_id, when)
+    if len(out):
+        _cache[key] = out
+    return out
+
+
+def _team_player_stats(sport, team_id, when):
     ss = _season_start(when)
     try:
         sc = team_schedule(sport, team_id, ss)
@@ -2911,7 +3218,7 @@ def load_basketball(sport, player, stat, team=None, date=None):
         tid = opp_team["id"] if opp_team else (espn_team(sport, query) or {}).get("id")
         return _allowed(sport, tid, start)
 
-    return {"logs": logs.drop(columns="OPP_ID"), "team": t["abbr"] or t["name"], "team_obj": t,
+    return {"logs": logs.drop(columns="OPP_ID"), "team": t["abbr"] or t["name"], "team_obj": t, "lineups": lineups,
             "current_season": start, "played_keys": played_keys, "opp_now": opp_now}
 
 
@@ -3205,6 +3512,69 @@ def injury_factors(sport, stat, status, text, severity=1.0):
 
 # ======================================================= PLAYER MODEL =====
 
+def _ewma(v, hl):
+    """Recency-weighted average: a value `hl` places back counts half as much as the newest."""
+    v = np.asarray(v, float)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return np.nan
+    w = 0.5 ** ((len(v) - 1 - np.arange(len(v))) / max(float(hl), 0.5))
+    return float(np.sum(w * v) / np.sum(w))
+
+
+def _form_mean(vals, use, seas, sport, stat=None):
+    """Recent-form projection: his expected minutes (football: touches) × his production per minute.
+    Both weighted toward recent games; production also weighted by minutes played, so a 6-minute
+    garbage-time cameo barely moves his per-minute rate. Football passing/receiving stats use a plain
+    recent-games average instead (tested better). NaN if there's nothing to go on."""
+    v = np.asarray(vals, float)
+    m = np.asarray(use, float)
+    n = len(v)
+    if n == 0:
+        return np.nan
+    if sport in ("NFL", "CFB") and stat not in FOOTBALL_RATE_STATS:
+        return _ewma(v, FOOTBALL_EWMA)
+    hm, hr = FORM_HALF_LIFE.get(sport, (4, 18))
+    ok = np.isfinite(v) & np.isfinite(m) & (m > 0)
+    if ok.sum() < 3:          # no usable minutes/touches → plain recent-form average
+        return _ewma(v, hr / 2)
+    s = np.asarray(seas)
+    cur = (s == s[-1]) & ok
+    mm = _ewma(m[cur] if cur.sum() >= 3 else m[ok], hm)
+    w = 0.5 ** ((n - 1 - np.arange(n)) / hr)
+    rate = float(np.sum((w * v)[ok]) / max(np.sum((w * m)[ok]), 1e-9))
+    return float(max(mm * rate, 0.0))
+
+
+def _var_fit(sport, stat):
+    if sport in ("NFL", "CFB"):
+        return NFL_VAR_FIT.get(stat, NFL_VAR_DEFAULT)
+    return VAR_FIT.get(stat, VAR_DEFAULT)
+
+
+def _form_spread(vals, use, seas, sport, stat, mean, k=25, start=8):
+    """Typical swing around the projection: his own out-of-sample misses (each of his last `k`
+    games predicted from only the games before it) blended with the league-wide swing for a player
+    projected at `mean` — his own counts fully only once he has SPREAD_PRIOR_GAMES of them."""
+    a, b = _var_fit(sport, stat)
+    mu = max(float(mean), 0.05)
+    league = a * mu + b * mu * mu
+    v = np.asarray(vals, float)
+    m = np.asarray(use, float)
+    s = np.asarray(seas)
+    errs = []
+    for i in range(max(start, len(v) - k), len(v)):
+        f = _form_mean(v[:i], m[:i], s[:i], sport, stat)
+        if np.isfinite(f) and np.isfinite(v[i]):
+            errs.append(v[i] - f)
+    if len(errs) >= 5:
+        own = float(np.mean(np.square(errs)))
+        var = (len(errs) * own + SPREAD_PRIOR_GAMES * league) / (len(errs) + SPREAD_PRIOR_GAMES)
+    else:
+        var = league
+    return float(max(np.sqrt(var), 0.5))
+
+
 def build_features(logs):
     """One row per game, using only games BEFORE it."""
     df = logs.dropna(subset=["GAME_DATE"]).sort_values("GAME_DATE").reset_index(drop=True)
@@ -3230,8 +3600,40 @@ def build_features(logs):
     return df, df.iloc[1:].reset_index(drop=True)
 
 
-def _predict(train, row, parts=False):
-    """Three estimates, blended:
+def _predict(train, row, parts=False, sport=None, stat=None):
+    """The projection, from his games only (game factors come later in analyze):
+       * recent-form projection (FORM_WEIGHT of it): expected minutes/touches × production per
+         minute, both recency-weighted — the best single estimate on real games
+       * the older blend for the rest: machine learning on his games, a weighted average of recent
+         form, and a simple per-minute × minutes estimate
+       Swing: his own out-of-sample misses blended with the league-wide swing for that projection."""
+    old_mean, old_spread, old_parts = _predict_old(train, row)
+    form = np.nan
+    if sport and len(train) >= 3:
+        try:
+            form = _form_mean(train["TARGET"].values, pd.to_numeric(train["USAGE"], errors="coerce").values,
+                              train["SEASON"].values, sport, stat)
+        except Exception:  # noqa: BLE001
+            form = np.nan
+    if np.isfinite(form):
+        w = FORM_WEIGHT.get(sport, 0.75)
+        mean = float(max(w * form + (1 - w) * old_mean, 0.0))
+        if sport in ("NFL", "CFB"):
+            mean *= FOOTBALL_LEVEL.get(stat, 1.0)
+        try:
+            spread = _form_spread(train["TARGET"].values, pd.to_numeric(train["USAGE"], errors="coerce").values,
+                                  train["SEASON"].values, sport, stat, mean)
+        except Exception:  # noqa: BLE001
+            spread = old_spread
+    else:
+        mean, spread = old_mean, old_spread
+    if parts:
+        return mean, spread, dict(old_parts, form=form, old=old_mean)
+    return mean, spread
+
+
+def _predict_old(train, row):
+    """Three estimates, blended (the pre-2026-12-06 projection; still 25–50% of the new one):
        1. machine learning on his games (recent games weighted more)
        2. a simple weighted average of recent form
        3. his production per minute/touch × his expected minutes/touches"""
@@ -3262,18 +3664,20 @@ def _predict(train, row, parts=False):
     mean = base if np.isnan(rate_model) else 0.6 * base + 0.4 * rate_model
     spread = max(spread, 0.25 * max(mean, 0.0))   # real games never swing less than this
     mean = max(mean, 0.0)
-    if parts:
-        return mean, spread, {"ml": ml, "simple": simple, "rate": rate_model}
-    return mean, spread
+    return mean, spread, {"ml": ml, "simple": simple, "rate": rate_model}
 
 
-def sim_draws(mean, spread, n=SIMULATIONS, seed=11):
+def sim_draws(mean, spread, n=SIMULATIONS, seed=11, stat=None):
     """Whole-number game outcomes. Low counts use a negative binomial (Poisson with
     extra spread when his games swing more than Poisson allows); bigger numbers a
-    rounded normal."""
+    rounded normal — except lopsided stats (rushing/receiving yards, carries), which keep the
+    skewed negative binomial at any size (it called the line better on real NFL games)."""
     rng = np.random.default_rng(seed)
     mean = max(mean, 0.01)
     var = max(spread, 0.01) ** 2
+    if stat in SKEWED_STATS and var > mean * 1.05:
+        r_ = mean ** 2 / (var - mean)
+        return rng.negative_binomial(r_, r_ / (r_ + mean), n)
     if mean < 8:
         if var > mean * 1.05:
             r_ = mean ** 2 / (var - mean)
@@ -3289,22 +3693,22 @@ def line_probs(draws, line):
     return over, 1 - over - push, push
 
 
-def simulate(mean, spread, line, n=SIMULATIONS, seed=11):
+def simulate(mean, spread, line, n=SIMULATIONS, seed=11, stat=None):
     """Chance of OVER given the leg doesn't push (Underdog drops pushed legs)."""
-    o, u, _ = line_probs(sim_draws(mean, spread, n, seed), line)
+    o, u, _ = line_probs(sim_draws(mean, spread, n, seed, stat=stat), line)
     return o / (o + u) if o + u > 0 else 0.5
 
 
-def backtest(feats, games=25):
+def backtest(feats, games=25, sport=None, stat=None):
     """Walk forward: train only on earlier games, project, grade vs a stand-in line
     (his 10-game average rounded to .5, since old lines aren't free)."""
     out = []
     for i in range(max(30, len(feats) - games), len(feats)):
         train, row = feats.iloc[:i], feats.iloc[[i]]
-        mean, spread = _predict(train, row)
+        mean, spread = _predict(train, row, sport=sport, stat=stat)
         line = np.floor(row["avg_last10"].iloc[0] * 2) / 2 + 0.5
         mean = (1 - PROP_MARKET_WEIGHT) * mean + PROP_MARKET_WEIGHT * line
-        p = _calibrate(simulate(mean, spread, line))
+        p = _calibrate(simulate(mean, spread, line, stat=stat), stat=stat)
         actual = row["TARGET"].iloc[0]
         out.append({"correct": (actual > line) == (p >= 0.5),
                     "confident": max(p, 1 - p) >= BREAK_EVEN["2-pick power"],
@@ -3340,6 +3744,146 @@ def _with_without(data, logs, name, per_minute=False):
             ratio *= float(np.clip(m_wo / m_with, 0.75, 1.35))
     recent_missed = float(absent.tail(10).mean())
     return ratio, n_abs, recent_missed
+
+
+def _team_roster_names(sport, team_id):
+    """Normalized names on the team's ESPN roster today (None if it can't be read)."""
+    key = ("roster", sport, str(team_id), str(_day().date()))
+    if key in _cache:
+        return _cache[key]
+    out = None
+    try:
+        data = _get_json(f"{_espn_base(sport)}/teams/{team_id}/roster", ttl_hours=12)
+        names = set()
+        for a in data.get("athletes", []) or []:
+            for p_ in (a.get("items", []) if "items" in a else [a]):
+                if p_.get("displayName"):
+                    names.add(_norm_name(p_["displayName"]))
+        out = names if len(names) >= 5 else None
+    except Exception:  # noqa: BLE001
+        out = None
+    _cache[key] = out
+    return out
+
+
+def _play_chance(status):
+    """Chance a listed player plays tonight, from the report's wording."""
+    st = str(status or "").strip().lower()
+    if not st:
+        return 1.0
+    for word, p in sorted(PLAY_CHANCE.items(), key=lambda kv: -len(kv[0])):
+        if word in st:
+            return p
+    return 0.0 if "out" in st else 0.5
+
+
+def _status_for(name, inj_team, teammates):
+    """His status on tonight's report ('' if not listed). Exact name first; a looser 'first
+    initial + last name' match only when no other teammate could be the one listed (two
+    J. Williams on one roster must not swap injuries)."""
+    if inj_team is None or not len(inj_team):
+        return ""
+    me = _norm_name(name)
+    names = [_norm_name(x) for x in inj_team["player"]]
+    for i, n_ in enumerate(names):
+        if n_ == me:
+            return str(inj_team["status"].iloc[i])
+    parts = me.split()
+    if not parts:
+        return ""
+    others = {_norm_name(t) for t in teammates} - {me}
+    for i, n_ in enumerate(names):
+        np_ = n_.split()
+        if np_ and np_[-1] == parts[-1] and np_[0][:1] == parts[0][:1] and n_ not in others:
+            clash = [o for o in others if o.split() and o.split()[-1] == parts[-1] and o.split()[0][:1] == parts[0][:1]]
+            if not clash:
+                return str(inj_team["status"].iloc[i])
+    return ""
+
+
+def lineup_factor(sport, stat, data, logs, team_info, inj_team, player, when, teammates_out=None):
+    """Teammates IN and OUT tonight compared with his recent games (basketball).
+
+    His recent numbers already reflect who was around for them. What changes tonight:
+      * a regular who'd been playing is ruled out → his minutes are up for grabs (+)
+      * a regular who'd been missing is back → he takes his minutes back (−)
+    Each teammate counts by his minutes per game × how much of the change is new (EWMA presence in
+    this player's last 8 games, half-life 4) × his chance to play from the report's wording.
+    Measured on 2025-26 NBA games (see LINEUP_OUT / LINEUP_BACK). None if there's too little to go on."""
+    cur = logs[logs["SEASON"] == data["current_season"]].sort_values("GAME_DATE")
+    if len(cur) < 3:
+        return None
+    recent = cur["GAME_KEY"].astype(str).tail(8).tolist()
+    w = 0.5 ** ((len(recent) - 1 - np.arange(len(recent))) / 4.0)
+    ps = team_player_stats(sport, team_info["id"], when)
+    if ps is None or ps.empty:
+        return None
+    lineups = data.get("lineups") or {}
+    by_game = {str(k): {_norm_name(n_) for n_ in v} for k, v in lineups.items()}
+    roster = _team_roster_names(sport, team_info["id"])
+    override = [str(o).strip() for o in (teammates_out or []) if str(o).strip()]
+    max_gp = float(ps["gp"].max()) if len(ps) else 0.0
+    team_names = ps["name"].astype(str).tolist()
+    me_n = _norm_name(player)
+    me_exact = any(_norm_name(n_) == me_n for n_ in team_names)   # exact first: two J. Williams on one team
+    out_min = back_min = 0.0
+    out_d, back_d, ww_notes = [], [], []
+    for r in ps.itertuples(index=False):
+        name = str(r.name)
+        is_me = _norm_name(name) == me_n if me_exact else _name_hits([name], player)[0]
+        if is_me or r.mpg < LINEUP_MIN_MPG or r.gp < 3:
+            continue
+        nn = _norm_name(name)
+        if by_game:
+            pres_v = np.array([nn in by_game.get(k, set()) for k in recent], float)
+        else:
+            pk = data["played_keys"](name)
+            if pk is None:
+                return None
+            pk = {str(x) for x in pk}
+            pres_v = np.array([k in pk for k in recent], float)
+        pres = float(np.sum(w * pres_v) / np.sum(w))
+        status = _status_for(name, inj_team, team_names)
+        on_roster = roster is None or nn in roster
+        if override:                   # names typed in the app replace the injury report
+            p_play = 0.0 if any(_name_hits(override, name)) else 1.0
+            status = "out (you listed him)" if p_play == 0 else ""
+        elif status:
+            p_play = _play_chance(status)
+        elif roster is not None and not on_roster:
+            p_play = 0.0               # traded or waived since his last game with them
+        else:
+            p_play = 1.0
+        o = float(r.mpg) * pres * (1 - p_play)
+        b = 0.0
+        if pres < 0.999 and p_play > 0:
+            if status and _play_chance(status) > 0:      # listed but expected back (probable / questionable)
+                b = float(r.mpg) * (1 - pres) * p_play
+            elif (not status and roster is not None and on_roster and r.mpg >= 20 and r.gp >= 0.5 * max_gp
+                  and len(pres_v) >= 5 and pres_v[-1] == 0 and (pres_v[-3:] == 0).sum() <= 2
+                  and pres_v[:-2].sum() >= 3):
+                # a regular who sat only his last game or two (rest, personal, a knock) and isn't on
+                # tonight's report: probably back. Longer absences need the report to say he's back.
+                b = float(r.mpg) * (1 - pres) * 0.6
+        out_min += o
+        back_min += b
+        if o >= 2 and p_play <= 0.5:          # only real 'probably sits' cases are listed as out
+            out_d.append(f"{name}: {status or 'gone from the roster'}, {r.mpg:.0f} min/g, "
+                         f"played in {pres:.0%} of his recent games")
+        if b >= 2:
+            back_d.append(f"{name}: {status or 'not on the injury report'}, {r.mpg:.0f} min/g, "
+                          f"missed {1 - pres:.0%} of his recent games")
+        if o >= 2 and p_play <= 0.5:
+            try:
+                ww = _with_without(data, logs, name, per_minute=True)
+            except Exception:  # noqa: BLE001
+                ww = None
+            if ww:
+                ww_notes.append(f"{name} out: {ww[0] - 1:+.0%} per {ww[1]} games without him")
+    tm = TEAM_MINUTES.get(sport, 240.0)
+    raw = math.exp(LINEUP_OUT.get(stat, 0.6) * out_min / tm - LINEUP_BACK.get(stat, 0.3) * back_min / tm)
+    return {"f": float(np.clip(raw, *LINEUP_CAP)), "raw": raw, "out_detail": out_d, "back_detail": back_d,
+            "out_min": out_min, "back_min": back_min, "ww": ww_notes}
 
 
 def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game_date=None,
@@ -3409,7 +3953,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     up["rate_last10"] = rate_all.tail(10).mean()
     up["rate_season"] = (cs["TARGET"] / cs["USAGE"].where(cs["USAGE"] > 0)).mean()
     upcoming = pd.DataFrame([up])
-    base_mean, spread, parts = _predict(feats, upcoming, parts=True)
+    base_mean, spread, parts = _predict(feats, upcoming, parts=True, sport=sport, stat=stat)
 
     # ------------------------------------------------------------ context
     team_info = g[side] if g is not None else None
@@ -3437,8 +3981,17 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     outs = list(teammates_out) if teammates_out else (
         inj_team[inj_team["status"].str.lower().isin(["out", "doubtful"])]["player"].tolist() if len(inj_team) else [])
     outs = [o for o in outs if not _name_hits([o], player)[0]]
-    tm_detail, tm_f = [], 1.0
-    for name in outs[:6]:
+    tm_detail, tm_f, back_detail, lineup = [], 1.0, [], None
+    if sport in ("NBA", "CBB") and team_info:
+        # basketball: who's in and who's out vs his recent games (measured on real games, see LINEUP_OUT)
+        try:
+            lineup = lineup_factor(sport, stat, data, logs, team_info, inj_team, player, when, teammates_out)
+        except Exception as err:  # noqa: BLE001
+            log_error("teammates in/out", err, level="warn")
+            lineup = None
+    if lineup is not None:
+        tm_f, tm_detail, back_detail = lineup["f"], lineup["out_detail"], lineup["back_detail"]
+    for name in ([] if lineup is not None else outs[:6]):
         try:
             ww = _with_without(data, logs, name, per_minute=sport in ("NBA", "CBB"))
         except Exception:  # noqa: BLE001
@@ -3451,7 +4004,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         tm_f *= f
         tm_detail.append(f"{name}: {ratio - 1:+.0%} in {n} g without, out for "
                          f"{recent_missed:.0%} of his last 10 → counts {f - 1:+.1%}")
-    if tm_detail:
+    if tm_detail and lineup is None:
         capped = float(np.clip(tm_f, *TEAMMATE_CAP))
         if abs(capped - 1) >= 0.005:
             adj.append(("teammates out (combined" + (", capped)" if capped != tm_f else ")"), capped))
@@ -3525,7 +4078,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
                         who = {"G": " to guards", "F": " to forwards", "C": " to centers"}[my_pos]
                 if league_ > 0:
                     raw_ = allowed_ / league_
-                    k = 0.35 if (stat in ("PTS", "PA", "PR", "PRA") and adj and adj[-1][0].startswith("Vegas")) else 0.6
+                    # how much of it to believe, per stat (measured on 2025-26 games); the Vegas team
+                    # total already carries part of the defense for scoring stats
+                    vegas_on = any(l_.startswith("Vegas") for l_, _ in adj)
+                    k = MATCHUP_K.get(stat, 0.5) * (0.7 if (stat in ("PTS", "PA", "PR", "PRA") and vegas_on) else 1.0)
                     shrink = n_ / (n_ + 8)
                     f = float(np.clip(1 + (raw_ ** k - 1) * shrink, 0.9, 1.1))
                     match_info = {"allowed": allowed_, "league": league_, "raw": raw_, "n": n_, "who": who}
@@ -3543,7 +4099,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             pass
     elif sport == "NFL" and feats["opp_str"].mean() > 0 and opp_now > 0:
         raw_ = opp_now / float(feats["opp_str"].mean())
-        f = float(np.clip(raw_ ** 0.5, 0.92, 1.08))
+        f = float(np.clip(raw_ ** NFL_MATCHUP_K, 0.92, 1.08))
         if abs(f - 1) >= 0.005:
             adj.append((f"matchup: defense allows {opp_now:.1f} to his position (his usual {feats['opp_str'].mean():.1f})", f))
     elif sport == "CFB" and feats["opp_str"].mean() > 0 and opp_now > 0:
@@ -3558,7 +4114,20 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
                         0.93 if abs(team_spread) >= huge else 0.96))
 
     wx = None
-    if sport in OUTDOOR_SPORTS:
+    if sport == "NFL":
+        if not np.isnan(team_spread) and stat in SCRIPT_PER_7:
+            # measured on 2025-26: favorites throw less and run more, smoothly with the spread
+            f = float(np.exp(SCRIPT_PER_7[stat] * np.clip(-team_spread, -17, 17) / 7))
+            if abs(f - 1) >= 0.005:
+                fav = team_spread < 0
+                adj.append((f"game script ({'favored' if fav else 'underdog'} by {abs(team_spread):.1f})", f))
+        wx = football_weather(g)
+        wf = weather_factors(wx)
+        f = wf["pass"] if stat in PASS_GAME else wf["rush"] if stat in RUSH_GAME else \
+            (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
+        if wf["notes"] and f != 1.0:
+            adj.append(("weather: " + ", ".join(wf["notes"]), f))
+    elif sport in OUTDOOR_SPORTS:
         if not np.isnan(team_spread) and abs(team_spread) >= 7:
             fav = team_spread < 0
             gs = {"pass": 0.97 if fav else 1.05, "rush": 1.05 if fav else 0.94}
@@ -3572,9 +4141,6 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
         if wf["notes"] and f != 1.0:
             adj.append(("weather: " + ", ".join(wf["notes"]), f))
-
-    if sport in ("NBA", "CBB") and up["rest_days"] <= 1:
-        adj.append(("back-to-back (tired legs)", 0.97))
 
     raw_f = float(np.prod([f for _, f in adj])) if adj else 1.0
     lo, hi = TOTAL_ADJ_CAP[sport]
@@ -3634,18 +4200,27 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             if abs(f - 1) >= 0.01:
                 role.append((f"moved to the bench (last 2 games) — he averages {bench['TARGET'].mean():.1f} off the "
                              f"bench vs {base_avg:.1f} overall", f))
-    role_f = float(np.prod([f for _, f in role])) if role else 1.0
+    new_proj = np.isfinite(parts.get("form", np.nan))
+    # the recent-minutes projection already sees a new role (tested on 2025-26: no gain from also
+    # multiplying), so a role change is shown as a reason and only multiplies on the old projection
+    role_f = (float(np.prod([f for _, f in role])) if role else 1.0) if not new_proj else 1.0
+    lineup_f = float(tm_f) if lineup is not None else 1.0     # basketball teammates in/out (own cap)
 
     # ------------------------------------------------- final number + odds
-    model_mean = base_mean * total_f * health_f * role_f
+    model_mean = base_mean * total_f * health_f * role_f * lineup_f
     mean = (1 - PROP_MARKET_WEIGHT) * model_mean + PROP_MARKET_WEIGHT * line
     try:
         bias_adj, bias_note = stat_bias(sport, stat, line)     # fix stats the model keeps missing
     except Exception:  # noqa: BLE001
         bias_adj, bias_note = 0.0, ""
     mean = max(mean + bias_adj, 0.0)
-    spread = spread * total_f * health_f * role_f * (1.15 if risky else 1.0)
-    draws = sim_draws(mean, spread)
+    # the swing grows slower than the projection (real games: miss² ≈ a·proj + b·proj²), so a 15% bump
+    # in his number widens his range ~7%, not 15%
+    a_v, b_v = _var_fit(sport, stat)
+    mu_v = max(base_mean, 0.05)
+    e_v = 0.5 * (a_v + 2 * b_v * mu_v) / (a_v + b_v * mu_v) if new_proj else 1.0
+    spread = spread * (total_f * health_f * role_f * lineup_f) ** e_v * (1.15 if risky else 1.0)
+    draws = sim_draws(mean, spread, stat=stat)
     o_, u_, push = line_probs(draws, line)
     p_raw = o_ / (o_ + u_) if o_ + u_ > 0 else 0.5
     try:
@@ -3756,7 +4331,8 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             f"vs {opponent} before: avg {vs.mean():.1f} in {len(vs)} game(s), over the line {(vs > line).sum()}x", "h2h")
     rest_now = int(up["rest_days"])
     if sport in ("NBA", "CBB") and rest_now <= 1:
-        why("UNDER", "He's on a back-to-back (tired legs, sometimes fewer minutes)", "rest")
+        why("•", "Back-to-back: players who suit up on the 2nd night play about normally (2025-26 data) — "
+                 "the risk is him resting, so check he's active", "rest")
     else:
         why("•", f"Rest: {rest_now} day(s) since his last game")
     ctx_me = ctx_op = {}
@@ -3781,7 +4357,15 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             why("OVER" if len(opp_out) >= 2 else "•",
                 f"{opponent} missing: " + ", ".join(f"{r.player}{' (' + r.pos + ')' if r.pos else ''}"
                                                     for r in opp_out.head(5).itertuples()), "opp_injuries")
-    if tm_detail:
+    if lineup is not None:
+        if tm_detail or back_detail:
+            parts_ = ([f"OUT — {'; '.join(tm_detail)}"] if tm_detail else []) + \
+                     ([f"BACK — {'; '.join(back_detail)}"] if back_detail else [])
+            why("OVER" if lineup_f > 1.005 else "UNDER" if lineup_f < 0.995 else "•",
+                f"Teammates in/out vs his recent games → ×{lineup_f:.2f}: " + " · ".join(parts_), "lineup")
+        for w_ in lineup.get("ww", []):
+            why("•", f"With/without this season: {w_}")
+    elif tm_detail:
         why("OVER" if tm_f > 1 else "UNDER", "Teammates out: " + "; ".join(tm_detail), "teammates")
     for label, f in adj:
         if label.startswith("Vegas"):
@@ -3809,7 +4393,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     for label, f in health:
         why("UNDER", f"⚠️ Health: {label} (×{f:.2f})", "health")
     for label, f in role:
-        why("OVER" if f > 1 else "UNDER", f"Role change: {label} (×{f:.2f})", "starter")
+        if new_proj:
+            why("•", f"Role change: {label} — already in his recent-minutes projection")
+        else:
+            why("OVER" if f > 1 else "UNDER", f"Role change: {label} (×{f:.2f})", "starter")
     for n_ in sev_notes:
         why("•", f"Injury read: {n_}")
     if missed >= 1:
@@ -3880,7 +4467,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
 
     bt_summary = None
     if show_backtest and len(feats) > 35:
-        bt = backtest(feats)
+        bt = backtest(feats, sport=sport, stat=stat)
         conf = bt[bt["confident"]]
         bt_summary = {"n": len(bt), "right": float(bt["correct"].mean()),
                       "conf_right": float(conf["correct"].mean()) if len(conf) else None,
@@ -3901,9 +4488,16 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     say(f"Rest days: {rest_now}" + ("  (back-to-back)" if sport in ("NBA", "CBB") and rest_now <= 1 else ""))
     if wx:
         say(f"Kickoff weather: {wx['temp']:.0f}°F, wind {wx['wind']:.0f} mph, precip chance {wx['precip_prob']:.0f}%")
-    say(f"\nModel projection:      {base_mean:.1f}   (ML {parts['ml']:.1f} · recent form {parts['simple']:.1f}"
-        + (f" · per-{'minute' if sport in ('NBA', 'CBB') else 'touch'} × usage {parts['rate']:.1f}" if not np.isnan(parts['rate']) else "")
-        + ")" if not np.isnan(parts["ml"]) else f"\nModel projection:      {base_mean:.1f}")
+    unit_ = "minute" if sport in ("NBA", "CBB") else "touch"
+    old_bits = [f"ML {parts['ml']:.1f}" if not np.isnan(parts.get("ml", np.nan)) else "",
+                f"averages {parts['simple']:.1f}",
+                f"per-{unit_} × usage {parts['rate']:.1f}" if not np.isnan(parts.get("rate", np.nan)) else ""]
+    old_txt = " · ".join(b_ for b_ in old_bits if b_)
+    if np.isfinite(parts.get("form", np.nan)):
+        say(f"\nModel projection:      {base_mean:.1f}   (recent {unit_}s × per-{unit_} form "
+            f"{parts['form']:.1f}, {FORM_WEIGHT.get(sport, 0.75):.0%} · older blend {parts['old']:.1f}: {old_txt})")
+    else:
+        say(f"\nModel projection:      {base_mean:.1f}   ({old_txt})")
     for label, f in adj:
         say(f"  × {f:.3f}  {label}")
         if label.startswith("teammates out"):
@@ -3911,7 +4505,15 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
                 say(f"           {d}")
     if total_f != raw_f:
         say(f"  (these together were ×{raw_f:.3f}; capped at ×{total_f:.3f} so small tweaks can't stack up)")
-    if role:
+    if lineup is not None and (tm_detail or back_detail):
+        say(f"  Teammates in/out (own cap {LINEUP_CAP[0]:g}–{LINEUP_CAP[1]:g}):")
+        say(f"  × {lineup_f:.3f}  {lineup['out_min']:.0f} min of regulars out, {lineup['back_min']:.0f} min back "
+            "(vs his recent games)")
+        for d in tm_detail:
+            say(f"           out: {d}")
+        for d in back_detail:
+            say(f"           back: {d}")
+    if role and not new_proj:
         say("  Role change (not capped):")
         for label, f in role:
             say(f"  × {f:.3f}  {label}")
@@ -3974,7 +4576,11 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "risky": risky, "push": push, "ladder": ladder, "sanity": sanity, "backtest": bt_summary,
             "season_avg": float(cur_vals.mean()), "l5": float(l5), "l10": float(recent.mean()),
             "hits": hits, "n_recent": len(recent), "recent_games": recent_games, "rest": rest_now,
-            "weather": wx, "ctx_me": ctx_me, "ctx_op": ctx_op, "tm_detail": tm_detail}
+            "weather": wx, "ctx_me": ctx_me, "ctx_op": ctx_op, "tm_detail": tm_detail,
+            "back_detail": back_detail, "lineup_f": lineup_f,
+            "lineup": ({k_: v_ for k_, v_ in lineup.items() if k_ in ("out_min", "back_min", "raw")}
+                       if lineup is not None else None),
+            "new_proj": bool(new_proj), "role_applied": bool(role) and not new_proj}
 
 
 # ===================================================== ENTRY BUILDER =====
@@ -4255,7 +4861,7 @@ def slate(picks, show_entries=True, payout=None):
 
 TRACK_COLS = ["id", "logged", "kind", "source", "entry_id", "sport", "player", "stat", "line", "pick",
               "mult", "prob", "raw_prob", "projection", "agree", "factors", "team", "opponent", "game_date",
-              "game_id", "status", "actual", "result", "close_line", "clv"]
+              "game_id", "status", "actual", "result", "close_line", "clv", "mv"]
 ENTRY_COLS = ["entry_id", "logged", "game_date", "n", "type", "stake", "payout", "legs",
               "status", "returned", "profit"]
 _LAST = {"prop": None, "slate": [], "game": None, "best": None, "entries": None, "entry_check": None,
@@ -4366,7 +4972,7 @@ def _prop_row(r, source="me", entry_id=""):
                                "mkt=" + ("books" if (r.get("market") or {}).get("n_books")
                                          else "pp" if r.get("market") else "none")]),
         "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
-        "game_id": r.get("game_id") or "", "status": r.get("status", "")}
+        "game_id": r.get("game_id") or "", "status": r.get("status", ""), "mv": MODEL_GEN}
 
 
 def _team_row(l, source="me", entry_id=""):
@@ -4376,7 +4982,7 @@ def _team_row(l, source="me", entry_id=""):
             "prob": round(l["prob"], 4), "raw_prob": round(_uncalibrate(l["prob"]), 4),
             "projection": round(float(l.get("projection", float("nan"))), 2), "agree": l.get("agree", ""),
             "team": l.get("team", ""), "opponent": l.get("opponent", ""), "game_date": l["game_date"],
-            "game_id": l.get("game_id") or ""}
+            "game_id": l.get("game_id") or "", "mv": MODEL_GEN}
 
 
 def _save_leg(l, source="me", entry_id=""):
@@ -4405,7 +5011,8 @@ def log_team_bet(sport, ga, bet, source="me"):
         "prob": round(bet["prob"], 4), "raw_prob": round(_uncalibrate(bet["prob"]), 4),
         "projection": round(ga["model"]["margin"] if bet["market"] != "TOTAL" else ga["model"]["total"], 2),
         "agree": sum(1 for t, _ in ga["reasons"] if t == bet["pick"]),
-        "team": ga["home"], "opponent": ga["away"], "game_date": str(gday.date()), "game_id": g["id"]})
+        "team": ga["home"], "opponent": ga["away"], "game_date": str(gday.date()), "game_id": g["id"],
+        "mv": MODEL_GEN})
     tag = "" if source == "me" else " (model pick)"
     return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + \
         f"{ga['away']} @ {ga['home']} — {bet['label']} ({bet['market']}){tag}"
@@ -4578,7 +5185,8 @@ def delete_pick(pick_id):
 
 SHADOW_COLS = ["ts", "sport", "player", "stat", "line", "pick", "prob", "raw_prob", "projection",
                "agree", "factors", "team", "opponent", "game_date", "game_id", "recommended", "actual", "result",
-               "model_p", "mkt_p", "sd"]   # model-alone and sportsbook chance of OVER, and the spread used
+               "model_p", "mkt_p", "sd", "mv"]   # model-alone and sportsbook chance of OVER, the spread used,
+#                                                and which version of the math made it (MODEL_GEN)
 
 
 def shadow_path():
@@ -4608,7 +5216,7 @@ def log_shadow(results, recommended_keys=()):
                          "model_p": round(float(r.get("model_p_over", np.nan)), 4) if r.get("model_p_over") is not None else "",
                          "mkt_p": round(float((r.get("market") or {})["p_over"]), 4)
                          if (r.get("market") or {}).get("n_books") else "",
-                         "sd": round(float(r.get("spread") or 0), 3) or ""})
+                         "sd": round(float(r.get("spread") or 0), 3) or "", "mv": MODEL_GEN})
         new = pd.DataFrame([{k: str(v) for k, v in x.items()} for x in rows])
         if len(df) and (new["mkt_p"] == "").any():
             key_ = ["sport", "player", "stat", "line", "game_date"]
@@ -5006,7 +5614,7 @@ def learn_calibration(df=None, force=False):
     global CALIBRATION, CALIBRATION_TEAM
     today = str(_day().date())
     saved = get_settings().get("learned") or {}
-    if not force and saved.get("date") == today:
+    if not force and saved.get("date") == today and saved.get("gen") == MODEL_GEN:
         CALIBRATION = float(saved.get("prop", CALIBRATION))
         CALIBRATION_TEAM = float(saved.get("team", CALIBRATION_TEAM))
         CAL_BY_STAT.clear()
@@ -5023,21 +5631,27 @@ def learn_calibration(df=None, force=False):
         g = df[(df["result"].isin(["WIN", "LOSS"])) & (df["kind"] == kind)].copy()
         if kind == "prop" and len(sh):
             g = pd.concat([g, sh[[c for c in sh.columns if c in ("kind", "player", "stat", "line", "pick",
-                                                                  "game_date", "raw_prob", "result")]]],
+                                                                  "game_date", "raw_prob", "result", "mv")]]],
                           ignore_index=True)
         g["raw"] = pd.to_numeric(g["raw_prob"], errors="coerce")
-        g = g.dropna(subset=["raw"]).drop_duplicates(["kind", "player", "stat", "line", "pick", "game_date"])
+        g = g.dropna(subset=["raw"]).drop_duplicates(["kind", "player", "stat", "line", "pick", "game_date"],
+                                                     keep="last")
         if len(g) < MIN_PICKS_TO_LEARN:
             continue
+        # picks made with an older version of the math count less (OLD_GEN_WEIGHT) — this version's
+        # chances are shaped differently, so its own graded picks take over as they come in
+        gen_ = pd.to_numeric(g["mv"], errors="coerce").fillna(0).values if "mv" in g.columns else np.zeros(len(g))
+        wt = np.where(gen_ >= MODEL_GEN, 1.0, OLD_GEN_WEIGHT)
+        n_eff = float(wt.sum())
         y = (g["result"] == "WIN").astype(float).values
         raw = np.clip(g["raw"].values, 0.01, 0.99)
         best_k, best_ll = 0.9, np.inf
         for k in np.linspace(0.2, 1.2, 51):
             p = np.clip(0.5 + (raw - 0.5) * k, 0.01, 0.99)
-            ll = -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+            ll = -np.sum(wt * (y * np.log(p) + (1 - y) * np.log(1 - p))) / n_eff
             if ll < best_ll:
                 best_k, best_ll = float(k), ll
-        new = round((len(g) * best_k + 50 * 0.9) / (len(g) + 50), 2)   # a short streak can't swing it hard
+        new = round((n_eff * best_k + 50 * 0.9) / (n_eff + 50), 2)   # a short streak can't swing it hard
         old = CALIBRATION if kind == "prop" else CALIBRATION_TEAM
         if kind == "prop":
             CALIBRATION = new
@@ -5051,27 +5665,30 @@ def learn_calibration(df=None, force=False):
             # each KIND of stat gets its own confidence once it has enough graded props —
             # streaky ones (3-pointers) get pulled in harder than steady ones (points)
             g["grp"] = g["stat"].map(stat_group)
+            g["wt"] = wt
             parts = []
             for grp_name, sub in g.groupby("grp"):
                 if len(sub) < CAL_GROUP_MIN:
                     continue
                 y_ = (sub["result"] == "WIN").astype(float).values
                 r_ = np.clip(sub["raw"].values, 0.01, 0.99)
+                w_ = sub["wt"].values
+                ne_ = float(w_.sum())
                 bk, bl = new, np.inf
                 for k in np.linspace(0.1, 1.2, 45):
                     p_ = np.clip(0.5 + (r_ - 0.5) * k, 0.01, 0.99)
-                    ll = -np.mean(y_ * np.log(p_) + (1 - y_) * np.log(1 - p_))
+                    ll = -np.sum(w_ * (y_ * np.log(p_) + (1 - y_) * np.log(1 - p_))) / ne_
                     if ll < bl:
                         bk, bl = float(k), ll
-                kg = round((len(sub) * bk + CAL_GROUP_SHRINK * new) / (len(sub) + CAL_GROUP_SHRINK), 2)
+                kg = round((ne_ * bk + CAL_GROUP_SHRINK * new) / (ne_ + CAL_GROUP_SHRINK), 2)
                 CAL_BY_STAT[grp_name] = kg
                 hit = float(y_.mean())
                 parts.append(f"{grp_name} {kg:.2f} ({hit:.0%} of {len(sub)})")
             if parts:
                 msgs.append("   by kind of stat: " + " · ".join(parts))
     try:   # freeze today's numbers so every check today uses the same ones
-        save_settings(learned={"date": str(_day().date()), "prop": CALIBRATION, "team": CALIBRATION_TEAM,
-                               "by_stat": dict(CAL_BY_STAT)})
+        save_settings(learned={"date": str(_day().date()), "gen": MODEL_GEN, "prop": CALIBRATION,
+                               "team": CALIBRATION_TEAM, "by_stat": dict(CAL_BY_STAT)})
     except Exception:  # noqa: BLE001
         pass
     return "\n".join(msgs)
@@ -5092,7 +5709,8 @@ FACTOR_NAMES = {"form": "Last-5 form", "season": "Season average", "hitrate": "R
                 "opp_rest": "Opponent back-to-back", "opp_injuries": "Opponent injuries",
                 "teammates": "Teammates out", "vegas": "Vegas team total", "blowout": "Blowout risk",
                 "script": "Game script", "weather": "Weather", "altitude": "Altitude",
-                "health": "His injury", "model": "Model projection", "starter": "Starter/bench change"}
+                "health": "His injury", "model": "Model projection", "starter": "Starter/bench change",
+                "lineup": "Teammates in/out"}
 
 
 def factor_stats(df=None):
@@ -5887,8 +6505,11 @@ def run_checks():
 # Things most bettors skip. Each one is learned from YOUR graded data where possible,
 # shrunk hard toward "no effect" until there's enough of it, and capped.
 
-SIDE_PRIOR = -0.01        # starting lean: 1 point toward the UNDER (pick'em lines tend to shade
-                          # up because people love overs) — real results replace this over time
+SIDE_PRIOR = -0.005       # starting lean: half a point toward the UNDER — learned from how far the
+                          # real results land from the model's own over chance (props graded with
+                          # this version of the math only), which replaces this over time
+OLD_GEN_WEIGHT = 0.35     # props graded with an older version of the math count this much when
+                          # learning confidence and the model-vs-sportsbook split
 SIDE_SHRINK = 300         # graded props needed before the data outweighs the prior
 SIDE_CAP = 0.04           # the under/over lean never moves a chance more than 4 points
 BIAS_SHRINK = 40          # graded props of one stat before its self-correction is half-trusted
@@ -5902,11 +6523,11 @@ def _edge_stats():
     """Over/under lean and per-stat projection bias, from every graded prop the app checked.
     Worked out once a day (kept in settings) so every check that day uses the same numbers."""
     today = str(_day().date())
-    if _EDGE.get("date") == today:
+    if _EDGE.get("date") == today and _EDGE.get("gen") == MODEL_GEN:
         return _EDGE
     st_ = get_settings().get("edge_stats") or {}
-    if st_.get("date") == today:
-        _EDGE.update(date=today, t=time.time(), side=st_.get("side", {}),
+    if st_.get("date") == today and st_.get("gen") == MODEL_GEN:
+        _EDGE.update(date=today, gen=MODEL_GEN, t=time.time(), side=st_.get("side", {}),
                      bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()},
                      off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()},
                      blend=st_.get("blend") or {})
@@ -5920,13 +6541,26 @@ def _edge_stats():
         g["P"] = pd.to_numeric(g["projection"], errors="coerce")
         g = g.dropna(subset=["a", "L"]).drop_duplicates(["sport", "player", "stat", "line", "game_date"])
         g = g[g["a"] != g["L"]]
-        for sp, grp in list(g.groupby("sport")) + [("ALL", g)]:
+        # the lean and the per-stat bias are about THIS version's math, so they only learn from props
+        # graded with it (older props were made by math this version already corrects)
+        g["gen"] = pd.to_numeric(g["mv"], errors="coerce").fillna(0) if "mv" in g.columns else 0
+        cur = g[g["gen"] >= MODEL_GEN].copy()
+        rp = pd.to_numeric(cur["raw_prob"], errors="coerce")
+        cur["p_raw_over"] = np.where(cur["pick"] == "OVER", rp, 1 - rp)
+        cur = cur.dropna(subset=["p_raw_over"])
+        cur["p_cal"] = [_calibrate(p_, stat=st_) for p_, st_ in zip(cur["p_raw_over"], cur["stat"])]
+        for sp, grp in list(cur.groupby("sport")) + [("ALL", cur)]:
             n = len(grp)
             if n:
-                rate = float((grp["a"] > grp["L"]).mean())
-                lean = (n * (rate - 0.5) + SIDE_SHRINK * SIDE_PRIOR) / (n + SIDE_SHRINK)
-                side[sp] = {"n": n, "over_rate": rate, "lean": float(np.clip(lean, -SIDE_CAP, SIDE_CAP))}
-        gp = g.dropna(subset=["P"])
+                y_ = (grp["a"] > grp["L"]).astype(float)
+                rate = float(y_.mean())
+                # how far reality landed from the model's OWN over chance — a model that already
+                # prices the line right needs no lean, however often overs hit
+                resid = float((y_ - grp["p_cal"]).sum())
+                lean = (resid + SIDE_SHRINK * SIDE_PRIOR) / (n + SIDE_SHRINK)
+                side[sp] = {"n": n, "over_rate": rate, "model_over": float(grp["p_cal"].mean()),
+                            "lean": float(np.clip(lean, -SIDE_CAP, SIDE_CAP))}
+        gp = cur.dropna(subset=["P"])
         for (sp, st), grp in gp.groupby(["sport", "stat"]):
             n = len(grp)
             if n >= 10:
@@ -5945,9 +6579,9 @@ def _edge_stats():
         blend = _learn_blend(g)
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, date=today)
+    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, date=today, gen=MODEL_GEN)
     try:
-        save_settings(edge_stats={"date": today, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
+        save_settings(edge_stats={"date": today, "gen": MODEL_GEN, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
                                   "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()},
                                   "blend": blend})
     except Exception:  # noqa: BLE001
@@ -5963,16 +6597,18 @@ def _learn_blend(g):
     d = g.assign(mp=pd.to_numeric(g["model_p"], errors="coerce"), kp=pd.to_numeric(g["mkt_p"], errors="coerce"))
     d = d.dropna(subset=["mp", "kp"])
     d = d.assign(y=(d["a"] > d["L"]).astype(float))
+    gen_ = pd.to_numeric(d["mv"], errors="coerce").fillna(0) if "mv" in d.columns else pd.Series(0, index=d.index)
+    d = d.assign(wt=np.where(gen_ >= MODEL_GEN, 1.0, OLD_GEN_WEIGHT))   # older math counts less
     grid = np.linspace(0, 0.95, 20)
     for sp, sub in list(d.groupby("sport")) + [("ALL", d)]:
         n = len(sub)
         if n < 50 or (sp != "ALL" and n < 150):
             continue
-        mp, kp, y = sub["mp"].to_numpy(), sub["kp"].to_numpy(), sub["y"].to_numpy()
+        mp, kp, y, wt = sub["mp"].to_numpy(), sub["kp"].to_numpy(), sub["y"].to_numpy(), sub["wt"].to_numpy()
 
         def loss(w):
             p = np.clip((1 - w) * mp + w * kp, 0.02, 0.98)
-            return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+            return float(-np.sum(wt * (y * np.log(p) + (1 - y) * np.log(1 - p))) / np.sum(wt))
         best = float(min(grid, key=loss))
         w = (n * best + BLEND_SHRINK * BOOK_WEIGHT) / (n + BLEND_SHRINK)
         out[sp] = {"n": n, "best": best, "w": float(np.clip(w, 0.2, BLEND_CAP)),
@@ -6008,7 +6644,10 @@ def side_lean(sport):
     e = _edge_stats()["side"]
     s = e.get(sport) or e.get("ALL")
     if not s:
-        return SIDE_PRIOR, "no graded props yet — using a small starting lean toward unders"
+        return SIDE_PRIOR, "no props graded with the new math yet — using a tiny starting lean toward unders"
+    if "model_over" in s:
+        return s["lean"], (f"overs hit {s['over_rate']:.0%} of {s['n']} graded lines vs the model's "
+                           f"{s['model_over']:.0%}")
     return s["lean"], f"overs hit {s['over_rate']:.0%} of {s['n']} graded lines"
 
 
@@ -6272,9 +6911,9 @@ def learn_from_backtest(sport, sm, saved=None):
             for i, row in enumerate(g.itertuples(index=False)):
                 if row.market == "SPREAD" and "spread" in adj:
                     a_, b_ = adj["spread"]
-                    ph_ = float(norm.cdf((b_ * (row.mm + row.sl) + a_) / MARGIN_SD[sport]))
+                    ph_ = p_cover(sport, -row.sl + b_ * (row.mm + row.sl) + a_, row.sl)
                     # the replay's side: home if its cover chance was >= .5; recompute that side
-                    home_side = (b_ * (row.mm + row.sl) + a_) >= 0
+                    home_side = ph_ >= 0.5
                     won_home = (row.act + row.sl) > 0
                     raw[i] = ph_ if home_side else 1 - ph_
                     y[i] = float(won_home == home_side)
@@ -6335,7 +6974,7 @@ def _rescore(df, sport, adj, k, level="Normal"):
         picks = []
         if not np.isnan(row.sl):
             marg = -row.sl + b_s * (row.mm + row.sl) + a_s
-            pc = cal(float(norm.cdf((marg + row.sl) / MARGIN_SD[sport])))
+            pc = cal(p_cover(sport, marg, row.sl))
             home = pc >= 0.5
             p_ = pc if home else 1 - pc
             if abs(-row.mm - row.sl) >= EDGE_TO_FLAG[sport] * lvl["edge"] and p_ >= lvl["team"]:
@@ -6350,7 +6989,7 @@ def _rescore(df, sport, adj, k, level="Normal"):
                 picks.append(("TOTAL", (row.rt > row.tl) == over, row.oo if over else row.uo))
         if not (np.isnan(row.mkt) or np.isnan(row.sl) or row.act == 0):
             marg = -row.sl + b_s * (row.mm + row.sl) + a_s
-            ph = cal(0.5 * float(norm.cdf(marg / MARGIN_SD[sport])) + 0.5 * row.mkt)
+            ph = cal(0.5 * p_win(sport, marg) + 0.5 * row.mkt)
             edge = ph - row.mkt
             home = edge > 0
             p_ = ph if home else 1 - ph
@@ -8061,13 +8700,32 @@ def render_prop(r):
     chart = (f'<div class="card"><h4>Last {len(r["recent_games"])} games vs the line</h4>'
              f'{_bars_svg(r["recent_games"], r["line"])}{_projbar(r)}</div>')
     # adjustments
-    rows = [("Model (ML · form · per-minute)", f'{r["base"]:.1f}', "")]
+    pr_ = r.get("parts") or {}
+    if r.get("new_proj") and pr_.get("form") is not None and np.isfinite(pr_.get("form", np.nan)):
+        u_ = "minutes" if r["sport"] in ("NBA", "CBB") else "touches"
+        rows = [(f"Projection: recent {u_} × per-{u_[:-1] if u_ == 'minutes' else 'touch'} form "
+                 f"{pr_['form']:.1f} ({FORM_WEIGHT.get(r['sport'], 0.75):.0%}) + older blend {pr_.get('old', np.nan):.1f}",
+                 f'{r["base"]:.1f}', "")]
+    else:
+        rows = [("Model (ML · form · per-minute)", f'{r["base"]:.1f}', "")]
     for label, f in r["adj"]:
         rows.append((label, f"×{f:.3f}", "good" if f > 1 else "bad"))
     if r["total_adj"] != r["raw_adj"]:
         rows.append((f"(game factors capped at ×{r['total_adj']:.3f})", "", "warn"))
+    lu_ = r.get("lineup")
+    if lu_ and (r.get("tm_detail") or r.get("back_detail")):
+        f_ = r.get("lineup_f", 1.0)
+        rows.append((f"👥 Teammates in/out: {lu_['out_min']:.0f} min of regulars out, {lu_['back_min']:.0f} min back "
+                     "(vs his recent games)", f"×{f_:.3f}", "good" if f_ > 1 else "bad"))
+        for d_ in r.get("tm_detail", []):
+            rows.append(("   out: " + d_, "", "warn"))
+        for d_ in r.get("back_detail", []):
+            rows.append(("   back: " + d_, "", "warn"))
     for label, f in r.get("role", []):
-        rows.append(("🔁 " + label, f"×{f:.3f}", "good" if f > 1 else "bad"))
+        if r.get("role_applied", True):
+            rows.append(("🔁 " + label, f"×{f:.3f}", "good" if f > 1 else "bad"))
+        else:
+            rows.append(("🔁 " + label + " (already in his recent minutes)", "", ""))
     for label, f in r["health"]:
         rows.append(("🩹 " + label, f"×{f:.3f}", "bad"))
     for n_ in r.get("sev_notes", []):
@@ -8966,8 +9624,9 @@ FAQ = [
     ("🧠 The edge tools", [
         ("Under/over lean",
          "People love betting overs, so pick'em lines often get shaded up a little. The app starts with a "
-         "tiny 1-point lean toward unders, then learns the real over/under hit rate from every prop it has "
-         "graded and replaces that guess with your data. It never moves a chance more than 4 points."),
+         "tiny half-point lean toward unders, then learns from graded props how far real results land from "
+         "its OWN over chances (not from 50% — if the model already prices a high line right, no lean is "
+         "needed). It never moves a chance more than 4 points."),
         ("🔗 Stacks",
          "Two legs from the same game that tend to win together — e.g. a QB's passing yards OVER and his top "
          "receiver's yards OVER. Underdog pays each leg as if they were unrelated, so a stack wins more often "
@@ -8998,14 +9657,74 @@ FAQ = [
          "**Tilt**: bigger stakes or more entries right after a losing day — the classic chase. Both show up "
          "when you save and on My picks."),
     ]),
+    ("🧪 Accuracy upgrade (Dec 6, 2026)", [
+        ("What changed?",
+         "Every change was tested on real games before it went in — about 14,000 NBA props from last season, "
+         "6,000 college hoops player-games, 3,500 NFL props, and every NFL game since 1999 with a closing line. "
+         "Graded at a line built from his recent average (real past lines aren't free), the error at the line "
+         "dropped 2–3% in every NBA stat and 2–5% in NFL stats (most for rushing and receiving). Against real "
+         "Underdog lines the gain will be smaller — the books know things too — and it's lower error, not "
+         "that many more wins.\n\n"
+         "**1. A better projection.** His expected minutes (football: touches) × what he produces per minute, "
+         "both leaning on recent games, and a 6-minute garbage-time game barely counts toward his per-minute "
+         "rate. QBs and receivers use a plain recent-games average instead (that tested better).\n\n"
+         "**2. Honest ranges.** How much a player's number swings is now measured from his own real misses, "
+         "mixed with the league-wide swing for players at his level until he has 40 games. The old ranges "
+         "were too narrow, which made long shots look safer than they are.\n\n"
+         "**3. Lopsided stats get a lopsided curve.** Rushing and receiving yards have lots of short days and a "
+         "few huge ones, so the bell curve overrated overs. They now use a skewed curve.\n\n"
+         "**4. Teammates in AND out** (see below).\n\n"
+         "**5. NFL game picks:** key numbers (3 and 7), honest win chances for favorites, and the starting "
+         "QB are now part of the math."),
+        ("Teammates in / out — what is it?",
+         "His recent numbers already reflect who was playing next to him. What matters is what's DIFFERENT "
+         "tonight:\n\n"
+         "• A regular who'd been playing is **ruled out** → his minutes get shared. In real games, everyone "
+         "left scored ~15% more when about 45 minutes of regulars sat.\n\n"
+         "• A regular who'd been missing is **back** → his teammates' recent numbers were inflated "
+         "(~6% fewer points, ~10% fewer rebounds when he returns).\n\n"
+         "Each teammate counts by his minutes, how many of this player's recent games he was in, and his chance "
+         "to play (out 0%, doubtful 10%, questionable 50%, probable 90%). A regular who sat only his last game "
+         "or two and isn't on tonight's report counts as probably back (60%); longer absences only count once "
+         "the report lists him as back. The total is capped at −20% / +30%. Pythia used to wait until a "
+         "teammate had missed 3 games before adjusting, and never adjusted for players coming back."),
+        ("Why did the back-to-back cut go away?",
+         "In 2025-26 NBA games, players who suited up on the second night of a back-to-back scored and "
+         "rebounded about as usual — the tired ones rest instead of playing badly. So the old −3% only pushed "
+         "picks toward unders. The real back-to-back risk is a DNP, so check he's active. Same for 'now "
+         "starting / moved to the bench': the new projection already follows his recent minutes, so that's "
+         "shown as a reason but no longer moves the number."),
+        ("NFL key numbers?",
+         "NFL games end by exactly 3 points about 15% of the time and by 7 about 9% — far more than 2 or 9. "
+         "The old math used a smooth bell curve. Now cover and win chances use the real shape of NFL margins, "
+         "fit on every game since 1999, centered so the market's own number is still a coin flip. Half-points "
+         "around 3 and 7 are priced properly. Example: a team the model has winning by exactly 3 covers −3.5 "
+         "only 45.6% of the time (bell curve said 48.5%), and −2.5 at 54.4%. Whole-number spreads also show "
+         "their push chance. Win chances got fixed too: the old curve underrated NFL favorites by 2–6 points "
+         "(real 7-point favorites won 76%; it said 70%), which tilted moneyline picks toward underdogs."),
+        ("NFL starting QB?",
+         "When a team's main QB is ruled out, the model now takes points off that team: about 2.6 on average, "
+         "more for a great starter or a weak backup (up to ~6). That's what closing spreads did in 927 backup "
+         "starts since 2013. When a fill-in has already been starting, the team's rating still holds some of "
+         "the usual QB's games, so points come off by that share (e.g. a backup starting his 2nd game for a "
+         "star whose games are still 80% of the rating). It also works the other way: a better starter coming "
+         "back (listed probable or questionable) adds points. QBs are judged on their EPA per play (nflverse). "
+         "College football doesn't have this yet — you still get the warning there."),
+        ("Why might the confidence numbers move for a few weeks?",
+         "The over/under lean and the per-stat self-corrections were learned from the OLD math, and some of "
+         "them were patching problems this version fixes. They now start fresh and only learn from props "
+         "graded with the new math, so nothing gets double-corrected. Confidence and the model-vs-sportsbook "
+         "split still use the old graded props, but each counts about a third as much as a new one."),
+    ]),
     ("🆕 Extra data sources", [
         ("Official injury reports",
          "NBA: the league's own injury report (posted every 15 minutes on game days) overrules ESPN's page "
          "when it's newer. NFL: the weekly game-status and practice reports (a missed practice that isn't a "
          "rest day counts as questionable). If either can't be read, ESPN's page is used as before."),
         ("With/without a teammate",
-         "When a teammate is out, the app looks at this season's games he already missed: how this player's "
-         "per-minute production AND his minutes changed. Fewer than 3 such games → it leans on the usual estimate."),
+         "Basketball: replaced by **teammates in/out** (see Accuracy upgrade), which also works the day a "
+         "teammate is first ruled out, and when one comes back. His real with/without numbers still show as a "
+         "reason when there are 3+ games of them. Football still uses with/without."),
         ("Confidence by kind of stat",
          "Once a kind of stat has 40+ graded props (3-pointers, combos like P+R+A, points…), it gets its own "
          "confidence. Streaky ones get pulled toward 50% harder. Shown in My picks after grading."),
