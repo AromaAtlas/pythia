@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.3"     # bumped with every update
+VERSION = "2026.12.06.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -196,8 +196,15 @@ ZERO_OK_STATS = {"PASS_TD", "RUSH_TD", "REC_TD", "INT"}
 
 # Guardrails so adjustments can't run away from the model
 TEAMMATE_CAP = (0.95, 1.12)    # all teammates-out effects combined
-TOTAL_ADJ_CAP = {"NBA": (0.87, 1.13), "CBB": (0.87, 1.13),   # everything combined
-                 "NFL": (0.82, 1.15), "CFB": (0.82, 1.15)}    # football: weather can matter more
+TOTAL_ADJ_CAP = {"NBA": (0.87, 1.13), "CBB": (0.87, 1.13),   # everything combined — the STARTING cap;
+                 "NFL": (0.70, 1.30), "CFB": (0.70, 1.30)}    # it moves on its own (see learned_cap)
+# The combined cap learns from graded props: when a prop's adjustments got cut by the cap and the result
+# landed past the capped projection in the direction the adjustments pointed (the cap was in the way),
+# that side of the cap widens; when the full adjustment would have overshot, it narrows. Needs CAP_LEARN_MIN
+# capped props on a side, moves CAP_STEP per day at most, and never goes past CAP_HARD.
+CAP_LEARN_MIN = 25
+CAP_STEP = 0.04
+CAP_HARD = (0.55, 1.50)
 
 # ---------------------------------------------------------------- 2026-12-06 ACCURACY PATCH
 # Every number below was measured on REAL games before it went in: ~14,000 NBA props from the
@@ -1605,7 +1612,7 @@ def football_weather(game):
                       or str(x.get("admin1_code", "")).lower() == st)), results[0])
         fc = _get_json("https://api.open-meteo.com/v1/forecast", {
             "latitude": place["latitude"], "longitude": place["longitude"],
-            "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m",
+            "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,snowfall",
             "temperature_unit": "fahrenheit", "wind_speed_unit": "mph", "precipitation_unit": "inch",
             "timezone": "UTC", "start_date": kick.strftime("%Y-%m-%d"),
             "end_date": (kick + pd.Timedelta(days=1)).strftime("%Y-%m-%d")}, ttl_hours=2)
@@ -1619,6 +1626,7 @@ def football_weather(game):
                 "gust": float(window["wind_gusts_10m"].max()),
                 "precip": float(window["precipitation"].sum()),
                 "precip_prob": float(window["precipitation_probability"].max()),
+                "snow": float(window["snowfall"].sum()) if "snowfall" in window else 0.0,
                 "place": f"{game['city']}, {game.get('state') or ''}".strip(", ")}
     except (RuntimeError, KeyError, TypeError, ValueError):
         return None
@@ -1639,7 +1647,7 @@ WX_AVG_EXCESS = 3.2         # average mph above 4 over all NFL games (domes coun
 def weather_factors(w, sport=None, indoor=False):
     """Props: rules of thumb (tested on 2023-25 NFL games, as good as a per-mph rule). NFL game totals:
     measured per mph of wind (WX_TOTAL_PER_MPH), balanced so the average game is unchanged."""
-    f = {"pass": 1.0, "rush": 1.0, "total_pts": 0.0, "notes": []}
+    f = {"pass": 1.0, "rush": 1.0, "qb": 1.0, "total_pts": 0.0, "notes": [], "bad": False}
     nfl = sport == "NFL"
     if nfl and indoor:
         f["total_pts"] = WX_TOTAL_PER_MPH * (0.0 - WX_AVG_EXCESS)
@@ -1648,17 +1656,42 @@ def weather_factors(w, sport=None, indoor=False):
         return f
     if nfl:
         f["total_pts"] += WX_TOTAL_PER_MPH * (max(w["wind"] - WX_CALM_MPH, 0.0) - WX_AVG_EXCESS)
-    if w["wind"] >= 20:
-        f["pass"] *= 0.86; f["total_pts"] -= 0.0 if nfl else 4.0; f["notes"].append(f"very windy {w['wind']:.0f} mph")
-    elif w["wind"] >= 15:
-        f["pass"] *= 0.92; f["total_pts"] -= 0.0 if nfl else 2.5; f["notes"].append(f"windy {w['wind']:.0f} mph")
-    elif w["wind"] >= 10:
-        f["pass"] *= 0.97; f["total_pts"] -= 0.0 if nfl else 1.0; f["notes"].append(f"breezy {w['wind']:.0f} mph")
-    if w["precip"] >= 0.05 or w["precip_prob"] >= 70:
-        f["pass"] *= 0.95; f["rush"] *= 1.03; f["total_pts"] -= 1.5
-        f["notes"].append(f"rain/snow likely ({w['precip_prob']:.0f}%)")
-    if w["temp"] <= 25:
-        f["pass"] *= 0.96; f["total_pts"] -= 1.5; f["notes"].append(f"cold {w['temp']:.0f}°F")
+    # 2026-12-06: measured on NFL player games 2012-22 against each player's own recent average (after the
+    # Vegas total and spread), checked on 2023-25 bad-weather games. Before this, bad weather cut passing but
+    # gave the RUN game nothing, so RBs in cold/windy games beat their projections by ~9%. Now: RBs get more,
+    # QBs get cut harder in real wind (they threw ~15% under even the old cut). "qb" = the QB's own passing.
+    # Everything scales with HOW bad it is (no on/off switches): a sprinkle barely moves anything,
+    # a downpour or real snow moves a lot, and nothing goes past the measured worst case.
+    wind = float(w["wind"])
+    wpts = [0, 8, 10, 15, 20, 30]                             # mph
+    f["pass"] *= float(np.interp(wind, wpts, [1, 1, 0.97, 0.92, 0.86, 0.80]))   # measured to 20 mph
+    f["qb"] *= float(np.interp(wind, wpts, [1, 1, 1, 0.95, 0.90, 0.87]))
+    f["rush"] *= float(np.interp(wind, wpts, [1, 1, 1, 1.02, 1.06, 1.08]))
+    if not nfl:
+        f["total_pts"] -= float(np.interp(wind, [0, 8, 10, 15, 20, 30], [0, 0, 1.0, 2.5, 4.0, 5.5]))
+    if wind >= 10:
+        f["notes"].append(f"{'very windy' if wind >= 20 else 'windy' if wind >= 15 else 'breezy'} {wind:.0f} mph")
+    # rain / snow: severity 0..1 from how much is forecast in the game window (0.5 in of rain or ~1.5 in of
+    # snow = 1, a real storm). A likely-but-light shower counts a little. (Rule of thumb — no rain history to test.)
+    snow = float(w.get("snow") or 0)
+    sev = min(1.0, float(w["precip"]) / 0.5 + snow / 1.5)
+    if w["precip_prob"] >= 70:
+        sev = max(sev, 0.15)
+    if sev >= 0.05:
+        f["pass"] *= 1 - 0.12 * sev
+        f["rush"] *= 1 + 0.07 * sev
+        f["total_pts"] -= 3.0 * sev
+        kind = "snow" if snow >= 0.3 else "rain"
+        f["notes"].append(f"{'heavy ' if sev >= 0.6 else 'steady ' if sev >= 0.3 else 'light '}{kind}"
+                          + (f" ({snow:.1f} in snow)" if snow >= 0.3 else f" ({w['precip']:.2f} in, {w['precip_prob']:.0f}% chance)"))
+    temp = float(w["temp"])
+    f["pass"] *= float(np.interp(temp, [15, 25, 35, 40], [0.95, 0.96, 0.97, 1.0]))
+    f["rush"] *= float(np.interp(temp, [15, 25, 35, 40], [1.09, 1.08, 1.03, 1.0]))
+    if temp <= 25:
+        f["total_pts"] -= 1.5
+    if temp <= 35:
+        f["notes"].append(f"{'cold' if temp <= 25 else 'chilly'} {temp:.0f}°F")
+    f["bad"] = wind >= 15 or temp <= 35 or sev >= 0.15
     return f
 
 
@@ -3530,6 +3563,7 @@ SCORING_STATS = {"PTS", "PRA", "PR", "PA", "3PM", "PASS_YDS", "PASS_TD", "REC_YD
 PASS_GAME = {"PASS_YDS", "PASS_TD", "PASS_ATT", "COMP", "REC", "REC_YDS", "TARGETS", "REC_TD"}
 RUSH_GAME = {"RUSH_YDS", "RUSH_ATT", "RUSH_TD"}
 MIXED_GAME = {"RUSH_REC_YDS", "PASS_RUSH_YDS"}
+QB_PASS_STATS = {"PASS_YDS", "PASS_ATT", "COMP", "PASS_TD", "PASS_RUSH_YDS"}   # the QB's own passing
 
 
 # ----- health: his OWN injury. Kept outside the adjustment cap on purpose —
@@ -4337,8 +4371,14 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         wf = weather_factors(wx)
         f = wf["pass"] if stat in PASS_GAME else wf["rush"] if stat in RUSH_GAME else \
             (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
+        if stat in QB_PASS_STATS:
+            f *= wf["qb"]
         if wf["notes"] and f != 1.0:
             adj.append(("weather: " + ", ".join(wf["notes"]), f))
+        if wf["bad"] and stat in RUSH_GAME:
+            # bad weather pulls the Vegas total DOWN, which used to drag rushing down with it — backwards:
+            # teams run MORE in it. Keep the total's pull on rushing only when it's pushing up.
+            adj[:] = [(l_, max(f_, 1.0) if l_.startswith("Vegas") else f_) for l_, f_ in adj]
     elif sport in OUTDOOR_SPORTS:
         if not np.isnan(team_spread) and abs(team_spread) >= 7:
             fav = team_spread < 0
@@ -4351,11 +4391,17 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         wf = weather_factors(wx)
         f = wf["pass"] if stat in PASS_GAME else wf["rush"] if stat in RUSH_GAME else \
             (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
+        if stat in QB_PASS_STATS:
+            f *= wf["qb"]
         if wf["notes"] and f != 1.0:
             adj.append(("weather: " + ", ".join(wf["notes"]), f))
+        if wf["bad"] and stat in RUSH_GAME:
+            # bad weather pulls the Vegas total DOWN, which used to drag rushing down with it — backwards:
+            # teams run MORE in it. Keep the total's pull on rushing only when it's pushing up.
+            adj[:] = [(l_, max(f_, 1.0) if l_.startswith("Vegas") else f_) for l_, f_ in adj]
 
     raw_f = float(np.prod([f for _, f in adj])) if adj else 1.0
-    lo, hi = TOTAL_ADJ_CAP[sport]
+    lo, hi = learned_cap(sport)
     total_f = float(np.clip(raw_f, lo, hi))
 
     # ------------------------------------------------- health (NOT capped)
@@ -4728,7 +4774,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             for d in tm_detail:
                 say(f"           {d}")
     if total_f != raw_f:
-        say(f"  (these together were ×{raw_f:.3f}; capped at ×{total_f:.3f} so small tweaks can't stack up)")
+        say(f"  (these together were ×{raw_f:.3f}; capped at ×{total_f:.3f} — the cap adjusts itself as props are graded)")
     if lineup is not None and (tm_detail or back_detail):
         cap_l = lineup.get("cap", LINEUP_CAP)
         say(f"  Teammates in/out (own cap {cap_l[0]:g}–{cap_l[1]:g}):")
@@ -5511,7 +5557,7 @@ def delete_pick(pick_id):
 
 SHADOW_COLS = ["ts", "sport", "player", "stat", "line", "pick", "prob", "raw_prob", "projection",
                "agree", "factors", "team", "opponent", "game_date", "game_id", "recommended", "actual", "result",
-               "model_p", "mkt_p", "sd", "mv"]   # model-alone and sportsbook chance of OVER, the spread used,
+               "model_p", "mkt_p", "sd", "mv", "adj_raw", "adj_used"]   # model-alone and sportsbook chance of OVER, the spread used,
 #                                                and which version of the math made it (MODEL_GEN)
 
 
@@ -5542,7 +5588,8 @@ def log_shadow(results, recommended_keys=()):
                          "model_p": round(float(r.get("model_p_over", np.nan)), 4) if r.get("model_p_over") is not None else "",
                          "mkt_p": round(float((r.get("market") or {})["p_over"]), 4)
                          if (r.get("market") or {}).get("n_books") else "",
-                         "sd": round(float(r.get("spread") or 0), 3) or "", "mv": MODEL_GEN})
+                         "sd": round(float(r.get("spread") or 0), 3) or "", "mv": MODEL_GEN,
+                         "adj_raw": round(float(r.get("raw_adj", 1.0)), 4), "adj_used": round(float(r.get("total_adj", 1.0)), 4)})
         new = pd.DataFrame([{k: str(v) for k, v in x.items()} for x in rows])
         if len(df) and (new["mkt_p"] == "").any():
             key_ = ["sport", "player", "stat", "line", "game_date"]
@@ -6856,9 +6903,10 @@ def _edge_stats():
         _EDGE.update(date=today, gen=MODEL_GEN, t=time.time(), side=st_.get("side", {}),
                      bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()},
                      off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()},
-                     blend=st_.get("blend") or {})
+                     blend=st_.get("blend") or {}, caps=st_.get("caps") or {})
         return _EDGE
     side, bias, off, blend = {}, {}, {}, {}
+    caps = dict(st_.get("caps") or _EDGE.get("caps") or {})
     try:
         sh = load_shadow()
         g = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])].copy()
@@ -6903,13 +6951,14 @@ def _edge_stats():
             if n >= CAT_OFF_MIN and hit + math.sqrt(0.25 / n) < CAT_OFF_LINE:
                 off[(sp, grp_, side_)] = {"hit": hit, "n": n}
         blend = _learn_blend(g)
+        caps = _learn_caps(g, caps)
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, date=today, gen=MODEL_GEN)
+    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, caps=caps, date=today, gen=MODEL_GEN)
     try:
         save_settings(edge_stats={"date": today, "gen": MODEL_GEN, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
                                   "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()},
-                                  "blend": blend})
+                                  "blend": blend, "caps": caps})
     except Exception:  # noqa: BLE001
         pass
     return _EDGE
@@ -6944,6 +6993,50 @@ def _learn_blend(g):
 
 CAT_OFF_MIN = 40      # graded leans of one kind before it can be switched off
 CAT_OFF_LINE = 0.52   # switched off when even its hit rate + one margin of error is under this
+
+
+def learned_cap(sport):
+    """(low, high) for all the game factors combined — the starting cap, moved by graded results."""
+    lo, hi = TOTAL_ADJ_CAP[sport]
+    c = ((_edge_stats().get("caps") or {}).get(sport)) or {}
+    return float(c.get("lo", lo)), float(c.get("hi", hi))
+
+
+def _learn_caps(g, prev):
+    """Widen a side of the cap when capped props kept landing past it, narrow it when they didn't."""
+    out = {}
+    if "adj_raw" not in g.columns:
+        return dict(prev or {})
+    d = g.assign(raw=pd.to_numeric(g["adj_raw"], errors="coerce"), used=pd.to_numeric(g["adj_used"], errors="coerce"))
+    d = d.dropna(subset=["raw", "used", "P"])
+    d = d[(d["raw"] - d["used"]).abs() > 1e-6]
+    for sp in TOTAL_ADJ_CAP:
+        lo, hi = (prev or {}).get(sp, {}).get("lo", TOTAL_ADJ_CAP[sp][0]), (prev or {}).get(sp, {}).get("hi", TOTAL_ADJ_CAP[sp][1])
+        sub = d[d["sport"] == sp]
+        info = {"lo": lo, "hi": hi}
+        for side, mask in (("hi", sub["raw"] > sub["used"]), ("lo", sub["raw"] < sub["used"])):
+            s_ = sub[mask]
+            info[f"n_{side}"] = len(s_)
+            if len(s_) < CAP_LEARN_MIN:
+                continue
+            # where the full (uncapped) projection would have been
+            full = s_["P"] * s_["raw"] / s_["used"]
+            # share of results that went past the capped projection, toward the full one
+            past = ((s_["a"] > s_["P"]) if side == "hi" else (s_["a"] < s_["P"])).mean()
+            over = ((s_["a"] > full) if side == "hi" else (s_["a"] < full)).mean()
+            info[f"past_{side}"] = float(past)
+            if past >= 0.58 and over >= 0.40:      # the cap kept cutting off real effects
+                step = CAP_STEP
+            elif past <= 0.45:                     # even the capped number went too far
+                step = -CAP_STEP
+            else:
+                continue
+            if side == "hi":
+                info["hi"] = float(np.clip(hi + step, TOTAL_ADJ_CAP[sp][1] - 0.05, CAP_HARD[1]))
+            else:
+                info["lo"] = float(np.clip(lo - step, CAP_HARD[0], TOTAL_ADJ_CAP[sp][0] + 0.05))
+        out[sp] = info
+    return out
 
 
 def blend_weight(sport):
@@ -10074,8 +10167,16 @@ FAQ = [
          "**NFL weather for game totals.** Each mph of wind above 4 takes ~0.3 points off the total, and domes / "
          "calm days score ~1 point more than a weather-blind rating. Judged on 2020-25 games it beat the old "
          "steps (over/under side right 53.0% vs 52.6%). The closing total only moves about a third as much, "
-         "so windy games have tended to go under it. Prop weather stays as it was — a per-mph version was no "
-         "better on 2023-25 player games.\n\n"
+         "so windy games have tended to go under it.\n\n"
+         "**Prop weather (2026-12-06).** Bad weather used to cut passing but give the run game nothing, and "
+         "the lower Vegas total even dragged rushing DOWN. On 2023-25 cold/windy NFL games, RBs beat their "
+         "projections by ~9% and QBs threw ~15% under even the old cut. Now everything scales with how bad it "
+         "is: wind (measured), cold (measured), and rain/snow by how much is forecast (a rule of thumb — no "
+         "rain history to test). Running backs get +3% to +20% in bad weather, QBs and receivers get cut, and "
+         "the Vegas total can't pull rushing down when weather is the reason it's low.\n\n"
+         "**The combined cap learns.** All game factors together start capped at ×0.70–×1.30 for football "
+         "(×0.87–×1.13 basketball). Every day it checks graded props the cap cut short: if they kept landing "
+         "past the capped number, that side widens; if even the capped number overshot, it narrows.\n\n"
          "**Tested and NOT added:** NFL team ratings from EPA per play (didn't beat the closing spread), an "
          "opponent's last-10-games defense (full season was better), players returning for team picks (no "
          "measurable effect), a bigger cold-weather effect (showed up in 2023-25 but not 2012-22), re-tuning "
