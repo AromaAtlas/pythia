@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.2"     # bumped with every update
+VERSION = "2026.12.06.3"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -181,6 +181,18 @@ OUTDOOR_SPORTS = {"NFL", "CFB"}
 
 # Skip a player whose team has played this many games in a row without him
 INACTIVE_GAMES = 2
+# "No recent role": he's been playing, but barely used — e.g. an NFL backup who only covers kicks shows up in
+# the stats with 0 touches, so the app doesn't call it a DNP. A line posted on someone like that usually
+# means his role is changing (a player ahead of him is hurt, a promotion) — news the model can't see, since
+# all it has is the zeros, so it would call a confident UNDER on exactly the wrong guy. Those get skipped.
+# Football: under 2 touches (targets + carries + pass attempts) a game over his last 4, or 0 in this stat in
+# each of his last 4 with under 5 touches a game (TD / INT props excepted — 0s are normal for starters).
+# Basketball: under 8 minutes a game over his last 4.
+NO_ROLE_GAMES = 4
+NO_ROLE_TOUCHES = 2.0
+NO_ROLE_ZERO_TOUCHES = 5.0
+NO_ROLE_MINUTES = 8.0
+ZERO_OK_STATS = {"PASS_TD", "RUSH_TD", "REC_TD", "INT"}
 
 # Guardrails so adjustments can't run away from the model
 TEAMMATE_CAP = (0.95, 1.12)    # all teammates-out effects combined
@@ -4116,6 +4128,24 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         opp_now = float(feats["opp_str"].mean()) if len(feats) else 0.0
     cs = hist[hist["SEASON"] == hist["SEASON"].iloc[-1]]
     cur_vals = cs["TARGET"]
+    # barely used lately? (see NO_ROLE_GAMES) — he played, so it's not a DNP, but the zeros say nothing
+    # about tonight if his role is changing
+    no_role = ""
+    last_n = hist.tail(NO_ROLE_GAMES)
+    if len(last_n) >= 3:
+        u_last = float(pd.to_numeric(last_n["USAGE"], errors="coerce").fillna(0).mean())
+        if sport in ("NFL", "CFB"):
+            zeros = bool((pd.to_numeric(last_n["TARGET"], errors="coerce").fillna(0) == 0).all())
+            if u_last < NO_ROLE_TOUCHES or (zeros and stat not in ZERO_OK_STATS and u_last < NO_ROLE_ZERO_TOUCHES):
+                snap_ = pd.to_numeric(last_n["SNAP"], errors="coerce") if "SNAP" in last_n.columns else pd.Series(dtype=float)
+                snap_txt = ""
+                if snap_.notna().any():
+                    snap_txt = (" — special teams only, no offensive snaps" if snap_.fillna(0).max() < 0.02 else
+                                f" — on the field for {snap_.mean():.0%} of the offense's snaps")
+                no_role = (f"barely used lately: {u_last:.1f} touches a game over his last {len(last_n)} games"
+                           + (f", 0 {stat} in every one" if zeros else "") + snap_txt)
+        elif u_last < NO_ROLE_MINUTES:
+            no_role = f"barely playing lately: {u_last:.1f} minutes a game over his last {len(last_n)} games"
     up = {"avg_last5": hist["TARGET"].tail(5).mean(), "avg_last10": hist["TARGET"].tail(10).mean(),
           "avg_season": cur_vals.mean(), "usage_last5": hist["USAGE"].tail(5).mean(),
           "usage_season": cs["USAGE"].mean(),
@@ -4584,6 +4614,9 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     if missed >= 1:
         why("•", f"⚠️ Hasn't played in his team's last {missed} game(s) (last played {last_played.date()}) — "
                  "his numbers are from before that")
+    if no_role:
+        why("•", f"⚠️ No recent role — {no_role}. He played, so it isn't a DNP, but a line on him usually means "
+                 "his role is changing")
     why(ou(mean, abs(line) * 0.02), f"Model projection {mean:.1f} vs line {line}", "model")
     if bias_note:
         why("OVER" if bias_adj > 0 else "UNDER", bias_note[0].upper() + bias_note[1:], "selfcorrect")
@@ -4635,6 +4668,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     elif missed >= INACTIVE_GAMES and not returning:
         verdict = (f"SKIP — he's missed his team's last {missed} games (last played {last_played.date()}) and "
                    "isn't on the injury report. Check he's active before betting.")
+    elif no_role:
+        ahead = f" ({tm_detail[0].split(':')[0]} is out tonight, so his role may grow)" if tm_detail else ""
+        verdict = (f"SKIP — {no_role}{ahead}. A line on a player with no recent role usually means it's changing "
+                   "(someone ahead of him hurt, or a promotion). The model only sees the zeros, so it sits this out.")
     elif prob >= BREAK_EVEN["2-pick power"] + 0.03:
         verdict = f"LEAN {side_pick}. Model sees value."
     elif prob >= BREAK_EVEN["2-pick power"]:
@@ -4646,6 +4683,9 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         verdict = ("PASS — the model and the sportsbooks disagree sharply. That usually means news the "
                    "model can't see (injury, minutes, role). Only play it if you know why.")
     skip = verdict.startswith("SKIP")
+    skip_why = ("" if not skip else f"listed {status}" if status.lower() in ("out", "doubtful") else
+                f"hasn't played his team's last {missed} games" if missed >= INACTIVE_GAMES and not returning else
+                f"no recent role ({no_role.split(':')[0]})")
 
     bt_summary = None
     if show_backtest and len(feats) > 35:
@@ -4663,6 +4703,8 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     if missed >= 1:
         say(f"⚠️  Hasn't played in his team's last {missed} game(s) — last played {last_played.date()}"
             + ("" if status else " (not on the injury report — could be rest, suspension or a demotion)"))
+    if no_role:
+        say(f"⚠️  No recent role — {no_role}")
     say(f"Season avg {cur_vals.mean():.1f} ({len(cur_vals)} g)   last 5: {l5:.1f}"
         f"   last 10: {recent.mean():.1f}   over {line} in {hits} of last {len(recent)}")
     if len(vs):
@@ -4741,6 +4783,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "prob": prob, "projection": mean, "model_projection": model_mean, "base": base_mean,
             "parts": parts, "spread": spread, "game_id": g["id"] if g else None,
             "status": status, "inj_text": inj_text.strip(), "verdict": verdict, "skip": skip,
+            "skip_why": skip_why, "no_role": no_role,
             "raw_prob": raw_prob, "missed": missed, "last_played": str(last_played.date()),
             "game_date": str(when.date()), "opponent": str(opponent), "home": bool(home), "team": team or "",
             "my_team": str(my_team), "reasons": reasons, "factors": factor_keys,
@@ -8629,8 +8672,8 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
         r["mult"] = float(mult or 1)
         r["eff_prob"] = r["prob"] * r["mult"]   # a 0.85x leg has to hit more often to be worth it
         if r.get("skip"):
-            skipped.append(f"{r['player']}: " + (f"listed {r['status']}" if r["status"] else
-                           f"hasn't played his team's last {r['missed']} games"))
+            skipped.append(f"{r['player']}: " + (r.get("skip_why") or (f"listed {r['status']}" if r["status"] else
+                           f"hasn't played his team's last {r['missed']} games")))
             continue
         if r["eff_prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash") \
                 and not r.get("cat_off"):
@@ -8972,6 +9015,9 @@ def render_prop(r):
     if r.get("missed"):
         warns += (f'<div class="banner amber">Hasn\'t played his team\'s last {r["missed"]} game(s) — '
                   f'last played {_e(r["last_played"])}.</div>')
+    if r.get("no_role"):
+        warns += (f'<div class="banner amber">No recent role — {_e(r["no_role"])}. He played (not a DNP), but '
+                  'a line on him usually means his role is changing, which the model can\'t see.</div>')
     if r.get("sanity"):
         warns += f'<div class="banner amber">⚠️ {_e(r["sanity"])}</div>'
     tiles = '<div class="row">' + "".join([
@@ -9994,6 +10040,14 @@ FAQ = [
          "star whose games are still 80% of the rating). It also works the other way: a better starter coming "
          "back (listed probable or questionable) adds points. QBs are judged on their EPA per play (nflverse). "
          "College football doesn't have this yet — you still get the warning there."),
+        ("Why does it skip some players who show 0s but weren't a DNP?",
+         "In football, a backup who only covers kicks (or plays a few blocking snaps) is in the stats for that "
+         "game with 0 touches, so Underdog logs a 0, not a DNP. About 1 in 7 NFL skill-player games this season "
+         "are like that. When a book still posts a line on him, his role is usually changing (the player ahead "
+         "of him is hurt, or he's been promoted) — but the model only sees the zeros and would call a confident "
+         "UNDER. So it now skips him: under 2 touches a game over his last 4, or 0 in that stat in all of his last "
+         "4 with under 5 touches a game (TD props excepted, since 0 TDs is normal for starters). Basketball: under "
+         "8 minutes a game over his last 4. The pick shows 'No recent role' and why."),
         ("Round 2 (later Dec 6) — what else changed?",
          "Same rule: tested on real games first, kept only what won.\n\n"
          "**Slips: linked legs measured, not guessed.** How two legs in one game move together now comes from "
