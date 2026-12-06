@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.6"     # bumped with every update
+VERSION = "2026.12.06.7"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3776,7 +3776,33 @@ def _predict(train, row, parts=False, sport=None, stat=None):
     return mean, spread
 
 
+_OLD_MEMO, _OLD_LOCK = {}, threading.Lock()
+
+
 def _predict_old(train, row):
+    """Same answer for the same player-games — re-checks (after buying odds, the pre-game check,
+    another line on the same stat) skip re-fitting the machine-learning model. Speed only."""
+    try:
+        key = (len(train), round(float(pd.to_numeric(train["TARGET"], errors="coerce").sum()), 4),
+               str(train.index[-1]) if len(train) else "",
+               tuple(np.round(pd.to_numeric(row[FEATURES].iloc[0], errors="coerce").astype(float).values, 5)))
+    except Exception:  # noqa: BLE001
+        key = None
+    if key is not None:
+        with _OLD_LOCK:
+            hit = _OLD_MEMO.get(key)
+        if hit is not None:
+            return hit[0], hit[1], dict(hit[2])
+    out = _predict_old_fit(train, row)
+    if key is not None:
+        with _OLD_LOCK:
+            if len(_OLD_MEMO) > 5000:
+                _OLD_MEMO.clear()
+            _OLD_MEMO[key] = (out[0], out[1], dict(out[2]))
+    return out
+
+
+def _predict_old_fit(train, row):
     """Three estimates, blended (the pre-2026-12-06 projection; still 25–50% of the new one):
        1. machine learning on his games (recent games weighted more)
        2. a simple weighted average of recent form
@@ -4398,9 +4424,14 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
         if stat in QB_PASS_STATS:
             f *= wf["qb"]
+        pos_w = str(data.get("position") or "").upper()
+        if stat in RUSH_GAME and pos_w and pos_w not in ("RB", "FB", "HB"):
+            # measured 2012-25: the weather boost is a RUNNING BACK effect. QB rushing goes DOWN in the cold
+            # (−11% per 10°F below 35) and receivers' rushing doesn't move — so no boost for them.
+            f = 1.0
         if wf["notes"] and f != 1.0:
             adj.append(("weather: " + ", ".join(wf["notes"]), f))
-        if wf["bad"] and stat in RUSH_GAME:
+        if wf["bad"] and stat in RUSH_GAME and (not pos_w or pos_w in ("RB", "FB", "HB")):
             # bad weather pulls the Vegas total DOWN, which used to drag rushing down with it — backwards:
             # teams run MORE in it. Keep the total's pull on rushing only when it's pushing up.
             adj[:] = [(l_, max(f_, 1.0) if l_.startswith("Vegas") else f_) for l_, f_ in adj]
@@ -4418,9 +4449,14 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             (wf["pass"] + wf["rush"]) / 2 if stat in MIXED_GAME else 1.0
         if stat in QB_PASS_STATS:
             f *= wf["qb"]
+        pos_w = str(data.get("position") or "").upper()
+        if stat in RUSH_GAME and pos_w and pos_w not in ("RB", "FB", "HB"):
+            # measured 2012-25: the weather boost is a RUNNING BACK effect. QB rushing goes DOWN in the cold
+            # (−11% per 10°F below 35) and receivers' rushing doesn't move — so no boost for them.
+            f = 1.0
         if wf["notes"] and f != 1.0:
             adj.append(("weather: " + ", ".join(wf["notes"]), f))
-        if wf["bad"] and stat in RUSH_GAME:
+        if wf["bad"] and stat in RUSH_GAME and (not pos_w or pos_w in ("RB", "FB", "HB")):
             # bad weather pulls the Vegas total DOWN, which used to drag rushing down with it — backwards:
             # teams run MORE in it. Keep the total's pull on rushing only when it's pushing up.
             adj[:] = [(l_, max(f_, 1.0) if l_.startswith("Vegas") else f_) for l_, f_ in adj]
@@ -6702,8 +6738,7 @@ def pregame_check(date=None):
             board[(b["sport"], b["player"].lower(), b["stat"])] = b
     except RuntimeError:
         pass
-    out = []
-    for _, r in pend.iterrows():
+    def check_one(r):
         row = {"id": r["id"], "label": f"{r['player']} {r['pick']} {r['line']} {r['stat']}", "flags": [],
                "level": "ok", "kind": r["kind"]}
         line = _num(r["line"])
@@ -6785,7 +6820,11 @@ def pregame_check(date=None):
             row["flags"].append(("warn", f"couldn't re-check: {str(err)[:80]}"))
         levels = [lv for lv, _ in row["flags"]]
         row["level"] = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
-        out.append(row)
+        return row
+    # every pick at once (was one at a time) — results keep their order
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=PROP_WORKERS) as ex:
+        out = list(ex.map(check_one, [r for _, r in pend.iterrows()]))
     for row in out:
         mark = {"ok": "✅", "warn": "⚠️", "bad": "🚨"}[row["level"]]
         print(f"{mark} #{row['id']} {row['label']}")
@@ -8762,24 +8801,44 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
         for ix in strong:
             r = outcomes[ix]
             groups.setdefault((r["sport"], r.get("team_name"), r["game_date"]), []).append(r["stat"])
-        spent = 0
+        # split the budget across games strongest-first, then buy them all at once (was one game at a time)
+        plan, left_b = [], budget
         for (sp, tn, gd), stats_ in groups.items():
-            if spent >= budget:
+            st_u = list(dict.fromkeys(stats_))
+            if left_b <= 0:
                 break
+            give = min(len(st_u), left_b)
+            plan.append((sp, tn, gd, st_u, give))
+            left_b -= give
+        spent = 0
+
+        def buy(job):
+            sp, tn, gd, st_u, give = job
             try:
-                spent += fetch_book_props(sp, tn, gd, list(dict.fromkeys(stats_)), budget=budget - spent)
+                return fetch_book_props(sp, tn, gd, st_u, budget=give)
             except Exception as err:  # noqa: BLE001
                 _MKT["errors"].append(str(err)[:80])
+                return 0
+        if plan:
+            with ThreadPoolExecutor(max_workers=min(8, len(plan))) as ex:
+                spent = sum(ex.map(buy, plan))
         if spent:
+            redo = []
             for ix, r in enumerate(outcomes):   # re-run every prop the new odds cover (fast — all cached)
                 if not isinstance(r, dict) or (r.get("market") or {}).get("n_books"):
                     continue
                 mv = market_view(r["sport"], r["player"], r["stat"], r["line"], r["spread"], r.get("team_name"))
                 if mv and mv["n_books"]:
-                    try:
-                        outcomes[ix] = run_fresh(todo[ix])
-                    except Exception:  # noqa: BLE001
-                        pass
+                    redo.append(ix)
+
+            def rerun(ix):
+                try:
+                    outcomes[ix] = run_fresh(todo[ix])
+                except Exception:  # noqa: BLE001
+                    pass
+            if redo:
+                with ThreadPoolExecutor(max_workers=PROP_WORKERS) as ex:
+                    list(ex.map(rerun, redo))
         left = _MKT["credits_left"]
         scan["odds_credits"] = spent
         if _MKT.get("out"):
