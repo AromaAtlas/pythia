@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.8"     # bumped with every update
+VERSION = "2026.12.06.9"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -1460,9 +1460,74 @@ def _replaying():
     return bool(getattr(_REPLAY, "on", False))
 
 
+# ----- daily snapshots: what the app KNEW on a day (injury report, kickoff forecast, sportsbook odds),
+# saved as it goes so a later replay of that day can use exactly that — never today's news.
+_SNAP_LOCK = threading.Lock()
+_SNAP_MEM = {}
+
+
+def _snap_path(date, name):
+    return os.path.join(data_dir(), "snapshots", str(_day(date).date()), name + ".json")
+
+
+def snap_load(date, name):
+    if date is None:
+        return {}
+    k = (str(_day(date).date()), name)
+    with _SNAP_LOCK:
+        if k in _SNAP_MEM:
+            return _SNAP_MEM[k]
+    try:
+        with open(_snap_path(date, name)) as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        d = {}
+    with _SNAP_LOCK:
+        _SNAP_MEM[k] = d
+    return d
+
+
+def snap_save(date, name, upd):
+    """Merge `upd` into that day's snapshot file (written only when something changed)."""
+    if not upd or _replaying():
+        return
+    try:
+        cur = dict(snap_load(date, name))
+        if all(cur.get(k) == v for k, v in upd.items()):
+            return
+        cur.update(upd)
+        path = _snap_path(date, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _SNAP_LOCK:
+            with open(path + ".tmp", "w") as f:
+                json.dump(cur, f, default=str)
+            os.replace(path + ".tmp", path)
+            _SNAP_MEM[(str(_day(date).date()), name)] = cur
+        _mark_dirty()
+    except Exception as err:  # noqa: BLE001
+        log_error("snapshot", err, level="warn")
+
+
+def snapshot_injuries(sports, date=None):
+    """Save today's injury report for each sport (called by every scan and pre-game check)."""
+    for sp in sports:
+        try:
+            inj = espn_injuries(sp)
+        except Exception:  # noqa: BLE001
+            continue
+        if inj is not None and len(inj):
+            snap_save(date, f"injuries_{sp}", {"rows": inj.astype(str).to_dict("records")})
+
+
 def _team_injuries(sport, team_info):
-    if _replaying():      # today's injury report says nothing about a game from last week
-        return pd.DataFrame(columns=["player", "status", "detail", "body", "date", "pos"])
+    if _replaying():      # the report as it was THAT day (saved then), never today's
+        rows = snap_load(getattr(_REPLAY, "date", None), f"injuries_{sport}").get("rows") or []
+        inj = pd.DataFrame(rows, columns=["player", "status", "detail", "body", "date", "pos", "team"]) if rows else \
+            pd.DataFrame(columns=["player", "status", "detail", "body", "date", "pos", "team"])
+        if inj.empty or team_info is None:
+            return inj.iloc[0:0]
+        names = {team_info["name"].lower(), team_info["location"].lower(), team_info["short"].lower()}
+        return inj[inj["team"].astype(str).str.lower().isin(names)]
     inj = espn_injuries(sport)
     if inj.empty or team_info is None:
         return inj.iloc[0:0]
@@ -1618,6 +1683,8 @@ def football_weather(game):
     if game is None or game.get("indoor") or not game.get("city"):
         return None
     kick = game["date"]
+    if _replaying():      # the kickoff forecast as saved that day (None if the app didn't look)
+        return snap_load(kick, "weather").get(str(game.get("id"))) or None
     days_ahead = (kick.normalize() - _day()).days
     if days_ahead > 15 or days_ahead < -1:
         return None
@@ -1641,13 +1708,16 @@ def football_weather(game):
         window = h[(h["time"] >= kick.floor("h")) & (h["time"] <= kick + pd.Timedelta(hours=3))]
         if window.empty:
             return None
-        return {"temp": float(window["temperature_2m"].mean()),
+        out_w = {"temp": float(window["temperature_2m"].mean()),
                 "wind": float(window["wind_speed_10m"].mean()),
                 "gust": float(window["wind_gusts_10m"].max()),
                 "precip": float(window["precipitation"].sum()),
                 "precip_prob": float(window["precipitation_probability"].max()),
                 "snow": float(window["snowfall"].sum()) if "snowfall" in window else 0.0,
                 "place": f"{game['city']}, {game.get('state') or ''}".strip(", ")}
+        if days_ahead <= 1:
+            snap_save(kick, "weather", {str(game.get("id")): out_w})
+        return out_w
     except (RuntimeError, KeyError, TypeError, ValueError):
         return None
 
@@ -5866,6 +5936,7 @@ def replay_props(days=REPLAY_DAYS, max_props=REPLAY_MAX, progress=None):
 
     def one(c):
         _REPLAY.on = True
+        _REPLAY.date = c["game_date"]
         try:
             r = analyze(c["sport"], c["player"], c["stat"], c["line"], game_date=c["game_date"],
                         show_backtest=False, quiet=True)
@@ -5896,7 +5967,8 @@ def replay_props(days=REPLAY_DAYS, max_props=REPLAY_MAX, progress=None):
                 "game_id": r.get("game_id") or "", "recommended": int(bool(r.get("skip")) is False and r["prob"] >= 0.577),
                 "actual": f"{val:g}" if st == "ok" else "",
                 "result": _grade(r["pick"], c["line"], val) if st == "ok" else "VOID",
-                "model_p": round(float(r.get("model_p_over", r["prob"])), 4), "mkt_p": "",
+                "model_p": round(float(r.get("model_p_over", r["prob"])), 4),
+                "mkt_p": round(float(r["market"]["p_over"]), 4) if (r.get("market") or {}).get("n_books") else "",
                 "sd": round(float(r.get("spread") or 0), 3), "mv": MODEL_GEN,
                 "adj_raw": round(float(r.get("raw_adj", 1.0)), 4), "adj_used": round(float(r.get("total_adj", 1.0)), 4),
                 "skip": int(bool(r.get("skip")))}
@@ -6881,6 +6953,8 @@ def pregame_check(date=None):
     if pend.empty:
         print(f"No saved picks pending for {when.date()}.")
         return []
+    if when >= _day():
+        threading.Thread(target=snapshot_injuries, args=(list(pend["sport"].unique()), when), daemon=True).start()
     board = {}
     try:
         for b in underdog_board(None, when):
@@ -8374,6 +8448,8 @@ def fetch_book_props(sport, team_name, game_date, stats, budget=None, cache_only
     for m, v in got.items():
         _MKT["props"][(ev["id"], m)] = v
         _MKT["props"][("team", sport, _norm_name(ev.get("home_team")), m)] = v
+        snap_save(game_date, "odds_props", {f"{sport}|{_norm_name(ev.get('home_team'))}|{m}": v,
+                                            f"{sport}|{_norm_name(ev.get('away_team'))}|{m}": v})
         _MKT["props"][("team", sport, _norm_name(ev.get("away_team")), m)] = v
     return _MKT["spent_run"] - before
 
@@ -8533,16 +8609,18 @@ def _load_prizepicks(sport):
 def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
     """What the outside markets say about OVER `line`, or None. Uses only odds already
     bought (never spends credits) and the free PrizePicks board."""
-    if _replaying():      # today's odds belong to today's games
-        return None
+    store = _MKT["props"]
+    if _replaying():      # the odds as bought THAT day (saved then) — never today's
+        snap = snap_load(getattr(_REPLAY, "date", None), "odds_props")
+        store = {("team",) + tuple(k.split("|", 2)): v for k, v in snap.items()}
     who = _norm_name(player)
     sd = max(float(sd or 0), 0.5)
     books, dfs_rows = [], []
     mkey = ODDS_MARKET.get(sport, {}).get(stat)
     if mkey and team_name:
-        tbl = _MKT["props"].get(("team", sport, _norm_name(team_name), mkey))
+        tbl = store.get(("team", sport, _norm_name(team_name), mkey))
         if tbl is None:   # try a loose team match
-            for k_, v_ in list(_MKT["props"].items()):
+            for k_, v_ in list(store.items()):
                 if k_[0] == "team" and k_[1] == sport and k_[3] == mkey and len(_norm_name(team_name)) > 3 \
                         and (_norm_name(team_name) in k_[2] or k_[2] in _norm_name(team_name)):
                     tbl = v_
@@ -8560,7 +8638,7 @@ def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
             books = [b for b in (rows or []) if not b.get("dfs") and not np.isnan(b["p_over"])]
     pp_line = None
     try:
-        pp_line = prizepicks_board(sport).get((who, stat))
+        pp_line = None if _replaying() else prizepicks_board(sport).get((who, stat))
     except Exception:  # noqa: BLE001
         pass
     if pp_line is None:   # PrizePicks blocks servers — but the odds feed carries its lines too
@@ -8761,6 +8839,8 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
     Underdog entry. Recommendations are saved as 'model' picks for the tracker."""
     fresh_memory()
     when = _day(date)
+    if when >= _day():      # remember today's injury report for later replays of this day
+        threading.Thread(target=snapshot_injuries, args=(list(sports), when), daemon=True).start()
     lvl = STRICTNESS.get(strictness, STRICTNESS["Normal"])
     prop_bar = lvl["prop"] or BREAK_EVEN["2-pick power"]
     min_team_prob = lvl["team"] if min_team_prob is None else min_team_prob
@@ -10126,7 +10206,8 @@ def _replay_html():
         txt = "not run yet"
     return ('<div class="card"><h4>⏪ Replay — today\'s math on past lines</h4><div class="sub">Every day it re-runs '
             'the current model on the real Underdog lines it saved over the last 3 weeks, as if those games '
-            'hadn\'t happened (only games before that day; no injury report, odds or forecast from today), then '
+            'hadn\'t happened (only games before that day, plus the injury report, kickoff forecast and sportsbook '
+            'odds the app saved THAT day — never today\'s; days before 2026-12-06 have none saved), then '
             'grades them. Nothing is fitted game by game, so it can\'t memorize the answers — it only feeds the '
             f'same slow learning as your real graded props. Free. <b>{_e(txt)}</b></div></div>')
 
