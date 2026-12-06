@@ -128,7 +128,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.05.3"     # bumped with every update
+VERSION = "2026.12.05.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -4577,7 +4577,8 @@ def delete_pick(pick_id):
 # the ones it recommends — so you get a real record against real Underdog lines.
 
 SHADOW_COLS = ["ts", "sport", "player", "stat", "line", "pick", "prob", "raw_prob", "projection",
-               "agree", "factors", "team", "opponent", "game_date", "game_id", "recommended", "actual", "result"]
+               "agree", "factors", "team", "opponent", "game_date", "game_id", "recommended", "actual", "result",
+               "model_p", "mkt_p", "sd"]   # model-alone and sportsbook chance of OVER, and the spread used
 
 
 def shadow_path():
@@ -4603,8 +4604,18 @@ def log_shadow(results, recommended_keys=()):
                          "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
                          "team": r.get("team", ""), "opponent": r.get("opponent", ""), "game_date": r["game_date"],
                          "game_id": r.get("game_id") or "",
-                         "recommended": int((r["player"], r["stat"]) in recommended_keys), "actual": "", "result": ""})
+                         "recommended": int((r["player"], r["stat"]) in recommended_keys), "actual": "", "result": "",
+                         "model_p": round(float(r.get("model_p_over", np.nan)), 4) if r.get("model_p_over") is not None else "",
+                         "mkt_p": round(float((r.get("market") or {})["p_over"]), 4)
+                         if (r.get("market") or {}).get("n_books") else "",
+                         "sd": round(float(r.get("spread") or 0), 3) or ""})
         new = pd.DataFrame([{k: str(v) for k, v in x.items()} for x in rows])
+        if len(df) and (new["mkt_p"] == "").any():
+            key_ = ["sport", "player", "stat", "line", "game_date"]
+            had = df[df["mkt_p"] != ""].drop_duplicates(key_, keep="last").set_index(key_)["mkt_p"]
+            idx = pd.MultiIndex.from_frame(new[key_])
+            old = pd.Series(idx.map(lambda k: had.get(k, "")), index=new.index).fillna("")
+            new["mkt_p"] = new["mkt_p"].where(new["mkt_p"] != "", old)
         df = pd.concat([df, new], ignore_index=True)
         # keep the latest check of each prop per day
         df = df.drop_duplicates(["sport", "player", "stat", "line", "game_date"], keep="last")
@@ -5897,9 +5908,10 @@ def _edge_stats():
     if st_.get("date") == today:
         _EDGE.update(date=today, t=time.time(), side=st_.get("side", {}),
                      bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()},
-                     off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()})
+                     off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()},
+                     blend=st_.get("blend") or {})
         return _EDGE
-    side, bias, off = {}, {}, {}
+    side, bias, off, blend = {}, {}, {}, {}
     try:
         sh = load_shadow()
         g = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])].copy()
@@ -5930,19 +5942,55 @@ def _edge_stats():
             hit = float(sub["won"].mean())
             if n >= CAT_OFF_MIN and hit + math.sqrt(0.25 / n) < CAT_OFF_LINE:
                 off[(sp, grp_, side_)] = {"hit": hit, "n": n}
+        blend = _learn_blend(g)
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, date=today)
+    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, date=today)
     try:
         save_settings(edge_stats={"date": today, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
-                                  "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()}})
+                                  "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()},
+                                  "blend": blend})
     except Exception:  # noqa: BLE001
         pass
     return _EDGE
 
 
+def _learn_blend(g):
+    """Model vs sportsbooks: which split of the vote would have predicted the graded props best."""
+    out = {}
+    if "model_p" not in g.columns or "mkt_p" not in g.columns:
+        return out
+    d = g.assign(mp=pd.to_numeric(g["model_p"], errors="coerce"), kp=pd.to_numeric(g["mkt_p"], errors="coerce"))
+    d = d.dropna(subset=["mp", "kp"])
+    d = d.assign(y=(d["a"] > d["L"]).astype(float))
+    grid = np.linspace(0, 0.95, 20)
+    for sp, sub in list(d.groupby("sport")) + [("ALL", d)]:
+        n = len(sub)
+        if n < 50 or (sp != "ALL" and n < 150):
+            continue
+        mp, kp, y = sub["mp"].to_numpy(), sub["kp"].to_numpy(), sub["y"].to_numpy()
+
+        def loss(w):
+            p = np.clip((1 - w) * mp + w * kp, 0.02, 0.98)
+            return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+        best = float(min(grid, key=loss))
+        w = (n * best + BLEND_SHRINK * BOOK_WEIGHT) / (n + BLEND_SHRINK)
+        out[sp] = {"n": n, "best": best, "w": float(np.clip(w, 0.2, BLEND_CAP)),
+                   "model_loss": loss(0.0), "market_loss": loss(0.95)}
+    return out
+
+
 CAT_OFF_MIN = 40      # graded leans of one kind before it can be switched off
 CAT_OFF_LINE = 0.52   # switched off when even its hit rate + one margin of error is under this
+
+
+def blend_weight(sport):
+    """The markets' share of a prop's final chance (2+ books). Starts at BOOK_WEIGHT; once graded
+    props have both the model's and the books' chance saved, it's learned from which one was
+    right more often — shrunk hard toward the start until there are plenty."""
+    b = (_edge_stats().get("blend") or {})
+    v = b.get(sport) or b.get("ALL")
+    return float(v["w"]) if v else BOOK_WEIGHT
 
 
 def category_off(sport, stat, pick):
@@ -6700,6 +6748,19 @@ ODDS_MARKET = {"NBA": _BB_MARKETS, "CBB": _BB_MARKETS, "NFL": _FB_MARKETS, "CFB"
 BOOK_WEIGHT = 0.50        # share of a prop's final chance given to the sportsbooks (2+ books)
 BOOK_WEIGHT_ONE = 0.30    # ... when only one book has it
 PP_WEIGHT = 0.20          # share given to a PrizePicks line when no sportsbook has the prop
+# SHARP BOOKS — the ones professional bettors bet into. Their lines move first and are the hardest
+# to beat, so they count for more in every consensus than the big recreational books do.
+SHARP_WEIGHT = {"pinnacle": 3.0, "circasports": 3.0, "betonlineag": 2.0, "novig": 2.0, "prophetx": 2.0,
+                "fanduel": 1.5}
+SHARP_BONUS = 0.10        # the markets get this much more of the vote when a sharp book has the prop
+BLEND_CAP = 0.75          # ...and never more than this (the model always keeps a quarter)
+BLEND_SHRINK = 150        # graded props with odds before the learned model-vs-market split is half-trusted
+# Up to 10 books per call costs the same as one region, so we pick WHICH 10 instead of taking
+# whatever the US region has (that was mostly recreational books).
+GAME_BOOKS = "pinnacle,circasports,betonlineag,lowvig,novig,prophetx,draftkings,fanduel,williamhill_us,betmgm"
+PROP_BOOKS = "pinnacle,betonlineag,fanduel,draftkings,williamhill_us,betmgm,fanatics,novig,prizepicks,underdog"
+DFS_BOOKS = {"prizepicks", "underdog", "pick6", "parlayplay", "dabble_us_dfs"}   # pick'em sites: lines, not odds
+HIST_BUDGET = 1500        # most credits one "backfill sharp odds" run may spend (historical odds are pricey)
 ODDS_CREDITS_PER_RUN = 10 # default prop budget per Best bets run (change in Settings)
 PAID_PLAN_CREDITS = 3000  # with this many credits left (a paid plan), scans check far more props:
 PAID_BUDGET_PER_RUN = 150 # ... up to this many credits per scan, every candidate at 52%+
@@ -6784,6 +6845,21 @@ def _odds_get(path, params, ttl_hours, cache_only=False):
     return data
 
 
+def _book_w(key):
+    """How much one book counts in a consensus (sharp books count more)."""
+    return SHARP_WEIGHT.get(str(key or "").lower(), 1.0)
+
+
+def _wmedian(vals, wts):
+    """Weighted median — the middle line once sharp books count extra."""
+    if not vals:
+        return np.nan
+    o = np.argsort(vals)
+    v, w = np.asarray(vals, float)[o], np.asarray(wts, float)[o]
+    c = np.cumsum(w)
+    return float(v[np.searchsorted(c, c[-1] / 2.0)])
+
+
 def _devig(p1, p2):
     a, b = _american_to_prob(p1), _american_to_prob(p2)
     if np.isnan(a) or np.isnan(b) or a + b <= 0:
@@ -6828,7 +6904,7 @@ def book_game_lines(sport):
     if k in _MKT["games"] and time.time() - _MKT["games"][k][0] < 1800:
         return _MKT["games"][k][1]
     data = _odds_get(f"/sports/{ODDS_SPORT[sport]}/odds",
-                     {"regions": "us", "markets": "h2h,spreads,totals", "oddsFormat": "american"}, ttl_hours=6)
+                     {"bookmakers": GAME_BOOKS, "markets": "h2h,spreads,totals", "oddsFormat": "american"}, ttl_hours=6)
     out = {}
     for ev in data or []:
         g = _match_espn_game(sport, ev)
@@ -6837,14 +6913,22 @@ def book_game_lines(sport):
         home, away = ev.get("home_team"), ev.get("away_team")
         flip = _norm_name(home) != _norm_name(g["home"]["name"]) and _norm_name(away) == _norm_name(g["home"]["name"])
         spreads, totals, mls, best = [], [], [], {}
+        sw, tw, mw, sharp_names = [], [], [], []
+        sh_s, sh_t, sh_m = [], [], []
         for bk in ev.get("bookmakers", []) or []:
             title = bk.get("title") or bk.get("key")
+            bw = _book_w(bk.get("key"))
+            if bw >= 2 and title not in sharp_names:
+                sharp_names.append(title)
             for mk in bk.get("markets", []) or []:
                 oc = {o.get("name"): o for o in mk.get("outcomes", []) or []}
                 if mk.get("key") == "spreads" and home in oc and away in oc:
                     pt = _num(oc[home].get("point"))
                     if not np.isnan(pt):
                         spreads.append(-pt if flip else pt)
+                        sw.append(bw)
+                        if bw >= 2:
+                            sh_s.append(-pt if flip else pt)
                         for side, name in (("home", home), ("away", away)):
                             o = oc[name]
                             cur = best.get(("spread", side))
@@ -6855,16 +6939,29 @@ def book_game_lines(sport):
                     pt = _num(oc["Over"].get("point"))
                     if not np.isnan(pt):
                         totals.append(pt)
+                        tw.append(bw)
+                        if bw >= 2:
+                            sh_t.append(pt)
                 elif mk.get("key") == "h2h" and home in oc and away in oc:
                     p = _devig(oc[home].get("price"), oc[away].get("price"))
                     if not np.isnan(p):
                         mls.append(1 - p if flip else p)
+                        mw.append(bw)
+                        if bw >= 2:
+                            sh_m.append(1 - p if flip else p)
         if not (spreads or totals or mls):
             continue
-        out[g["id"]] = {"home_spread": float(np.median(spreads)) if spreads else np.nan,
-                        "total_line": float(np.median(totals)) if totals else np.nan,
-                        "p_home_win": float(np.mean(mls)) if mls else np.nan,
+        out[g["id"]] = {"home_spread": _wmedian(spreads, sw),
+                        "total_line": _wmedian(totals, tw),
+                        "p_home_win": float(np.average(mls, weights=mw)) if mls else np.nan,
                         "n_books": len(ev.get("bookmakers", []) or []),
+                        "sharp": {"books": sharp_names,
+                                  "home_spread": float(np.median(sh_s)) if sh_s else np.nan,
+                                  "total_line": float(np.median(sh_t)) if sh_t else np.nan,
+                                  "p_home_win": float(np.mean(sh_m)) if sh_m else np.nan,
+                                  # the recreational books' middle, to spot where the sharps disagree
+                                  "rec_spread": float(np.median([x for x, w_ in zip(spreads, sw) if w_ < 2]))
+                                  if any(w_ < 2 for w_ in sw) else np.nan},
                         "best": {f"{m}_{s}": {"point": v[0][0], "price": v[0][1], "book": v[1]}
                                  for (m, s), v in best.items()}}
     _MKT["games"][k] = (time.time(), out)
@@ -6925,6 +7022,34 @@ def _event_for_team(sport, team_name, game_date):
     return None
 
 
+def _parse_prop_books(data, want):
+    """{market: {player: [one row per book]}} from an event-odds answer (live or historical)."""
+    got = {m: {} for m in want}
+    for bk in (data or {}).get("bookmakers", []) or []:
+        title = bk.get("title") or bk.get("key")
+        bkey = str(bk.get("key") or "").lower()
+        dfs = bkey in DFS_BOOKS
+        for mk in bk.get("markets", []) or []:
+            if mk.get("key") not in got:
+                continue
+            pairs = {}
+            for o in mk.get("outcomes", []) or []:
+                who = _norm_name(o.get("description"))
+                pairs.setdefault((who, _num(o.get("point"))), {})[o.get("name")] = _num(o.get("price"))
+            for (who, pt), sides in pairs.items():
+                if np.isnan(pt):
+                    continue
+                if dfs:      # pick'em sites: keep the LINE only (their "odds" are just payout tiers)
+                    got[mk["key"]].setdefault(who, []).append(
+                        {"book": title, "key": bkey, "point": pt, "over": np.nan, "under": np.nan,
+                         "p_over": np.nan, "dfs": True, "w": 0.0})
+                elif "Over" in sides and "Under" in sides:
+                    got[mk["key"]].setdefault(who, []).append(
+                        {"book": title, "key": bkey, "point": pt, "over": sides["Over"], "under": sides["Under"],
+                         "p_over": _devig(sides["Over"], sides["Under"]), "w": _book_w(bkey)})
+    return got
+
+
 def fetch_book_props(sport, team_name, game_date, stats, budget=None, cache_only=False):
     """Buy sportsbook prop odds for one game (1 credit per stat). Returns credits spent."""
     if not odds_key() or sport not in ODDS_SPORT:
@@ -6941,7 +7066,7 @@ def fetch_book_props(sport, team_name, game_date, stats, budget=None, cache_only
     before = _MKT["spent_run"]
     try:
         data = _odds_get(f"/sports/{ODDS_SPORT[sport]}/events/{ev['id']}/odds",
-                         {"regions": "us", "markets": ",".join(want), "oddsFormat": "american"}, ttl_hours=1,
+                         {"bookmakers": PROP_BOOKS, "markets": ",".join(want), "oddsFormat": "american"}, ttl_hours=1,
                          cache_only=cache_only)
     except RuntimeError as err:
         if cache_only:
@@ -6950,26 +7075,126 @@ def fetch_book_props(sport, team_name, game_date, stats, budget=None, cache_only
         for m in want:
             _MKT["props"][(ev["id"], m)] = {}
         return _MKT["spent_run"] - before
-    got = {m: {} for m in want}
-    for bk in (data or {}).get("bookmakers", []) or []:
-        title = bk.get("title") or bk.get("key")
-        for mk in bk.get("markets", []) or []:
-            if mk.get("key") not in got:
-                continue
-            pairs = {}
-            for o in mk.get("outcomes", []) or []:
-                who = _norm_name(o.get("description"))
-                pairs.setdefault((who, _num(o.get("point"))), {})[o.get("name")] = _num(o.get("price"))
-            for (who, pt), sides in pairs.items():
-                if "Over" in sides and "Under" in sides and not np.isnan(pt):
-                    got[mk["key"]].setdefault(who, []).append(
-                        {"book": title, "point": pt, "over": sides["Over"], "under": sides["Under"],
-                         "p_over": _devig(sides["Over"], sides["Under"])})
+    got = _parse_prop_books(data, want)
     for m, v in got.items():
         _MKT["props"][(ev["id"], m)] = v
         _MKT["props"][("team", sport, _norm_name(ev.get("home_team")), m)] = v
         _MKT["props"][("team", sport, _norm_name(ev.get("away_team")), m)] = v
     return _MKT["spent_run"] - before
+
+
+def _hist_iso(ts):
+    return pd.Timestamp(ts).tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def backfill_sharp_odds(budget=None, progress=None):
+    """Buy the sportsbooks' odds from SHORTLY BEFORE each game for props the app already graded
+    but had no sportsbook read on (The Odds API's historical odds — paid plans only). That gives
+    the model-vs-market learning real data right away instead of waiting weeks.
+    Cost: 1 credit per game day + 10 per stat per game. Stops at `budget`."""
+    if not odds_key():
+        return "Add your Odds API key first (Settings → Sportsbook odds)."
+    budget = int(budget or HIST_BUDGET)
+    left = _MKT.get("credits_left")
+    if left is not None and left < budget + 500:
+        budget = max(0, left - 500)
+    if budget < 11:
+        return "Not enough credits left this month to backfill (it keeps 500 in reserve)."
+    sh = load_shadow()
+    todo = sh[sh["result"].isin(["WIN", "LOSS"]) & (sh["mkt_p"] == "") & sh["sport"].isin(list(ODDS_SPORT))
+              & (sh["game_id"] != "") & (sh["game_date"] >= "2023-05-04")]
+    todo = todo[todo.apply(lambda r: r["stat"] in ODDS_MARKET.get(r["sport"], {}), axis=1)] if len(todo) else todo
+    if todo.empty:
+        return "Nothing to backfill — every graded prop already has a sportsbook read (or none can have one)."
+    spent0, filled, games_done, skipped = _MKT["spent_run"], {}, 0, 0
+    days = sorted(todo.groupby(["sport", "game_date"]).groups.keys(), key=lambda k: k[1], reverse=True)
+    for n_day, (sport, gd) in enumerate(days):
+        if _MKT["spent_run"] - spent0 + 11 > budget:
+            break
+        if progress:
+            progress(n_day / max(len(days), 1), f"{sport} {gd}")
+        rows = todo[(todo["sport"] == sport) & (todo["game_date"] == gd)]
+        noon = pd.Timestamp(gd + " 11:00").tz_localize("America/New_York")
+        try:
+            evs = (_odds_get(f"/historical/sports/{ODDS_SPORT[sport]}/events", {"date": _hist_iso(noon)},
+                             ttl_hours=24 * 365) or {}).get("data") or []
+        except RuntimeError as err:
+            if "not offered" in str(err) or "401" in str(err) or _MKT.get("out"):
+                return f"Stopped: {err}. (Historical odds need a paid Odds API plan.)"
+            continue
+        for ev in evs:
+            g = _match_espn_game(sport, ev)
+            if not g:
+                continue
+            mine = rows[rows["game_id"] == str(g["id"])]
+            if mine.empty:
+                continue
+            want = list(dict.fromkeys(ODDS_MARKET[sport][st] for st in mine["stat"]))
+            if _MKT["spent_run"] - spent0 + 10 * len(want) > budget:
+                skipped += 1
+                continue
+            when = pd.Timestamp(ev["commence_time"]) - pd.Timedelta(minutes=45)
+            try:
+                data = (_odds_get(f"/historical/sports/{ODDS_SPORT[sport]}/events/{ev['id']}/odds",
+                                  {"date": _hist_iso(when), "bookmakers": PROP_BOOKS, "markets": ",".join(want),
+                                   "oddsFormat": "american"}, ttl_hours=24 * 365) or {}).get("data") or {}
+            except RuntimeError:
+                continue
+            games_done += 1
+            got = _parse_prop_books(data, want)
+            for i, r in mine.iterrows():
+                tbl = got.get(ODDS_MARKET[sport][r["stat"]]) or {}
+                who = _norm_name(r["player"])
+                bks = tbl.get(who)
+                if bks is None:
+                    parts = who.split()
+                    bks = next((v for k, v in tbl.items() if parts and k.split() and k.split()[-1] == parts[-1]
+                                and k.split()[0][:1] == parts[0][:1]), None)
+                bks = [b for b in (bks or []) if not b.get("dfs") and not np.isnan(b["p_over"])]
+                if not bks:
+                    continue
+                L = float(r["line"])
+                sd = _num(r.get("sd"))
+                if np.isnan(sd) or sd <= 0:
+                    sd = 0.3 * abs(L) + 1.0          # rough spread when the old row didn't save one
+                mus = [b["point"] + norm.ppf(min(max(b["p_over"], 0.02), 0.98)) * sd for b in bks]
+                mu = float(np.average(mus, weights=[b.get("w", 1.0) for b in bks]))
+                filled[(sport, r["player"], r["stat"], r["line"], gd)] = round(
+                    float(np.clip(1 - norm.cdf((L - mu) / sd), 0.02, 0.98)), 4)
+    if filled:
+        with _LOCK:
+            cur = load_shadow()
+            keys = list(zip(cur["sport"], cur["player"], cur["stat"], cur["line"], cur["game_date"]))
+            for i, k in enumerate(keys):
+                if k in filled and cur.iat[i, cur.columns.get_loc("mkt_p")] == "":
+                    cur.iat[i, cur.columns.get_loc("mkt_p")] = str(filled[k])
+            cur.to_csv(shadow_path(), index=False)
+            _mark_dirty()
+        _EDGE["date"] = None
+        try:
+            save_settings(edge_stats={})
+        except Exception:  # noqa: BLE001
+            pass
+    spent = _MKT["spent_run"] - spent0
+    more = len(todo) - len(filled)
+    return (f"✅ Backfilled sportsbook odds for {len(filled)} graded props across {games_done} games — "
+            f"{spent} credits.\n\n" + blend_status()
+            + (f"\n\n{more} graded props still have no sportsbook read (books didn't list them, or the budget ran "
+               "out — run it again to continue)." if more else ""))
+
+
+def blend_status():
+    """Plain-English line on what the model-vs-market learning has found."""
+    sh = load_shadow()
+    n_mk = int(((sh["mkt_p"] != "") & sh["result"].isin(["WIN", "LOSS"])).sum())
+    b = (_edge_stats().get("blend") or {}).get("ALL")
+    if not b:
+        return (f"Model vs sportsbooks: {n_mk} graded props have both chances saved — it starts learning the "
+                f"split at 50 (until then sportsbooks get {BOOK_WEIGHT:.0%} of the vote, +{SHARP_BONUS:.0%} "
+                "when a sharp book like Pinnacle has the prop).")
+    who = "the sportsbooks" if b["market_loss"] < b["model_loss"] else "the model"
+    return (f"Model vs sportsbooks: on {b['n']} graded props, {who} called it better. Best split on that data: "
+            f"books {b['best']:.0%}; using {b['w']:.0%} (pulled toward {BOOK_WEIGHT:.0%} until there's more data).")
 
 
 def prizepicks_board(sport):
@@ -7015,7 +7240,7 @@ def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
     bought (never spends credits) and the free PrizePicks board."""
     who = _norm_name(player)
     sd = max(float(sd or 0), 0.5)
-    books = []
+    books, dfs_rows = [], []
     mkey = ODDS_MARKET.get(sport, {}).get(stat)
     if mkey and team_name:
         tbl = _MKT["props"].get(("team", sport, _norm_name(team_name), mkey))
@@ -7034,26 +7259,34 @@ def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
                     if parts and np_ and np_[-1] == parts[-1] and np_[0][:1] == parts[0][:1]:
                         rows = v_
                         break
-            books = [b for b in (rows or []) if not np.isnan(b["p_over"])]
+            dfs_rows = [b for b in (rows or []) if b.get("dfs")]
+            books = [b for b in (rows or []) if not b.get("dfs") and not np.isnan(b["p_over"])]
     pp_line = None
     try:
         pp_line = prizepicks_board(sport).get((who, stat))
     except Exception:  # noqa: BLE001
         pass
+    if pp_line is None:   # PrizePicks blocks servers — but the odds feed carries its lines too
+        pp_line = next((b["point"] for b in dfs_rows if b.get("key") == "prizepicks"), None)
+    ud_feed = next((b["point"] for b in dfs_rows if b.get("key") == "underdog"), None)
     if not books and pp_line is None:
         return None
     # each book's no-vig odds -> the middle of the outcome it implies -> chance at OUR line
     mus = [b["point"] + norm.ppf(min(max(b["p_over"], 0.02), 0.98)) * sd for b in books]
+    sharp = [b["book"] for b in books if b.get("w", 1.0) >= 2]
     if books:
-        mu = float(np.mean(mus))
-        w = BOOK_WEIGHT if len(books) >= 2 else BOOK_WEIGHT_ONE
-        src = f"{len(books)} sportsbook{'s' if len(books) > 1 else ''}"
+        mu = float(np.average(mus, weights=[b.get("w", 1.0) for b in books]))
+        base = blend_weight(sport)
+        w = base if len(books) >= 2 else base * BOOK_WEIGHT_ONE / BOOK_WEIGHT
+        if sharp:
+            w = min(BLEND_CAP, w + SHARP_BONUS)
+        src = f"{len(books)} sportsbook{'s' if len(books) > 1 else ''}" + (f" incl. {sharp[0]}" if sharp else "")
     else:
         mu, w, src = float(pp_line), PP_WEIGHT, "PrizePicks line"
     p_over = float(1 - norm.cdf((line - mu) / sd))
     pts = sorted({b["point"] for b in books})
     return {"p_over": p_over, "mu": mu, "w": w, "source": src, "n_books": len(books),
-            "book_lines": pts, "books": books[:12], "pp_line": pp_line,
+            "sharp": sharp, "ud_feed": ud_feed, "book_lines": pts, "books": books[:12], "pp_line": pp_line,
             "best_over": max(books, key=lambda b: b["over"], default=None),
             "best_under": max(books, key=lambda b: b["under"], default=None)}
 
@@ -7864,7 +8097,14 @@ def _books_line(g, hn, an):
     if not b:
         return ('<div class="sub" style="margin-top:4px">Lines: ESPN\'s one sportsbook'
                 + ("" if odds_key() else " · add a free Odds API key in Settings to compare ~10 books") + "</div>")
-    bits = [f'consensus of {b["n_books"]} sportsbooks']
+    bits = [f'consensus of {b["n_books"]} sportsbooks' + (" (sharp books count extra)" if (b.get("sharp") or {}).get("books") else "")]
+    sh = b.get("sharp") or {}
+    if sh.get("books") and not np.isnan(sh.get("home_spread", np.nan)):
+        bits.append(f'sharp books ({", ".join(sh["books"][:3])}): {hn} {sh["home_spread"]:+g}')
+        rec = sh.get("rec_spread", np.nan)
+        if not np.isnan(rec) and abs(rec - sh["home_spread"]) >= 1.0:
+            fav = hn if sh["home_spread"] < rec else an
+            bits.append(f'⚡ sharps lean {fav} ({abs(rec - sh["home_spread"]):.1f} pts off the public books)')
     for key, who in (("spread_home", hn), ("spread_away", an)):
         x = b["best"].get(key)
         if x and not np.isnan(x["point"]):
@@ -7885,7 +8125,8 @@ def _market_card(r):
             (f'Final (markets get {mk["w"]:.0%} of the vote)', f'<b>{r["prob"]:.0%} {r["pick"]}</b>')]
     chips = ""
     for b in mk.get("books", [])[:8]:
-        chips += f'<span class="chip">{_e(b["book"])} {b["point"]:g} · O {b["over"]:+.0f} / U {b["under"]:+.0f}</span>'
+        chips += (f'<span class="chip{" acc" if b.get("w", 1) >= 2 else ""}">{"⚡ " if b.get("w", 1) >= 2 else ""}'
+                  f'{_e(b["book"])} {b["point"]:g} · O {b["over"]:+.0f} / U {b["under"]:+.0f}</span>')
     if mk.get("pp_line") is not None:
         chips += f'<span class="chip acc">PrizePicks {mk["pp_line"]:g}</span>'
     soft = ""
@@ -8789,6 +9030,12 @@ FAQ = [
          "night for one team can't sink every slip. Slips also share picks as little as they can, so more of "
          "the bets you ticked get used. If it can't fill a slip without breaking that, it leaves the slip out "
          "and tells you — tick picks from more teams."),
+        ("What does ⚡ (sharp book) mean?",
+         "Pinnacle, Circa, BetOnline and the exchanges (Novig, ProphetX) are where professional bettors bet — "
+         "their lines are the hardest to beat, so the app counts them 2–3x in every consensus and gives the "
+         "markets a bit more say when one of them has the prop. On games it also shows when the sharp books "
+         "and the public books disagree by a point or more. The app learns from graded props how much to trust "
+         "the books vs its own model (Settings → Sportsbook odds)."),
         ("What does ⛔ switched off mean?",
          "Some kinds of pick keep losing (e.g. college 3-pointer unders). Once one kind has 40+ graded leans "
          "and is clearly under break-even, the app stops starring it and says why. It re-checks every morning "
@@ -9625,6 +9872,18 @@ def launch_app(share=True):
                                  value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
             odds_msg = gr.Markdown(market_status)      # re-checked every time the page opens
             gr.Button("Save odds settings").click(_safe(save_odds), [okey, oper], odds_msg)
+            gr.Markdown("**Sharp books:** Pinnacle, Circa, BetOnline, Novig and ProphetX count extra in every "
+                        "consensus (⚡ on the cards). **Backfill** buys the books' odds from just before each game for "
+                        "props the app already graded without them, so it can learn how much to trust the books vs "
+                        "the model. Paid plans only · about 1 credit per game day + 10 per stat per game · stops at "
+                        "the budget and always keeps 500 credits in reserve. A one-time catch-up — new props save "
+                        "their odds automatically.")
+            with gr.Row():
+                hbud = gr.Number(label="Backfill budget (credits)", value=HIST_BUDGET)
+                hbtn = gr.Button("⏪ Backfill sharp odds for graded props")
+            hist_msg = gr.Markdown(lambda: blend_status())
+            hbtn.click(_safe(lambda b, progress=gr.Progress(): backfill_sharp_odds(
+                b, progress=lambda f, d: progress(f, desc=d))), hbud, hist_msg)
 
             gr.Markdown("### College football key")
             key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
