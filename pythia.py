@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.5"     # bumped with every update
+VERSION = "2026.12.06.6"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -195,7 +195,18 @@ NO_ROLE_MINUTES = 8.0
 ZERO_OK_STATS = {"PASS_TD", "RUSH_TD", "REC_TD", "INT"}
 
 # Guardrails so adjustments can't run away from the model
-TEAMMATE_CAP = (0.95, 1.12)    # all teammates-out effects combined
+TEAMMATE_CAP = (0.88, 1.25)    # all teammates-out effects combined (college; NBA/NFL use LINEUP_CAP).
+#   Was 0.95–1.12 and sat INSIDE the combined cap, so a college star sitting could add at most +12% — and
+#   less once other factors used the room. Each teammate's effect is already shrunk by how many games it's
+#   measured on (n / (n + 10)), which is the real small-sample protection, so the cap only stops extremes.
+# A line far ABOVE his recent numbers is the sportsbook telling you his role grew (a teammate out, a
+# promotion). If the model still says UNDER, it's missing that news — so it's not recommended.
+LINE_JUMP = {"NFL": (1.5, {"RUSH_YDS": 12, "REC_YDS": 12, "RUSH_REC_YDS": 15, "PASS_YDS": 40, "REC": 1.5,
+                           "RUSH_ATT": 3, "TARGETS": 2, "PASS_ATT": 5, "COMP": 4}, 4),
+             "CFB": (1.5, {"RUSH_YDS": 15, "REC_YDS": 15, "RUSH_REC_YDS": 18, "PASS_YDS": 50, "REC": 1.5,
+                           "RUSH_ATT": 3}, 4),
+             "NBA": (1.35, {"PTS": 4, "REB": 2, "AST": 2, "PRA": 6, "PR": 5, "PA": 5, "RA": 3, "3PM": 1}, 5),
+             "CBB": (1.35, {"PTS": 4, "REB": 2, "AST": 2, "PRA": 6, "PR": 5, "PA": 5, "RA": 3, "3PM": 1}, 5)}
 TOTAL_ADJ_CAP = {"NBA": (0.87, 1.13), "CBB": (0.87, 1.13),   # everything combined — the STARTING cap;
                  "NFL": (0.70, 1.30), "CFB": (0.70, 1.30)}    # it moves on its own (see learned_cap)
 # The combined cap learns from graded props: when a prop's adjustments got cut by the cap and the result
@@ -4261,10 +4272,11 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         tm_f *= f
         tm_detail.append(f"{name}: {ratio - 1:+.0%} in {n} g without, out for "
                          f"{recent_missed:.0%} of his last 10 → counts {f - 1:+.1%}")
+    college_tm = 1.0
     if tm_detail and lineup is None:
-        capped = float(np.clip(tm_f, *TEAMMATE_CAP))
-        if abs(capped - 1) >= 0.005:
-            adj.append(("teammates out (combined" + (", capped)" if capped != tm_f else ")"), capped))
+        college_tm = float(np.clip(tm_f, *TEAMMATE_CAP))   # applied after the combined cap, like NBA/NFL
+        if abs(college_tm - 1) < 0.005:
+            college_tm = 1.0
 
     # NFL usage trend: is he on the field more/less lately, and getting more/less of the targets
     # and deep looks? (snap share, target share, air-yards share — last 3 games vs his season)
@@ -4310,7 +4322,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             else:
                 k = 0.5 if stat in ("PTS", "3PM") else 0.3 if stat in SCORING_STATS else 0.0
             if k:
-                f = float(np.clip((implied / avg_pts) ** k, 0.88, 1.12))
+                f = float(np.clip((implied / avg_pts) ** k, 0.80, 1.22))   # k is measured; clip only stops junk
                 if abs(f - 1) >= 0.002 or sport not in ("NFL", "CFB"):
                     adj.append((f"Vegas: team implied {implied:.1f} vs avg {avg_pts:.1f}", f))
 
@@ -4475,7 +4487,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     # the recent-minutes projection already sees a new role (tested on 2025-26: no gain from also
     # multiplying), so a role change is shown as a reason and only multiplies on the old projection
     role_f = (float(np.prod([f for _, f in role])) if role else 1.0) if not new_proj else 1.0
-    lineup_f = float(tm_f) if lineup is not None else 1.0     # teammates in/out (own cap)
+    lineup_f = float(tm_f) if lineup is not None else college_tm     # teammates in/out (own cap)
 
     # ------------------------------------------------- final number + odds
     model_mean = base_mean * total_f * health_f * role_f * lineup_f
@@ -4718,6 +4730,15 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
         sanity = (f"Projection {model_mean:.1f} is far from his averages ({', '.join(f'{r_:.1f}' for r_ in ref)}) "
                   "with no injury to explain it — double-check before betting.")
         why("•", "⚠️ " + sanity)
+    line_jump = ""
+    if sport in LINE_JUMP and side_pick == "UNDER":
+        mult_j, add_j, n_j = LINE_JUMP[sport]
+        rec_j = float(pd.to_numeric(hist["TARGET"].tail(n_j), errors="coerce").mean())
+        if stat in add_j and not np.isnan(rec_j) and line >= max(rec_j * mult_j, rec_j + add_j[stat]):
+            line_jump = (f"the line ({line:g}) is way above his last {n_j} games ({rec_j:.1f} a game) — books set it "
+                         "there for a reason (bigger role, teammate out)")
+            why("OVER", "⚠️ Line jump: " + line_jump + ". An UNDER here bets against news the model may not see.",
+                "linejump")
     n_over = sum(1 for t, _ in reasons if t == "OVER")
     n_under = sum(1 for t, _ in reasons if t == "UNDER")
 
@@ -4798,6 +4819,10 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             say(f"           out: {d}")
         for d in back_detail:
             say(f"           back: {d}")
+    if lineup is None and tm_detail and lineup_f != 1.0:
+        say(f"  × {lineup_f:.3f}  teammates out (own cap {TEAMMATE_CAP[0]:g}–{TEAMMATE_CAP[1]:g}):")
+        for d in tm_detail:
+            say(f"           {d}")
     if role and not new_proj:
         say("  Role change (not capped):")
         for label, f in role:
@@ -4842,7 +4867,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "prob": prob, "projection": mean, "model_projection": model_mean, "base": base_mean,
             "parts": parts, "spread": spread, "game_id": g["id"] if g else None,
             "status": status, "inj_text": inj_text.strip(), "verdict": verdict, "skip": skip,
-            "skip_why": skip_why, "no_role": no_role,
+            "skip_why": skip_why, "no_role": no_role, "line_jump": line_jump,
             "raw_prob": raw_prob, "missed": missed, "last_played": str(last_played.date()),
             "game_date": str(when.date()), "opponent": str(opponent), "home": bool(home), "team": team or "",
             "my_team": str(my_team), "reasons": reasons, "factors": factor_keys,
@@ -6096,7 +6121,8 @@ FACTOR_NAMES = {"form": "Last-5 form", "season": "Season average", "hitrate": "R
                 "teammates": "Teammates out", "vegas": "Vegas team total", "blowout": "Blowout risk",
                 "script": "Game script", "weather": "Weather", "altitude": "Altitude",
                 "health": "His injury", "model": "Model projection", "starter": "Starter/bench change",
-                "lineup": "Teammates in/out"}
+                "lineup": "Teammates in/out", "linejump": "Line jump", "selfcorrect": "Self-correction",
+                "market": "Sportsbooks"}
 
 
 def factor_stats(df=None):
@@ -8782,7 +8808,7 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                            f"hasn't played his team's last {r['missed']} games")))
             continue
         if r["eff_prob"] >= prop_bar and r["agree"] >= r["against"] and not r.get("clash") \
-                and not r.get("cat_off"):
+                and not r.get("cat_off") and not r.get("line_jump"):
             prop_recs.append(r)
         elif r["prob"] >= 0.52:
             r["why_not"] = (f"{r['prob']:.0%} but pays ×{r['mult']:.2f} — counts as {r['eff_prob']:.0%}, needs {prop_bar:.1%}"
@@ -8790,6 +8816,8 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                             else f"{r['prob']:.0%} — needs {prop_bar:.1%}" if r["prob"] < prop_bar
                             else "model and sportsbooks disagree sharply" if r.get("clash")
                             else f"{r['cat_off']} — switched off for now" if r.get("cat_off")
+                            else "line jumped way above his recent numbers — books likely know about a bigger role"
+                            if r.get("line_jump")
                             else f"reasons split {r['agree']} for / {r['against']} against")
             prop_near.append(r)
     if max_props and len(uniq) > max_props:
@@ -9157,6 +9185,11 @@ def render_prop(r):
             rows.append(("   out: " + d_, "", "warn"))
         for d_ in r.get("back_detail", []):
             rows.append(("   back: " + d_, "", "warn"))
+    if r.get("lineup") is None and r.get("tm_detail") and abs(r.get("lineup_f", 1.0) - 1) >= 0.005:
+        f_ = r.get("lineup_f", 1.0)
+        rows.append(("👥 Teammates out (own cap, not squeezed by the game factors)", f"×{f_:.3f}", "good" if f_ > 1 else "bad"))
+        for d_ in r.get("tm_detail", []):
+            rows.append(("   " + d_, "", "warn"))
     for label, f in r.get("role", []):
         if r.get("role_applied", True):
             rows.append(("🔁 " + label, f"×{f:.3f}", "good" if f > 1 else "bad"))
@@ -10242,6 +10275,11 @@ FAQ = [
          "markets a bit more say when one of them has the prop. On games it also shows when the sharp books "
          "and the public books disagree by a point or more. The app learns from graded props how much to trust "
          "the books vs its own model (Settings → Sportsbook odds)."),
+        ("What's a ⚠️ line jump?",
+         "When Underdog's line is way above a player's recent games (about 1.5× in football, 1.35× in "
+         "basketball, and by a real amount), the book is usually pricing in news — a teammate out, a bigger "
+         "role. If the model still says UNDER, it's probably missing that news, so the pick isn't starred "
+         "and the card says why. Overs on those lines are unaffected."),
         ("What does ⛔ switched off mean?",
          "Some kinds of pick keep losing (e.g. college 3-pointer unders). Once one kind has 40+ graded leans "
          "and is clearly under break-even, the app stops starring it and says why. It re-checks every morning "
