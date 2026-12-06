@@ -1614,8 +1614,9 @@ def football_weather(game):
 
 # NFL game totals vs wind, measured on 2010-25 (~4,300 games, kickoff wind from nflverse): every mph above
 # 4 takes ~0.3 points off the total, and domes / calm days score ~1 point MORE than a weather-blind team
-# rating (the ratings average over all weather). Fit on 2010-19 and judged on 2020-25 it beat the old
-# steps (blended miss² 173.2 vs 174.2; over/under side right 53.2% vs 52.6%). The closing total only
+# rating (the ratings average over all weather). Judged on 2020-25 it beat the old steps (blended miss²
+# 173.3 vs 174.2; over/under side right 53.0% vs 52.6%; a version fit only on 2010-19 also beat them,
+# 173.6 — the slope used leans toward recent seasons, where wind mattered more). The closing total only
 # moves ~a third as much, so windy games have gone under it. Props keep the old steps: a per-mph version
 # tested on 2023-25 player games was no better. College football keeps the old steps (no data to test).
 WX_TOTAL_PER_MPH = -0.30
@@ -10018,7 +10019,7 @@ FAQ = [
          "judged on 2023-25, it beat the old setting.\n\n"
          "**NFL weather for game totals.** Each mph of wind above 4 takes ~0.3 points off the total, and domes / "
          "calm days score ~1 point more than a weather-blind rating. Judged on 2020-25 games it beat the old "
-         "steps (over/under side right 53.2% vs 52.6%). The closing total only moves about a third as much, "
+         "steps (over/under side right 53.0% vs 52.6%). The closing total only moves about a third as much, "
          "so windy games have tended to go under it. Prop weather stays as it was — a per-mph version was no "
          "better on 2023-25 player games.\n\n"
          "**Tested and NOT added:** NFL team ratings from EPA per play (didn't beat the closing spread), an "
