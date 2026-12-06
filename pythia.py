@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.7"     # bumped with every update
+VERSION = "2026.12.06.8"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -1453,7 +1453,16 @@ def _merge_official(sport, rows):
 
 
 
+_REPLAY = threading.local()   # set while replaying a past game: nothing from "today" may leak in
+
+
+def _replaying():
+    return bool(getattr(_REPLAY, "on", False))
+
+
 def _team_injuries(sport, team_info):
+    if _replaying():      # today's injury report says nothing about a game from last week
+        return pd.DataFrame(columns=["player", "status", "detail", "body", "date", "pos"])
     inj = espn_injuries(sport)
     if inj.empty or team_info is None:
         return inj.iloc[0:0]
@@ -5782,6 +5791,146 @@ def grade_shadow():
     return n
 
 
+# ============================================================= PROP REPLAY =====
+# "Would today's math have been right last week?" For every Underdog line the app saved on past days,
+# re-run the CURRENT model as if the game hadn't happened yet — only games before that day, no injury
+# report / sportsbook odds / forecast from today — then grade it against what really happened.
+# Nothing is fitted to these results game by game (that would be memorizing): they only feed the same
+# slow, shrunk learning that real graded props feed (over/under lean, per-stat correction, confidence,
+# switched-off pick types, the combined cap). Free — no credits. Runs by itself once a day, and redoes
+# everything whenever the math changes (MODEL_GEN).
+REPLAY_DAYS = 21          # how far back it replays (only days the app saved Underdog's board)
+REPLAY_MAX = 600          # props per daily run (newest days first) — keeps it light on the CPU
+REPLAY_WORKERS = 3        # fewer than a scan uses, so it never slows down your own runs
+
+
+def replay_path():
+    return os.path.join(os.path.dirname(os.path.abspath(tracker_path())), "replay.csv")
+
+
+def load_replay():
+    return _read_csv(replay_path(), SHADOW_COLS, {})
+
+
+def load_graded_all():
+    """Every graded prop the learning may use: real checks first, then replays of lines the app
+    saw but never checked with the current math."""
+    sh = load_shadow()
+    try:
+        rp = load_replay()
+    except Exception:  # noqa: BLE001
+        return sh
+    if rp.empty:
+        return sh
+    key = ["sport", "player", "stat", "line", "game_date"]
+    real = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])]
+    gen_real = pd.to_numeric(real["mv"], errors="coerce").fillna(0)
+    have = set(map(tuple, real[gen_real >= MODEL_GEN][key].astype(str).values))
+    rp = rp[[tuple(x) not in have for x in rp[key].astype(str).values]]
+    return pd.concat([sh, rp], ignore_index=True)
+
+
+def replay_props(days=REPLAY_DAYS, max_props=REPLAY_MAX, progress=None):
+    """Re-run the current math on past days' real Underdog lines and grade them. Returns a summary."""
+    today = _day()
+    old = load_replay()
+    key = ["sport", "player", "stat", "line", "game_date"]
+    done = set()
+    if len(old):
+        ok_ = old[(pd.to_numeric(old["mv"], errors="coerce").fillna(0) >= MODEL_GEN)
+                  & old["result"].isin(["WIN", "LOSS", "PUSH", "VOID"])]
+        done = set(map(tuple, ok_[key].astype(str).values))
+        old = ok_                      # replays made with older math are redone
+    todo = []
+    for back in range(1, days + 1):
+        d = today - pd.Timedelta(days=back)
+        h = board_history(d)
+        if h.empty:
+            continue
+        h = h.drop_duplicates(["sport", "player", "stat"], keep="first")   # the line as first posted
+        for r in h.itertuples(index=False):
+            if r.sport not in SPORTS or r.stat not in SPORTS[r.sport][0]:
+                continue
+            k = (r.sport, r.player, r.stat, str(float(r.line)), str(d.date()))
+            if k in done:
+                continue
+            todo.append({"sport": r.sport, "player": r.player, "stat": r.stat, "line": float(r.line),
+                         "game_date": str(d.date())})
+            if len(todo) >= max_props:
+                break
+        if len(todo) >= max_props:
+            break
+    if not todo:
+        return "replay: nothing new to replay"
+    n_done = [0]
+
+    def one(c):
+        _REPLAY.on = True
+        try:
+            r = analyze(c["sport"], c["player"], c["stat"], c["line"], game_date=c["game_date"],
+                        show_backtest=False, quiet=True)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            _REPLAY.on = False
+        try:
+            val, st = _prop_actual(c["sport"], c["player"], c["stat"], r.get("my_team") or "",
+                                   pd.Timestamp(c["game_date"]).normalize())
+        except Exception:  # noqa: BLE001
+            return None
+        n_done[0] += 1
+        if progress and n_done[0] % 25 == 0:
+            try:
+                progress(n_done[0] / len(todo), f"replayed {n_done[0]} of {len(todo)}")
+            except Exception:  # noqa: BLE001
+                pass
+        if st not in ("ok", "dnp"):
+            return None
+        return {"ts": "replay", "sport": c["sport"], "player": c["player"], "stat": c["stat"],
+                "line": str(float(c["line"])), "pick": r["pick"], "prob": round(r["prob"], 4),
+                "raw_prob": round(r.get("raw_prob", r["prob"]), 4),
+                "projection": round(r["projection"] - r.get("bias_adj", 0.0), 2),
+                "agree": f"{r.get('agree', '')}-{r.get('against', '')}",
+                "factors": ";".join(f"{k}{'+' if t == r['pick'] else '-'}" for k, t in r.get("factors", [])),
+                "team": r.get("my_team", ""), "opponent": r.get("opponent", ""), "game_date": c["game_date"],
+                "game_id": r.get("game_id") or "", "recommended": int(bool(r.get("skip")) is False and r["prob"] >= 0.577),
+                "actual": f"{val:g}" if st == "ok" else "",
+                "result": _grade(r["pick"], c["line"], val) if st == "ok" else "VOID",
+                "model_p": round(float(r.get("model_p_over", r["prob"])), 4), "mkt_p": "",
+                "sd": round(float(r.get("spread") or 0), 3), "mv": MODEL_GEN,
+                "adj_raw": round(float(r.get("raw_adj", 1.0)), 4), "adj_used": round(float(r.get("total_adj", 1.0)), 4),
+                "skip": int(bool(r.get("skip")))}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=REPLAY_WORKERS) as ex:
+        rows = [x for x in ex.map(one, todo) if x]
+    new = pd.DataFrame(rows)
+    skipped = new[new.get("skip", 0) == 1] if len(new) else new
+    if len(new):
+        new = new[new["skip"] == 0].drop(columns=["skip"])
+    allr = pd.concat([old, new.astype(str)], ignore_index=True) if len(new) else old
+    allr = allr.drop_duplicates(key, keep="last")
+    allr = allr[allr["game_date"] >= str((today - pd.Timedelta(days=60)).date())]
+    with _LOCK:
+        allr.to_csv(replay_path(), index=False)
+        _mark_dirty()
+    return "replay: " + replay_summary(allr) + (f" ({len(skipped)} skipped as SKIP)" if len(skipped) else "")
+
+
+def replay_summary(df=None):
+    df = load_replay() if df is None else df
+    g = df[df["result"].isin(["WIN", "LOSS"])].copy()
+    if g.empty:
+        return "no replayed props graded yet"
+    g["p"] = pd.to_numeric(g["prob"], errors="coerce")
+    strong = g[g["p"] >= 0.577]
+    w = int((strong["result"] == "WIN").sum())
+    txt = f"{len(g)} past props replayed with today's math"
+    if len(strong):
+        txt += (f"; the ones it would have starred (57.7%+) went {w}-{len(strong) - w} "
+                f"({w / len(strong):.0%}, it expected {strong['p'].mean():.0%})")
+    return txt
+
+
 def shadow_report():
     """How the model does on EVERY prop it checked, against the real Underdog line."""
     df = load_shadow()
@@ -6070,7 +6219,7 @@ def learn_calibration(df=None, force=False):
     df = load_picks() if df is None else df
     msgs = []
     try:   # every prop the app checked and graded (not just saved picks) — a much bigger sample
-        sh = load_shadow()
+        sh = load_graded_all()     # real checks + replays of past lines
         sh = sh[sh["result"].isin(["WIN", "LOSS"])].assign(kind="prop")
     except Exception:  # noqa: BLE001
         sh = pd.DataFrame()
@@ -6986,7 +7135,7 @@ def _edge_stats():
     side, bias, off, blend = {}, {}, {}, {}
     caps = dict(st_.get("caps") or _EDGE.get("caps") or {})
     try:
-        sh = load_shadow()
+        sh = load_graded_all()      # real checks + replays of past lines (see PROP REPLAY)
         g = sh[sh["result"].isin(["WIN", "LOSS", "PUSH"])].copy()
         g["a"] = pd.to_numeric(g["actual"], errors="coerce")
         g["L"] = pd.to_numeric(g["line"], errors="coerce")
@@ -7183,6 +7332,8 @@ def line_timing(sport, player, stat, line, date):
 
 def news_since_line(sport, team_name, first_seen_ts, date):
     """Teammates listed OUT on today's injury report while the line hasn't moved."""
+    if _replaying():
+        return []
     try:
         inj = espn_injuries(sport)
     except Exception:  # noqa: BLE001
@@ -7342,7 +7493,15 @@ def auto_backtest(sports=("NBA", "NFL"), force=False):
         n = grade_shadow()
         if n:
             msgs.append(f"graded {n} props")
-        lc = learn_calibration()
+        AUTO_BT["msg"] = "replaying past props with today's math…"
+        try:
+            rp_msg = replay_props()
+            msgs.append(rp_msg)
+            _EDGE["date"] = None           # learn from the new replays right away
+            save_settings(edge_stats={})
+        except Exception as err:  # noqa: BLE001
+            msgs.append(f"replay skipped ({str(err)[:60]})")
+        lc = learn_calibration(force=True)
         if lc:
             msgs.append(lc.replace("\n", " · "))
     except Exception as err:  # noqa: BLE001
@@ -8374,6 +8533,8 @@ def _load_prizepicks(sport):
 def market_view(sport, player, stat, line, sd, team_name=None, game_date=None):
     """What the outside markets say about OVER `line`, or None. Uses only odds already
     bought (never spends credits) and the free PrizePicks board."""
+    if _replaying():      # today's odds belong to today's games
+        return None
     who = _norm_name(player)
     sd = max(float(sd or 0), 0.5)
     books, dfs_rows = [], []
@@ -9936,11 +10097,11 @@ def _clv_html():
 def _shadow_html():
     sr = shadow_report()
     if not sr.get("graded"):
-        return (f'<div class="card"><h4>Props vs real Underdog lines</h4><div class="sub">Every prop Best bets checks '
+        return _replay_html() + (f'<div class="card"><h4>Props vs real Underdog lines</h4><div class="sub">Every prop Best bets checks '
                 f'is saved and graded after the games ({sr.get("checked", 0)} saved so far, {sr.get("pending", 0)} waiting '
                 'on games). This becomes a true backtest against real lines as it fills up — tap Grade on My picks '
                 'after games finish.</div></div>')
-    h = ('<div class="card"><h4>Props vs real Underdog lines</h4><div class="row">'
+    h = _replay_html() + ('<div class="card"><h4>Props vs real Underdog lines</h4><div class="row">'
          + _tile("Props graded", sr["graded"]) + _tile("Model\'s side hit", f'{sr["all"]:.1%}')
          + _tile("Waiting", sr["pending"]) + "</div><table><tr><th>If you only took…</th><th>Picks</th><th>Hit</th></tr>")
     be = BREAK_EVEN["2-pick power"]
@@ -9956,6 +10117,18 @@ def _shadow_html():
             f'<tr><td>{_e(st)}</td><td>{n}</td><td>{r_:.0%}</td></tr>' for st, n, r_ in sr["by_stat"] + sr["by_side"]) \
             + "</table></details>"
     return h + "</div>"
+
+
+def _replay_html():
+    try:
+        txt = replay_summary()
+    except Exception:  # noqa: BLE001
+        txt = "not run yet"
+    return ('<div class="card"><h4>⏪ Replay — today\'s math on past lines</h4><div class="sub">Every day it re-runs '
+            'the current model on the real Underdog lines it saved over the last 3 weeks, as if those games '
+            'hadn\'t happened (only games before that day; no injury report, odds or forecast from today), then '
+            'grades them. Nothing is fitted game by game, so it can\'t memorize the answers — it only feeds the '
+            f'same slow learning as your real graded props. Free. <b>{_e(txt)}</b></div></div>')
 
 
 def render_backtest(sm):
@@ -11100,7 +11273,8 @@ def launch_app(share=True):
             chk_btn.click(lambda: render_checks(run_checks()), None, chk_out)
             gr.Markdown("### 🧪 Daily automatic backtest")
             abt = gr.Checkbox(value=bool(st0.get("auto_backtest", True)),
-                              label="Once a day, grade yesterday's props and replay the season to tune confidence")
+                              label="Once a day, grade yesterday's props, replay past props with today's math, and "
+                                    "replay the season to tune confidence")
             abt_msg = gr.Markdown(lambda: AUTO_BT["msg"] or "")
             with gr.Row():
                 gr.Button("Run it now").click(lambda: auto_backtest(tuple(get_settings().get("warm_sports")
