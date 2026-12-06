@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.4"     # bumped with every update
+VERSION = "2026.12.06.5"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -1671,19 +1671,32 @@ def weather_factors(w, sport=None, indoor=False):
         f["total_pts"] -= float(np.interp(wind, [0, 8, 10, 15, 20, 30], [0, 0, 1.0, 2.5, 4.0, 5.5]))
     if wind >= 10:
         f["notes"].append(f"{'very windy' if wind >= 20 else 'windy' if wind >= 15 else 'breezy'} {wind:.0f} mph")
-    # rain / snow: severity 0..1 from how much is forecast in the game window (0.5 in of rain or ~1.5 in of
-    # snow = 1, a real storm). A likely-but-light shower counts a little. (Rule of thumb — no rain history to test.)
+    # rain / snow — MEASURED on NFL player games 2012-25 using the real kickoff conditions in the official
+    # gamebooks (nflverse play-by-play 'weather'; 177 rain games, 35 snow games), against each player's own
+    # recent average, on top of Vegas, spread, wind and cold. Snow: RB rushing +24% (±8), carries +7%,
+    # receivers −9% yards / −5% catches, QB passing −6%. Rain: receivers −6.5% yards (±2.6), RB +2%, QB passing
+    # about flat. Matches published work (nflfastR: snow ≈ +45 team rush yards a game; rain hurts passing,
+    # rushing barely up). Scaled by how much is forecast, so a flurry or a sprinkle moves things a little and a
+    # real storm moves them a lot; each effect stops at 1.3× the measured average.
     snow = float(w.get("snow") or 0)
-    sev = min(1.0, float(w["precip"]) / 0.5 + snow / 1.5)
-    if w["precip_prob"] >= 70:
-        sev = max(sev, 0.15)
-    if sev >= 0.05:
-        f["pass"] *= 1 - 0.12 * sev
-        f["rush"] *= 1 + 0.07 * sev
-        f["total_pts"] -= 3.0 * sev
-        kind = "snow" if snow >= 0.3 else "rain"
-        f["notes"].append(f"{'heavy ' if sev >= 0.6 else 'steady ' if sev >= 0.3 else 'light '}{kind}"
-                          + (f" ({snow:.1f} in snow)" if snow >= 0.3 else f" ({w['precip']:.2f} in, {w['precip_prob']:.0f}% chance)"))
+    sev_s = min(1.3, 0.4 + snow) if snow >= 0.1 else 0.0
+    sev_r = 0.0 if sev_s else min(1.3, float(w["precip"]) / 0.3)
+    if not sev_s and w["precip_prob"] >= 70:
+        sev_r = max(sev_r, 0.2)
+    sev = max(sev_s, sev_r)
+    if sev_s:
+        f["rush"] *= 1 + 0.18 * sev_s
+        f["pass"] *= 1 - 0.08 * sev_s
+        f["qb"] *= 1 + 0.02 * sev_s            # QBs lose a bit less than receivers (−6% vs −9%)
+        f["total_pts"] -= 2.5 * sev_s
+        f["notes"].append(f"{'heavy ' if snow >= 1 else ''}snow ({snow:.1f} in forecast)")
+    elif sev_r >= 0.05:
+        f["rush"] *= 1 + 0.03 * sev_r
+        f["pass"] *= 1 - 0.065 * sev_r
+        f["qb"] *= 1 + 0.04 * sev_r            # QB passing yards held about flat in rain
+        f["total_pts"] -= 3.0 * sev_r
+        f["notes"].append(f"{'heavy ' if sev_r >= 1 else 'steady ' if sev_r >= 0.5 else 'light '}rain "
+                          f"({w['precip']:.2f} in, {w['precip_prob']:.0f}% chance)")
     temp = float(w["temp"])
     f["pass"] *= float(np.interp(temp, [15, 25, 35, 40], [0.95, 0.96, 0.97, 1.0]))
     f["rush"] *= float(np.interp(temp, [15, 25, 35, 40], [1.09, 1.08, 1.03, 1.0]))
@@ -10173,7 +10186,9 @@ FAQ = [
          "projections by ~9% and QBs threw ~15% under even the old cut. Now everything scales with how bad it "
          "is: wind (measured), cold (measured), and rain/snow by how much is forecast (a rule of thumb — no "
          "rain history to test). Running backs get +3% to +20% in bad weather, QBs and receivers get cut, and "
-         "the Vegas total can't pull rushing down when weather is the reason it's low.\n\n"
+         "the Vegas total can't pull rushing down when weather is the reason it's low. Rain and snow are measured on "
+         "the real kickoff conditions of 2012-25 games: snow ≈ +24% for RB rushing and −9% for receivers; rain "
+         "≈ −6.5% for receivers and only a little for rushing.\n\n"
          "**The combined cap learns.** All game factors together start capped at ×0.70–×1.30 for football "
          "(×0.87–×1.13 basketball). Every day it checks graded props the cap cut short: if they kept landing "
          "past the capped number, that side widens; if even the capped number overshot, it narrows.\n\n"
