@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.10"     # bumped with every update
+VERSION = "2026.12.06.11"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -6206,8 +6206,33 @@ def _log_entry(legs, entry_type="power", stake=0.0, payout=None):
            "legs": ";".join(ids), "status": "pending", "returned": "", "profit": ""}
     ents = pd.concat([ents, pd.DataFrame([{k: str(v) for k, v in row.items()}])], ignore_index=True)
     save_entries(ents)
-    return (f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win {pay or '?'}x "
-            f"(legs #{', #'.join(ids)})", eid, new_ids)
+    msg = (f"✅ Entry #{eid} saved: {n}-leg {entry_type}, ${float(stake or 0):g} to win "
+           f"{f'{float(pay):.2f}' if pay else '?'}x "
+           f"(legs #{', #'.join(ids)})")
+    msg += "".join(f"\n⚠️ {w}" for w in entry_warnings(n, entry_type, stake, pay))
+    return msg, eid, new_ids
+
+
+def entry_warnings(n, entry_type, stake, pay):
+    """Heads-ups for an entry: payout cut below the standard one, a stake that's a big piece of the
+    bankroll, a long power play."""
+    out = []
+    std = POWER_PAYOUTS.get(n) if entry_type == "power" else None
+    if std and pay and float(pay) < std * REDUCED_PAY:
+        need = (1 / float(pay)) ** (1 / n)
+        out.append(f"This pays {float(pay):.2f}x — the standard {n}-pick power pays {std:g}x. At {float(pay):.2f}x "
+                   f"every leg has to hit about {need:.0%} just to break even"
+                   + (". Swap out the legs Underdog pays less for." if need > 0.65 else
+                      " — fine if your legs are that strong."))
+    bank = bankroll_now()
+    if bank > 0 and float(stake or 0) > bank * 0.05:
+        out.append(f"${float(stake):g} is {float(stake) / bank:.0%} of your ${bank:,.0f} bankroll — the plan is "
+                   f"about {float(get_settings().get('slip_stake_pct') or SLIP_STAKE_PCT):g}% a slip, so a normal "
+                   "losing streak can't sink you.")
+    if entry_type == "power" and n >= 5 and float(stake or 0) > LOTTERY_STAKE:
+        out.append(f"A {n}-pick power hits about 1 time in {round(1 / 0.57 ** n)} even when every pick is good — "
+                   f"keep it to ${LOTTERY_STAKE:g}, like a lottery ticket.")
+    return out
 
 
 @_locked
@@ -6563,6 +6588,23 @@ LADDER_TEAM_CAP = 2       # a TEAM's players show up in at most this many slips 
 LADDER_REPEAT_PENALTY = 0.60   # 0.60 = a repeated pick has to be ~65% likelier to hit to beat a fresh one
 LADDER_POOL = 24          # the strongest ticked picks it considers
 LADDER_SIMS = 20000
+# ----- Smart slips (the default since 2026.12.06.11). On Dec 4-5 a 2-6 ladder that reused the same
+# picks lost 9 of 10 entries: one missed leg sank four slips at once, and 5-6 leg power plays only
+# hit 1 in 15-30 even when every pick is a good one. Smart slips instead:
+#   * 3-pick power slips (6x needs 55% a leg — the best mix of edge and how often it cashes)
+#   * every pick, player, team and game in ONE slip only — a miss costs one slip, never several
+#   * a 2-pick slip only when both legs are 60%+ (3x needs 57.7% a leg)
+#   * a leg Underdog pays less for (×0.68 etc.) only goes in if its chance × that cut still clears
+#     55% — on Dec 4 a 2-pick paid 1.55x, which needs ~80% a leg
+#   * kinds of pick the app switched off (losing) left out, not just flagged
+#   * flat stakes: SLIP_STAKE_PCT of your bankroll per slip; an optional $1 6-pick "lottery"
+SMART_SIZE = 3
+SMART_PAIR_MIN = 0.60          # both legs of a 2-pick slip need this chance
+SMART_MAX_SLIPS = 3            # slips a day (setting: max_slips)
+SLIP_STAKE_PCT = 2.5           # % of bankroll per slip (setting: slip_stake_pct)
+LOTTERY_STAKE = 1.0
+REDUCED_PAY = 0.95             # a payout under this share of the standard one gets a warning when you save it
+SMART_LEG_MIN = (1 / POWER_PAYOUTS[SMART_SIZE]) ** (1 / SMART_SIZE)   # 55.0%: chance × payout cut, per leg
 
 _STAT_WORDS = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists", "3PM": "3-Pointers Made",
                "PRA": "Pts + Rebs + Asts", "PR": "Points + Rebounds", "PA": "Points + Assists",
@@ -6632,9 +6674,14 @@ def _compact_leg(l):
     return out
 
 
-def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
-    """One slip of each size from your picks. Returns a dict with slips, game use and notes."""
+def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None, plan=None):
+    """Slips from your picks. plan "smart" (default): 3-pick slips with no pick, player, team or game
+    in more than one — see SMART_SIZE. plan "ladder": the old one slip of each size 2-6.
+    Returns a dict with slips, game use and notes."""
     st = get_settings()
+    plan = plan or st.get("slip_plan") or "smart"
+    if plan == "smart":
+        return build_smart(legs)
     game_cap = int(game_cap or st.get("ladder_game_cap") or LADDER_GAME_CAP)
     notes, seen, pool = [], set(), []
     for l in sorted([l for l in legs if l and not l.get("skip")], key=lambda l: -float(l["prob"])):
@@ -6741,6 +6788,176 @@ def build_ladder(legs, sizes=LADDER_SIZES, game_cap=None):
     res["repeats"] = [(_leg_text(pool[i]), use_pick[i]) for i in range(L) if use_pick[i] > 1]
     if res["slips"] and bankroll_now() <= 0:
         notes.append("Set your bankroll in Settings to get a suggested stake on each slip.")
+    _LAST["ladder"] = res
+    return res
+
+
+def _slip_stake(lottery=False):
+    """Flat stake for one slip: SLIP_STAKE_PCT of the bankroll (min $1), $1 for the lottery slip.
+    (dollars, share of bankroll) or None when no bankroll is set."""
+    if lottery:
+        bank = bankroll_now()
+        return LOTTERY_STAKE, (LOTTERY_STAKE / bank if bank > 0 else 0.0)
+    bank = bankroll_now()
+    if bank <= 0:
+        return None
+    pct = float(get_settings().get("slip_stake_pct") or SLIP_STAKE_PCT) / 100
+    return max(1.0, round(bank * pct, 2)), pct
+
+
+def build_smart(legs):
+    """Smart slips: as many 3-pick power slips as the picks allow (up to max_slips), every pick /
+    player / team / game used in one slip only, strongest picks first; then one 2-pick slip if two
+    60%+ picks are left; then, if turned on, a $1 6-pick lottery slip."""
+    st = get_settings()
+    max_slips = int(st.get("max_slips") or SMART_MAX_SLIPS)
+    notes, seen, pool, dropped = [], set(), [], []
+    for l in sorted([l for l in legs if l and not l.get("skip")], key=lambda l: -float(l["prob"])):
+        k = _leg_key(l)
+        if k in seen:
+            continue
+        seen.add(k)
+        if _started(l.get("game_start")):
+            notes.append(f"Left out {_leg_text(l)} — that game already started.")
+            continue
+        mult = float(l.get("mult", 1) or 1)
+        if float(l["prob"]) * mult < SMART_LEG_MIN:
+            dropped.append(f"{_leg_text(l)} ({float(l['prob']):.0%} but pays ×{mult:.2f} → counts as "
+                           f"{float(l['prob']) * mult:.0%})")
+            continue
+        why = category_off(l["sport"], l["stat"], l["pick"]) if l.get("kind") != "team" else None
+        if why:
+            notes.append(f"Left out {_leg_text(l)} — {why}.")
+            continue
+        pool.append(l)
+    if dropped:
+        notes.append(f"Left out {len(dropped)} leg(s) Underdog pays less for — after the cut they count as under "
+                     f"{SMART_LEG_MIN:.0%}, so they drag the slip's payout below what it needs: " + "; ".join(dropped[:5])
+                     + (" …" if len(dropped) > 5 else ""))
+    pool = pool[:LADDER_POOL]
+    res = {"slips": [], "notes": notes, "pool": pool, "game_cap": 1, "plan": "smart",
+           "built": str(pd.Timestamp.now(tz="America/Chicago").strftime("%-I:%M %p CT"))}
+    if len(pool) < 2:
+        notes.append("Tick at least 3 bets (from different games) to build slips.")
+        return res
+    L = len(pool)
+    hits, links = joint_hits(pool, n=LADDER_SIMS)
+    rho = {}
+    for i, j, r_, how in links:
+        rho[(i, j)] = rho[(j, i)] = (r_, how)
+    gid = [str(l.get("game_id") or f"solo{i}") for i, l in enumerate(pool)]
+    who = [("t", gid[i], l["stat"]) if l.get("kind") == "team" else ("p", l["sport"], l["player"])
+           for i, l in enumerate(pool)]
+    tm = [frozenset({f"{l['sport']}:{str(l.get('team') or '').upper()}", f"{l['sport']}:{str(l.get('opponent') or '').upper()}"})
+          if l.get("kind") == "team" else frozenset({f"{l['sport']}:{str(l.get('my_team') or l.get('team') or gid[i]).upper()}"})
+          for i, l in enumerate(pool)]
+    probs = np.array([float(l["prob"]) for l in pool])
+    mults = np.array([float(l.get("mult", 1) or 1) for l in pool])
+    used, used_g, used_t, used_w = set(), set(), set(), set()
+
+    def ok(idx):
+        if len({who[i] for i in idx}) < len(idx):
+            return False
+        by_g = {}
+        for i in idx:
+            by_g.setdefault(gid[i], []).append(i)
+        pairs = 0
+        for grp in by_g.values():
+            if len(grp) > 2:
+                return False
+            if len(grp) == 2:
+                if rho.get((grp[0], grp[1]), (0, ""))[0] < STACK_MIN:
+                    return False
+                pairs += 1
+        if pairs > 1:
+            return False
+        seen_t = set()
+        for i in idx:
+            if tm[i] & seen_t and not any(gid[i] == gid[j] for j in idx if j != i):
+                return False
+            seen_t |= tm[i]
+        return True
+
+    def chance(idx):
+        if any((a, b) in rho for a, b in itertools.combinations(idx, 2)):
+            return float(hits[:, list(idx)].all(axis=1).mean())
+        return float(np.prod(probs[list(idx)]))
+
+    def free(i):
+        return i not in used and gid[i] not in used_g and not (tm[i] & used_t) and who[i] not in used_w
+
+    def take(combo):
+        for i in combo:
+            used.add(i)
+            used_g.add(gid[i])
+            used_t.update(tm[i])
+            used_w.add(who[i])
+
+    def best_combo(n, need_each=0.0):
+        elig = sorted([i for i in range(L) if free(i) and probs[i] >= need_each],
+                      key=lambda i: -probs[i] * mults[i])[:14]
+        best = None
+        for combo in itertools.combinations(elig, n):
+            if not ok(combo):
+                continue
+            ev = chance(combo) * POWER_PAYOUTS[n] * float(np.prod(mults[list(combo)]))
+            if ev <= 1:                               # doesn't pay for itself at Underdog's real payout
+                continue
+            if best is None or ev > best[0]:
+                best = (ev, combo)
+        return best
+
+    # 3-pick slips, strongest first, until the picks or max_slips run out
+    while len(res["slips"]) < max_slips:
+        b = best_combo(SMART_SIZE)
+        if not b:
+            break
+        take(b[1])
+        res["slips"].append(_slip_info(pool, list(b[1]), hits, rho))
+    # one 2-pick slip from two 60%+ picks that are left
+    if len(res["slips"]) < max_slips:
+        b = best_combo(2, SMART_PAIR_MIN)
+        if b:
+            take(b[1])
+            res["slips"].append(_slip_info(pool, list(b[1]), hits, rho))
+    if not res["slips"]:
+        notes.append("Couldn't make a 3-pick slip that pays for itself from picks in different games — "
+                     "tick more bets from other games (each slip needs about 55%+ a leg).")
+    left = [pool[i] for i in range(L) if i not in used]
+    if res["slips"] and left:
+        notes.append(f"{len(left)} ticked pick(s) weren't used — each game/team/player goes in one slip only, "
+                     "so one bad game can sink just one slip.")
+    # optional $1 lottery: the 6 strongest picks from different games (repeats allowed — it's $1)
+    if st.get("lottery") and L >= 6:
+        elig = sorted(range(L), key=lambda i: -probs[i])[:12]
+        best = None
+        for combo in itertools.combinations(elig, 6):
+            if not ok(combo) or len({gid[i] for i in combo}) < 5:
+                continue
+            c_ = chance(combo)
+            if best is None or c_ > best[0]:
+                best = (c_, combo)
+                break                                 # sorted strongest-first: the first fit is near-best
+        if best:
+            s_ = _slip_info(pool, list(best[1]), hits, rho)
+            s_["lottery"] = True
+            res["slips"].append(s_)
+            notes.append(f"🎰 Lottery slip added: 6 picks for ${LOTTERY_STAKE:g} — hits about 1 time in "
+                         f"{max(1, round(1 / max(s_['p_all'], 1e-9)))}. It reuses your strongest picks, so treat "
+                         "it as a ticket, not part of the plan.")
+    for s_ in res["slips"]:
+        s_["stake"] = _slip_stake(bool(s_.get("lottery")))
+    if res["slips"] and bankroll_now() <= 0:
+        notes.append(f"Set your bankroll in Settings to get the {float(st.get('slip_stake_pct') or SLIP_STAKE_PCT):g}% "
+                     "stake on each slip.")
+    gc = {}
+    for s_ in res["slips"]:
+        for g_ in {str(l.get("game_id") or l["player"]) for l in s_["legs"]}:
+            gc[g_] = gc.get(g_, 0) + 1
+    res["games"] = sorted(((_leg_game(next(l for s_ in res["slips"] for l in s_["legs"]
+                                           if str(l.get("game_id") or l["player"]) == g_)), c)
+                           for g_, c in gc.items()), key=lambda x: -x[1])
+    res["repeats"] = []
     _LAST["ladder"] = res
     return res
 
@@ -6857,6 +7074,8 @@ def save_ladder(res, stake=10.0, replace=True, use_suggested=False):
         amt = float(stake or 0)
         if use_suggested:
             amt = s["stake"][0] if s.get("stake") else 0.0
+        if s.get("lottery"):
+            amt = LOTTERY_STAKE
         msg, eid, nids = _log_entry(s["legs"], "power", amt, s["pay"] or None)
         msgs.append(msg)
         if eid is not None:
@@ -7508,6 +7727,10 @@ def exposure_warnings(day=None):
         return out
     ents = load_entries()
     ents = ents[(ents["game_date"] == day) & (ents["status"] == "pending")] if len(ents) else ents
+    if len(ents):     # a $1 lottery ticket reuses picks on purpose — don't count it as exposure
+        lot = (pd.to_numeric(ents["n"], errors="coerce") >= 5) & \
+              (pd.to_numeric(ents["stake"], errors="coerce").fillna(0) <= LOTTERY_STAKE)
+        ents = ents[~lot]
     if len(ents) >= 2:
         by_id = mine.set_index(mine["id"].astype(str))
         count, game_legs, game_ents = {}, {}, {}
@@ -10049,7 +10272,7 @@ def render_best(b, sort_by="Chance (highest first)", teams=None, hide_started=Tr
 
 
 def render_ladder(res, changes=None):
-    """The 2–6 pick slips as cards, plus how spread out they are and any warnings."""
+    """The slips as cards (smart 3-pick slips or the 2-6 ladder), how spread out they are, warnings."""
     if not res:
         return ""
     h = '<div class="se">'
@@ -10071,7 +10294,8 @@ def render_ladder(res, changes=None):
                 "avoid it.</div>")
     for s in res["slips"]:
         good = s["ev"] > 0
-        h += (f'<div class="card"><h4>🎟️ {s["n"]}-pick slip</h4>'
+        h += (f'<div class="card"><h4>{"🎰" if s.get("lottery") else "🎟️"} {s["n"]}-pick slip'
+              + (f' · lottery (${LOTTERY_STAKE:g})' if s.get("lottery") else "") + '</h4>'
               f'<span class="chip good"><b>all hit {s["p_all"]:.0%}</b></span>'
               + (f'<span class="chip">miss by one {s["miss1"]:.0%}</span>' if s["n"] >= 3 and s.get("miss1") is not None else "")
               + f'<span class="chip">{s["games"]} game{"s" if s["games"] != 1 else ""}</span>'
@@ -10097,8 +10321,11 @@ def render_ladder(res, changes=None):
         h += ('<div class="card"><h4>How spread out your slips are</h4><table><tr><th>Game</th><th>Slips</th></tr>'
               + "".join(f'<tr><td>{_e(g)}</td><td class="{"warn" if c > res["game_cap"] else ""}">{c}</td></tr>'
                         for g, c in games)
-              + f'</table><div class="sub">Rule: a game shows up in at most {res["game_cap"]} slips, so one bad game '
-              "can't sink the night. Two legs from one game only go together when they help each other.</div></div>")
+              + (f'</table><div class="sub">Rule: each pick, player, team and game is in ONE slip (the $1 lottery '
+                 "aside), so one bad game sinks one slip at most. Two legs from one game only go together when they "
+                 "help each other.</div></div>" if res.get("plan") == "smart" else
+                 f'</table><div class="sub">Rule: a game shows up in at most {res["game_cap"]} slips, so one bad game '
+                 "can't sink the night. Two legs from one game only go together when they help each other.</div></div>"))
     return h + "</div>"
 
 
@@ -10729,6 +10956,13 @@ FAQ = [
          "basketball, and by a real amount), the book is usually pricing in news — a teammate out, a bigger "
          "role. If the model still says UNDER, it's probably missing that news, so the pick isn't starred "
          "and the card says why. Overs on those lines are unaffected."),
+        ("How are my slips built?",
+         "Smart slips (the default): 3-pick power slips, because 6x needs only 55% a leg and still cashes about "
+         "1 time in 5. Every pick, player, team and game goes in ONE slip, so one miss costs one slip — on Dec 4 "
+         "one missed leg sank four slips at once. A 2-pick only when both legs are 60%+ (3x needs 57.7%). Legs "
+         "Underdog pays less for only go in if their chance × the cut still clears 55%. Stakes are a flat "
+         "2.5% of your bankroll a slip (change it under Slip style). The $1 6-pick lottery is optional. The "
+         "old one-of-each-size 2–6 ladder is still there under Slip style."),
         ("What does ⛔ switched off mean?",
          "Some kinds of pick keep losing (e.g. college 3-pointer unders). Once one kind has 40+ graded leans "
          "and is clearly under break-even, the app stops starring it and says why. It re-checks every morning "
@@ -11220,8 +11454,10 @@ def launch_app(share=True):
                 txt = gr.Code(language=None, lines=14)
             with gr.Row():
                 stake_ = gr.Number(label="Stake per slip $", value=float(st0.get("ladder_stake") or 10))
-                sugg_ = gr.Checkbox(value=False, label="Use suggested stakes instead",
-                                    info="Quarter-Kelly from your bankroll; $0 on slips the payout doesn't cover")
+                sugg_ = gr.Checkbox(value=(st0.get("slip_plan") or "smart") == "smart",
+                                    label="Use suggested stakes instead",
+                                    info="Smart slips: the % of bankroll set under Slip style ($1 for the lottery). "
+                                         "Ladder: quarter-Kelly")
                 repl_ = gr.Checkbox(value=True, label="Replace the slips I saved earlier today",
                                     info="Turn off if you already placed the earlier ones on Underdog")
             save_ = gr.Button("💾 Save all slips as my Underdog entries", variant="primary")
@@ -11229,10 +11465,34 @@ def launch_app(share=True):
         save_.click(save_ladder_btn, [stake_, repl_, sugg_], msg_)
         return box, txt
 
+    SLIP_PLANS = {"Smart: 3-pick slips, no repeats (recommended)": "smart",
+                  "Ladder: one slip of each size 2–6": "ladder"}
+
+    def slip_style_controls():
+        """How slips get built — saved to settings, so the pre-game rebuild uses the same plan."""
+        cur = st0.get("slip_plan") or "smart"
+        with gr.Accordion("Slip style", open=False):
+            plan_ = gr.Radio(list(SLIP_PLANS), value=next(k for k, v in SLIP_PLANS.items() if v == cur),
+                             label="How to build slips",
+                             info="Smart: 3-pick power slips (6x needs 55% a leg), each pick/game/team in one slip, "
+                                  "a 2-pick only when both legs are 60%+, legs that pay less left out")
+            with gr.Row():
+                mx_ = gr.Number(label="Most slips a day", value=int(st0.get("max_slips") or SMART_MAX_SLIPS),
+                                precision=0, minimum=1, maximum=8)
+                pct_ = gr.Number(label="Stake per slip, % of bankroll",
+                                 value=float(st0.get("slip_stake_pct") or SLIP_STAKE_PCT), minimum=0.5, maximum=10)
+                lot_ = gr.Checkbox(value=bool(st0.get("lottery", False)),
+                                   label=f"Add a ${LOTTERY_STAKE:g} 6-pick lottery slip")
+            m_ = gr.Markdown()
+        plan_.change(_safe(lambda v: (save_settings(slip_plan=SLIP_PLANS.get(v, "smart")), "✅ Saved.")[1]), plan_, m_)
+        mx_.change(_safe(lambda v: (save_settings(max_slips=int(v or SMART_MAX_SLIPS)), "✅ Saved.")[1]), mx_, m_)
+        pct_.change(_safe(lambda v: (save_settings(slip_stake_pct=float(v or SLIP_STAKE_PCT)), "✅ Saved.")[1]), pct_, m_)
+        lot_.change(_safe(lambda v: (save_settings(lottery=bool(v)), "✅ Saved.")[1]), lot_, m_)
+
     def game_cap_slider():
         return gr.Slider(1, 4, value=int(st0.get("ladder_game_cap") or LADDER_GAME_CAP), step=1,
-                         label="Most slips one game can be in",
-                         info="2 = one bad game can sink at most 2 of your 5 slips")
+                         label="Most slips one game can be in (Ladder style only)",
+                         info="Smart slips always keep each game in one slip")
 
     with gr.Blocks(**blocks_kw) as demo:
         hero = gr.HTML(hero_html())
@@ -11281,14 +11541,16 @@ def launch_app(share=True):
                     saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
                 saveb_msg = gr.Markdown()
                 gr.HTML('<div class="se"><div class="section">🎟️ Build my slips</div><div class="sub">'
-                        "Makes one 2-, 3-, 4-, 5- and 6-pick slip from the bets you ticked — strongest picks in "
-                        "the smallest slips, games spread out, repeats only when there's no good fresh option. "
+                        "Smart (default): 3-pick power slips from the bets you ticked, strongest first, with every "
+                        "pick, player, team and game in one slip only — so one miss costs one slip. A 2-pick slip only "
+                        "when two 60%+ picks are left. Switch to the old 2–6 ladder under Slip style. "
                         "Pick ☀️ Day or 🌙 Night above first to build that set on its own — saving one never "
                         "replaces the other. "
                         "The pre-game check (My picks) re-checks them and rebuilds if something changed.</div></div>")
+                slip_style_controls()
                 with gr.Row():
                     lcap = game_cap_slider()
-                    lbtn = gr.Button("🎟️ Build 2–6 pick slips from ticked bets", variant="primary")
+                    lbtn = gr.Button("🎟️ Build slips from ticked bets", variant="primary")
                 lout = gr.HTML()
                 lbox, ltxt = ladder_save_box()
             with gr.Accordion("Full text", open=False):
@@ -11356,7 +11618,8 @@ def launch_app(share=True):
                 save2 = gr.Button("💾 Save picks")
                 save3 = gr.Button("🎟️ Save as Underdog entry", variant="primary")
             save2_msg = gr.Markdown()
-            with gr.Accordion("🎟️ Build 2–6 pick slips from these picks", open=False):
+            with gr.Accordion("🎟️ Build slips from these picks", open=False):
+                slip_style_controls()
                 with gr.Row():
                     ecap = game_cap_slider()
                     ebtn = gr.Button("🎟️ Build slips (press Rank picks first)")
