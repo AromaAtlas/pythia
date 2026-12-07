@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.13"     # bumped with every update
+VERSION = "2026.12.06.14"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -181,6 +181,9 @@ OUTDOOR_SPORTS = {"NFL", "CFB"}
 
 # Skip a player whose team has played this many games in a row without him
 INACTIVE_GAMES = 2
+# On-and-off players (injury management, rest): sat out this many of his team's last 5 games, even if
+# he played the most recent one, = skipped unless the injury report says he's fully available.
+SPOTTY_GAMES = (3, 5)
 # "No recent role": he's been playing, but barely used — e.g. an NFL backup who only covers kicks shows up in
 # the stats with 0 touches, so the app doesn't call it a DNP. A line posted on someone like that usually
 # means his role is changing (a player ahead of him is hurt, a promotion) — news the model can't see, since
@@ -4333,12 +4336,17 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
 
     # has his team played without him lately? (his log only shows games he played)
     missed, last_played = 0, pd.Timestamp(hist["GAME_DATE"].iloc[-1]).normalize()
+    spotty = 0          # games he sat out of his team's last SPOTTY_GAMES[1] (not just in a row)
     if team_info:
         try:
             sc_ = team_schedule(sport, team_info["id"], _season_start(when))
             lag = pd.Timedelta(days=3 if sport in ("NFL", "CFB") else 0)   # football stats post late
             done_ = sc_[sc_["completed"] & (sc_["date"].dt.normalize() < when - lag)]
             missed = int((done_["date"].dt.normalize() > last_played).sum())
+            if sport in ("NBA", "CBB") and "GAME_KEY" in hist.columns:      # match by ESPN game id
+                played_ids = set(hist["GAME_KEY"].astype(str))
+                last_k = done_.sort_values("date")["id"].astype(str).tail(SPOTTY_GAMES[1])
+                spotty = int(sum(1 for i_ in last_k if i_ not in played_ids))
         except Exception:  # noqa: BLE001
             missed = 0
 
@@ -4576,6 +4584,9 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     if missed >= 1 and (returning or missed == 1):
         f = 0.95 if missed == 1 else 0.92 if missed <= 3 else 0.88
         health.append((f"first game back after missing {missed} — minutes may be eased in", f))
+    elif spotty >= 2 and missed == 0:
+        health.append((f"in and out of the lineup: sat {spotty} of his team's last {SPOTTY_GAMES[1]} games — "
+                       "minutes aren't steady", 0.95 if spotty == 2 else 0.9))
     health_f = float(max(HEALTH_FLOOR, np.prod([f for _, f in health]))) if health else 1.0
     risky = str(status).lower() in STATUS_CUT and str(status).lower() != "probable"
 
@@ -4863,6 +4874,9 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     elif missed >= INACTIVE_GAMES and not returning:
         verdict = (f"SKIP — he's missed his team's last {missed} games (last played {last_played.date()}) and "
                    "isn't on the injury report. Check he's active before betting.")
+    elif spotty >= SPOTTY_GAMES[0] and str(status).lower() not in ("available", "active"):
+        verdict = (f"SKIP — he's sat out {spotty} of his team's last {SPOTTY_GAMES[1]} games (rest or injury "
+                   "management), so he may not play or may be on a minutes limit. Check he's active first.")
     elif no_role:
         ahead = f" ({tm_detail[0].split(':')[0]} is out tonight, so his role may grow)" if tm_detail else ""
         verdict = (f"SKIP — {no_role}{ahead}. A line on a player with no recent role usually means it's changing "
@@ -4880,7 +4894,8 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
     skip = verdict.startswith("SKIP")
     skip_why = ("" if not skip else f"listed {status}" if status.lower() in ("out", "doubtful") else
                 f"hasn't played his team's last {missed} games" if missed >= INACTIVE_GAMES and not returning else
-                f"no recent role ({no_role.split(':')[0]})")
+                f"sat out {spotty} of his team's last {SPOTTY_GAMES[1]} games" if verdict.startswith("SKIP — he's sat out")
+                else f"no recent role ({no_role.split(':')[0]})")
 
     bt_summary = None
     if show_backtest and len(feats) > 35:
@@ -4983,7 +4998,7 @@ def analyze(sport, player, stat, line, opponent=None, home=None, team=None, game
             "parts": parts, "spread": spread, "game_id": g["id"] if g else None,
             "status": status, "inj_text": inj_text.strip(), "verdict": verdict, "skip": skip,
             "skip_why": skip_why, "no_role": no_role, "line_jump": line_jump,
-            "raw_prob": raw_prob, "missed": missed, "last_played": str(last_played.date()),
+            "raw_prob": raw_prob, "missed": missed, "spotty": spotty, "last_played": str(last_played.date()),
             "game_date": str(when.date()), "opponent": str(opponent), "home": bool(home), "team": team or "",
             "my_team": str(my_team), "reasons": reasons, "factors": factor_keys,
             "n_over": n_over, "n_under": n_under,
