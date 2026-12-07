@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.9"     # bumped with every update
+VERSION = "2026.12.06.10"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -864,7 +864,7 @@ def _save_store(name, obj):
 
 
 DEFAULT_SETTINGS = {"bankroll": 0.0, "max_stake_pct": 3.0, "daily_loss_limit": 0.0,
-                    "theme": "#7c3aed", "allow_same_game": False}
+                    "theme": "#7c3aed", "allow_same_game": False, "daily_ml": False}
 
 
 def load_saved_keys():
@@ -5470,6 +5470,10 @@ def _add_pick(row):
     """Insert unless the same pick (same source) is already saved. Returns (id, is_new)."""
     df = load_picks()
     key = ["kind", "source", "player", "stat", "line", "pick", "game_date"]
+    if row.get("source") == "model":
+        # the daily slate runs several times a day (and days ahead); a moving line used to save the
+        # SAME bet again each run, counting it 2-3 times in the record. The first save stands.
+        key = [k for k in key if k != "line"]
     if len(df):
         same = np.ones(len(df), dtype=bool)
         for k in key:
@@ -7197,14 +7201,14 @@ def _edge_stats():
     """Over/under lean and per-stat projection bias, from every graded prop the app checked.
     Worked out once a day (kept in settings) so every check that day uses the same numbers."""
     today = str(_day().date())
-    if _EDGE.get("date") == today and _EDGE.get("gen") == MODEL_GEN:
+    if _EDGE.get("date") == today and _EDGE.get("gen") == MODEL_GEN and _EDGE.get("rules") == EDGE_RULES:
         return _EDGE
     st_ = get_settings().get("edge_stats") or {}
-    if st_.get("date") == today and st_.get("gen") == MODEL_GEN:
+    if st_.get("date") == today and st_.get("gen") == MODEL_GEN and st_.get("rules") == EDGE_RULES:
         _EDGE.update(date=today, gen=MODEL_GEN, t=time.time(), side=st_.get("side", {}),
                      bias={tuple(k.split("|", 1)): v for k, v in (st_.get("bias") or {}).items()},
                      off={tuple(k.split("|", 2)): v for k, v in (st_.get("off") or {}).items()},
-                     blend=st_.get("blend") or {}, caps=st_.get("caps") or {})
+                     blend=st_.get("blend") or {}, caps=st_.get("caps") or {}, rules=EDGE_RULES)
         return _EDGE
     side, bias, off, blend = {}, {}, {}, {}
     caps = dict(st_.get("caps") or _EDGE.get("caps") or {})
@@ -7251,13 +7255,25 @@ def _edge_stats():
             hit = float(sub["won"].mean())
             if n >= CAT_OFF_MIN and hit + math.sqrt(0.25 / n) < CAT_OFF_LINE:
                 off[(sp, grp_, side_)] = {"hit": hit, "n": n}
+        # a whole kind of stat whose projections keep missing — judged on EVERY graded check of it,
+        # any confidence, both sides (NBA rebounds: 48.5% of 136 by Dec 6). Comes back on by itself:
+        # the automatic scans keep checking and grading it even while it's off.
+        allc = g.copy()
+        allc["won"] = ((allc["a"] > allc["L"]) == (allc["pick"] == "OVER")).astype(float)
+        allc["grp"] = allc["stat"].map(stat_group)
+        for (sp, grp_), sub in allc.groupby(["sport", "grp"]):
+            n = len(sub)
+            hit = float(sub["won"].mean())
+            if n >= STAT_OFF_MIN and hit < STAT_OFF_LINE:
+                off[(sp, grp_, "ALL")] = {"hit": hit, "n": n}
         blend = _learn_blend(g)
         caps = _learn_caps(g, caps)
     except Exception:  # noqa: BLE001
         pass
-    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, caps=caps, date=today, gen=MODEL_GEN)
+    _EDGE.update(t=time.time(), side=side, bias=bias, off=off, blend=blend, caps=caps, date=today, gen=MODEL_GEN,
+                 rules=EDGE_RULES)
     try:
-        save_settings(edge_stats={"date": today, "gen": MODEL_GEN, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
+        save_settings(edge_stats={"date": today, "gen": MODEL_GEN, "rules": EDGE_RULES, "side": side, "bias": {f"{k[0]}|{k[1]}": v for k, v in bias.items()},
                                   "off": {f"{k[0]}|{k[1]}|{k[2]}": v for k, v in off.items()},
                                   "blend": blend, "caps": caps})
     except Exception:  # noqa: BLE001
@@ -7294,6 +7310,10 @@ def _learn_blend(g):
 
 CAT_OFF_MIN = 40      # graded leans of one kind before it can be switched off
 CAT_OFF_LINE = 0.52   # switched off when even its hit rate + one margin of error is under this
+STAT_OFF_MIN = 100    # graded checks of one kind of stat (any confidence) before the whole stat can be switched off
+STAT_OFF_LINE = 0.50  # ...switched off when the model's own leans on it can't beat a coin flip (every other
+                      # NBA stat was 54-63% on Dec 6; rebounds 48.5% of 136)
+EDGE_RULES = 2        # bump when the daily learning adds a rule, so today's saved numbers are worked out again
 
 
 def learned_cap(sport):
@@ -7352,7 +7372,12 @@ def blend_weight(sport):
 def category_off(sport, stat, pick):
     """Why this kind of pick is switched off (it's been losing), or None. Re-judged every
     morning, so it comes back on by itself once it stops losing."""
-    v = (_edge_stats().get("off") or {}).get((sport, stat_group(stat), pick))
+    offs = _edge_stats().get("off") or {}
+    v = offs.get((sport, stat_group(stat), "ALL"))
+    if v:
+        return (f"{sport} {stat_group(stat)} props have hit only {v['hit']:.0%} of {v['n']} graded checks "
+                f"(overs and unders) — the projections for this stat keep missing")
+    v = offs.get((sport, stat_group(stat), pick))
     if not v:
         return None
     return (f"{sport} {stat_group(stat)} {'overs' if pick == 'OVER' else 'unders'} have hit only "
@@ -7752,6 +7777,64 @@ def market_off(sport, market, saved=None):
         return f"moneylines returned {roi:+.1%} over {wl} picks" if roi is not None and roi < 0 else None
     w = v["wins"] / wl
     return f"{market.lower()} picks went {w:.0%} over {wl}" if w < 0.5 else None
+
+
+BREAK_EVEN_110 = 110 / 210   # a −110 spread/total needs 52.4% to break even
+LIVE_OFF_DAYS = 30     # the real record that judges a kind of game pick: games from the last 30 days
+LIVE_OFF_MIN = 60      # graded real picks of one kind (sport · market) before it can be switched off
+_LIVE_REC = {"t": 0.0, "rec": {}}
+
+
+def live_market_record():
+    """{(sport, market): {"n", "wins", "hit", "roi"}} from every graded game pick in picks.csv —
+    yours and the model's daily ones — from the last LIVE_OFF_DAYS days. Moneylines also get their
+    return at the saved price, since a winning underdog pays more than it risks."""
+    if time.time() - _LIVE_REC["t"] < 120:
+        return _LIVE_REC["rec"]
+    rec = {}
+    try:
+        df = load_picks()
+        g = df[(df["kind"] == "team") & df["result"].isin(["WIN", "LOSS"])].copy()
+        gd = pd.to_datetime(g["game_date"], errors="coerce")
+        g = g[gd >= _day() - pd.Timedelta(days=LIVE_OFF_DAYS)]
+        # the same bet saved by you and by the model counts once
+        g = g.drop_duplicates(["sport", "game_id", "stat", "pick"])
+        for (sp, mk), sub in g.groupby(["sport", "stat"]):
+            w = (sub["result"] == "WIN").to_numpy()
+            r_ = {"n": len(sub), "wins": int(w.sum()), "hit": float(w.mean()), "roi": None}
+            if mk == "ML":
+                o = pd.to_numeric(sub["line"], errors="coerce").to_numpy()
+                ok = ~np.isnan(o) & (o != 0)
+                if ok.any():
+                    pay = np.where(o[ok] > 0, o[ok] / 100, 100 / np.abs(o[ok]))
+                    r_["roi"] = float(np.where(w[ok], pay, -1.0).mean())
+            rec[(sp, mk)] = r_
+    except Exception:  # noqa: BLE001
+        rec = {}
+    _LIVE_REC.update(t=time.time(), rec=rec)
+    return rec
+
+
+def live_market_off(sport, market):
+    """Why this kind of game pick is kept out of Best bets based on REAL results, or None.
+    Moneylines stay out unless turned on in Settings (on Dec 6 the model's moneylines had won 33% of
+    126 at −19% return — it kept rating teams well above what the books did). Spreads and totals
+    are switched off when the last 30 days of graded picks fall under the 52.4% a −110 bet needs;
+    as older games age out of the window they come back on and get re-tested."""
+    v = live_market_record().get((sport, market))
+    if market == "ML":
+        if get_settings().get("daily_ml"):
+            if v and v["n"] >= LIVE_OFF_MIN and v["roi"] is not None and v["roi"] < 0:
+                return f"{sport} moneylines returned {v['roi']:+.0%} over your last {v['n']} graded — switched off for now"
+            return None
+        return ("moneylines are off in Best bets" + (f" ({sport} record: {v['wins']}-{v['n'] - v['wins']}"
+                                                      + (f", {v['roi']:+.0%} return" if v["roi"] is not None else "") + ")"
+                                                      if v else "") + " — turn them on in Settings")
+    if v and v["n"] >= LIVE_OFF_MIN and v["hit"] < BREAK_EVEN_110:
+        return (f"{sport} {market.lower()} picks went {v['wins']}-{v['n'] - v['wins']} ({v['hit']:.0%}) over the "
+                f"last {LIVE_OFF_DAYS} days — under the {BREAK_EVEN_110:.1%} needed, switched off for now")
+    return None
+
 
 
 def _apply_auto_bt(saved=None):
@@ -8891,9 +8974,10 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
                     b["bt"] = (f"this kind of pick went {rec[0]:.0%} over {rec[1]} picks in the season replay"
                                + (f" (return {rec[2]:+.1%})" if rec[2] is not None else ""))
                 off_why = market_off(sport, b["market"])
+                off_why = (f"{off_why} in the season replay — switched off for now" if off_why
+                           else live_market_off(sport, b["market"]))
                 if ok and off_why:
-                    team_near.append({"sport": sport, "ga": ga, "bet": b,
-                                      "why_not": f"{off_why} in the season replay — switched off for now"})
+                    team_near.append({"sport": sport, "ga": ga, "bet": b, "why_not": off_why})
                     continue
                 if ok:
                     passed.append(b)
@@ -10069,6 +10153,9 @@ def render_tracker():
     if df.empty:
         return '<div class="se"><div class="card sub">No picks saved yet. Analyze a pick or run Best bets, then save.</div></div>'
     g = df[df["result"].isin(["WIN", "LOSS"])].copy()
+    # older versions saved the same model bet again whenever its line moved — count it once
+    g = pd.concat([g[g["source"] != "model"],
+                   g[g["source"] == "model"].drop_duplicates(["kind", "player", "stat", "pick", "game_date"])])
     mine = g[g["source"] != "model"]           # the headline numbers are YOUR bets only
     w = int((mine["result"] == "WIN").sum())
     rate = w / len(mine) if len(mine) else None
@@ -10110,8 +10197,12 @@ def render_tracker():
         r_ = ww / (ww + ll)
         return (label, f"{ww}-{ll}", ("good" if r_ >= nd else "bad") if nd else "", f"{r_:.0%}")
     if len(g):
-        h += table("Who picked it", [x for x in (rr("Your picks", g[g["source"] == "me"], need),
-                                                 rr("Model's daily picks", g[g["source"] == "model"], need)) if x])
+        _pr, _tm = g["kind"] == "prop", g["kind"] == "team"
+        _me, _mo = g["source"] == "me", g["source"] == "model"
+        h += table("Who picked it", [x for x in (rr("Your props", g[_me & _pr], need),
+                                                 rr("Your game picks", g[_me & _tm], BREAK_EVEN_110),
+                                                 rr("Model's daily props", g[_mo & _pr], need),
+                                                 rr("Model's daily game picks", g[_mo & _tm], BREAK_EVEN_110)) if x])
         h += table("Props vs game picks", [x for x in (
             [rr("Player props", g[g["kind"] == "prop"], need)]
             + [rr(f"Game {m_.lower()}", g[(g["kind"] == "team") & (g["stat"] == m_)], 0.524) for m_ in ("SPREAD", "TOTAL", "ML")]) if x])
@@ -10123,11 +10214,7 @@ def render_tracker():
             h += table("Over vs under", [x for pk, grp in props.groupby("pick") if (x := rr(pk, grp, need))])
         g["p"] = pd.to_numeric(g["prob"], errors="coerce")
         g["bucket"] = pd.cut(g["p"], [0, 0.55, 0.60, 0.65, 0.70, 1.0], labels=["<55%", "55-60%", "60-65%", "65-70%", "70%+"])
-        cal = [(str(b_), f"said {grp['p'].mean():.0%}", "good" if abs((grp["result"] == "WIN").mean() - grp["p"].mean()) < 0.08 else "warn",
-                f"hit {(grp['result'] == 'WIN').mean():.0%} ({len(grp)})") for b_, grp in g.groupby("bucket", observed=True)]
-        if cal:
-            h += ('<div class="card"><h4>Does confidence mean anything?</h4><table><tr><th>Bucket</th><th>Model said</th><th>Actually hit</th></tr>'
-                  + "".join(f'<tr><td>{a}</td><td>{b_}</td><td class="{c}">{d}</td></tr>' for a, b_, c, d in cal) + "</table></div>")
+        h += _confidence_cards(g)
         fs = factor_stats(df)
         if len(fs):
             h += ('<div class="card"><h4>Which factors actually work</h4><div class="sub">Hit rate when the factor agreed '
@@ -10156,6 +10243,55 @@ def clv_stats(df=None):
     for label, grp in (("All picks", g), ("Player props", g[g["kind"] == "prop"]), ("Game picks", g[g["kind"] == "team"])):
         if len(grp):
             out.append((label, len(grp), float((grp["c"] > 0).mean()), float((grp["c"] < 0).mean()), float(grp["c"].mean())))
+    return out
+
+
+def _confidence_cards(g):
+    """'Does confidence mean anything?' — props and game picks kept apart (mixed together, a pile of
+    college moneylines made the props look broken), plus the props the app checked on its own
+    (every line it graded, picked or not — the biggest, least cherry-picked sample)."""
+    def card(title, sub_, note=""):
+        rows = [(str(b_), f"said {grp['p'].mean():.0%}",
+                 "good" if abs((grp["result"] == "WIN").mean() - grp["p"].mean()) < 0.08 else "warn",
+                 f"hit {(grp['result'] == 'WIN').mean():.0%} ({len(grp)})")
+                for b_, grp in sub_.groupby("bucket", observed=True)]
+        if not rows:
+            return ""
+        return (f'<div class="card"><h4>{_e(title)}</h4>' + (f'<div class="sub">{_e(note)}</div>' if note else "")
+                + '<table><tr><th>Bucket</th><th>Model said</th><th>Actually hit</th></tr>'
+                + "".join(f'<tr><td>{a}</td><td>{b_}</td><td class="{c}">{d}</td></tr>' for a, b_, c, d in rows)
+                + "</table></div>")
+    out = card("Does confidence mean anything? — props", g[g["kind"] == "prop"], "Your saved props and the model's daily props.")
+    gm = g[(g["kind"] == "team") & (g["stat"] != "ML")]
+    out += card("Does confidence mean anything? — spreads & totals", gm, "A −110 bet needs 52.4% to break even.")
+    try:
+        ml = g[(g["kind"] == "team") & (g["stat"] == "ML")].copy()
+        o = pd.to_numeric(ml["line"], errors="coerce")
+        ml = ml[o.notna() & (o != 0)]
+        if len(ml):
+            o = pd.to_numeric(ml["line"], errors="coerce")
+            pay = np.where(o > 0, o / 100, 100 / o.abs())
+            won = (ml["result"] == "WIN").to_numpy()
+            roi = float(np.where(won, pay, -1.0).mean())
+            implied = float(np.where(o > 0, 100 / (o + 100), o.abs() / (o.abs() + 100)).mean())
+            out += (f'<div class="card"><h4>Moneylines</h4><div class="sub">Judged by money, not hit rate — '
+                    f'an underdog can win under half the time and still pay.</div><table>'
+                    f'<tr><td>Record</td><td>{int(won.sum())}-{int((~won).sum())}</td></tr>'
+                    f'<tr><td>Model said / books said / won</td><td>{ml["p"].mean():.0%} / {implied:.0%} / {won.mean():.0%}</td></tr>'
+                    f'<tr><td>Return per $1</td><td class="{"good" if roi > 0 else "bad"}">{roi:+.1%}</td></tr></table></div>')
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sh = load_graded_all()
+        sh = sh[sh["result"].isin(["WIN", "LOSS"])].copy()
+        if len(sh):
+            sh["p"] = pd.to_numeric(sh["prob"], errors="coerce")
+            sh["bucket"] = pd.cut(sh["p"], [0, 0.55, 0.60, 0.65, 0.70, 1.0],
+                                  labels=["<55%", "55-60%", "60-65%", "65-70%", "70%+"])
+            out += card("Does confidence mean anything? — every prop checked",
+                        sh, "Every Underdog line the app checked and graded (scans and replays), picked or not.")
+    except Exception:  # noqa: BLE001
+        pass
     return out
 
 
@@ -10596,7 +10732,10 @@ FAQ = [
         ("What does ⛔ switched off mean?",
          "Some kinds of pick keep losing (e.g. college 3-pointer unders). Once one kind has 40+ graded leans "
          "and is clearly under break-even, the app stops starring it and says why. It re-checks every morning "
-         "and turns it back on by itself when the results recover."),
+         "and turns it back on by itself when the results recover. A whole stat goes off when the model's "
+         "leans on it (any confidence) hit under 50% over 100+ graded checks — NBA rebounds, as of Dec 6. "
+         "Game picks: moneylines stay out of Best bets unless you turn them on in Settings, and a sport's "
+         "spreads or totals go off when the last 30 days of graded picks fall under 52.4%."),
     ]),
     ("📒 Tracking", [
         ("Does it learn from props I don't bet?",
@@ -11391,6 +11530,12 @@ def launch_app(share=True):
             ascan.change(_safe(lambda v: (save_settings(auto_scan=bool(v)), "✅ Saved.")[1]), ascan, ascan_msg)
             ascan_sp.change(_safe(lambda v: (save_settings(auto_scan_sports=list(v)), "✅ Saved.")[1]),
                             ascan_sp, ascan_msg)
+            gr.Markdown("### 🎯 Game picks in Best bets")
+            dml = gr.Checkbox(value=bool(st0.get("daily_ml", False)),
+                              label="Include moneyline picks (off by default — they lost money in real results)")
+            dml_msg = gr.Markdown("Spreads and totals switch off by themselves when the last 30 days of graded "
+                                  "picks for that sport fall under 52.4%, and come back on when they don't.")
+            dml.change(_safe(lambda v: (save_settings(daily_ml=bool(v)), "✅ Saved.")[1]), dml, dml_msg)
             gr.Markdown("### 🎨 Theme color")
             with gr.Row():
                 preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
