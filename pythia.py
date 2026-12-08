@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.06.14"     # bumped with every update
+VERSION = "2026.12.08.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -8365,6 +8365,27 @@ def run_auto_scan(sports=("NBA", "NFL")):
 
 QUICK_FRESH_MIN = 75      # ⚡ Quick slips reuse a scan this recent instead of running a new one
 QUICK_EXTRA_POOL = 18     # strongest picks it hands the slip builder
+QUICK_MAX_DEFAULT = 250   # props a Quick slips scan checks unless you raise it or tick "Check every prop"
+
+
+def _scan_covers(b, max_props):
+    """Did scan `b` look at at least `max_props` props (0 = every prop on the board)?"""
+    sc = (b or {}).get("scan") or {}
+    avail = int(sc.get("props_available") or 0)
+    done = int(sc.get("props_todo", sc.get("props_checked") or 0) or 0)
+    need = avail if not max_props else min(int(max_props), avail)
+    return done >= need
+
+
+def _checked_note(b):
+    sc = (b or {}).get("scan") or {}
+    avail, done = int(sc.get("props_available") or 0), int(sc.get("props_todo", sc.get("props_checked") or 0) or 0)
+    if not avail:
+        return ""
+    if done >= avail:
+        return f"Checked all {avail} props on the board."
+    return (f"Checked {done} of {avail} props on the board — the other {avail - done} weren't looked at. "
+            "Tick 'Check every prop' (or raise the slider) to scan them all.")
 
 
 def quick_day(choice=None, typed=None):
@@ -8395,7 +8416,7 @@ def _day_word(date):
     return d.strftime("%a %b %-d")
 
 
-def _quick_scan(sports, fresh=False, progress=None, date=None):
+def _quick_scan(sports, fresh=False, progress=None, date=None, max_props=QUICK_MAX_DEFAULT):
     """Best bets for these sports on `date` (blank = today): the freshest scan of that day from the
     last QUICK_FRESH_MIN minutes (yours or the automatic 10 AM / 4 PM one) if it covers them, else
     a new scan. Returns (result, where it came from)."""
@@ -8412,12 +8433,14 @@ def _quick_scan(sports, fresh=False, progress=None, date=None):
             cands.append((b_, t_, set(sp_)))
         for b_, t_, sp_ in sorted(cands, key=lambda c: c[1], reverse=True):
             age = (now - t_).total_seconds() / 60
-            if (b_.get("scan") or {}).get("date") == today and age <= QUICK_FRESH_MIN and want <= sp_:
+            if ((b_.get("scan") or {}).get("date") == today and age <= QUICK_FRESH_MIN and want <= sp_
+                    and _scan_covers(b_, max_props)):
                 return b_, f"used the scan from {t_.strftime('%-I:%M %p')} ({age:.0f} min ago)"
     keep = (_LAST.get("best"), _LAST.get("entries"), _LAST.get("best_saved"))
     AUTO_SCAN["busy"] += 1
     try:
-        b = best_bets(sorted(want), today, "", True, 250, deep=False, strictness="Normal", progress=progress)
+        b = best_bets(sorted(want), today, "", True, int(max_props or 0), deep=False, strictness="Normal",
+                      progress=progress)
     finally:
         AUTO_SCAN["busy"] -= 1
     if isinstance(b, dict):
@@ -8428,14 +8451,14 @@ def _quick_scan(sports, fresh=False, progress=None, date=None):
     return b, "fresh scan"
 
 
-def quick_slips(slot=None, sports=None, fresh=False, progress=None, date=None):
+def quick_slips(slot=None, sports=None, fresh=False, progress=None, date=None, max_props=QUICK_MAX_DEFAULT):
     """⚡ One press: scan (or reuse a recent scan), take the highest-rated picks for the day or night
     games, and build Smart slips — no ticking. Uses the starred picks first, then the strongest near
     misses whose chance × payout still clears 55% (that's what you'd pick by hand anyway).
     slot: 'day', 'night' or None for every game left that day. date: 'YYYY-MM-DD' (blank = today),
     so tomorrow's slips can be built tonight. Returns the slip result (or None, why)."""
     sports = list(sports or get_settings().get("auto_scan_sports") or ["NBA", "NFL"])
-    b, src = _quick_scan(sports, fresh, progress, date)
+    b, src = _quick_scan(sports, fresh, progress, date, max_props)
     future = _day(date) > _day()
     if not isinstance(b, dict):
         return None, "The scan didn't finish — try again, or use ⭐ Best bets to see what went wrong."
@@ -8465,6 +8488,8 @@ def quick_slips(slot=None, sports=None, fresh=False, progress=None, date=None):
     res["slot"] = slot or ladder_slot(legs)
     res["notes"].insert(0, f"⚡ Quick slips for {when}: {len(starred)} starred pick(s) + {len(legs) - len(starred)} "
                            f"of the strongest near misses ({src}).")
+    if _checked_note(b):
+        res["notes"].insert(1, _checked_note(b))
     if future:
         res["notes"].insert(1, "📅 Built ahead of time: injuries and lines can change overnight — "
                                "run 📒 My picks → ⏱️ Pre-game check before you place these.")
@@ -9378,6 +9403,7 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
     scan["props_available"] = len(uniq)
     prop_recs, prop_near, skipped = [], [], []
     todo = uniq if not max_props else uniq[:max_props]
+    scan["props_todo"] = len(todo)          # how many it looked at (Quick slips checks this before reusing a scan)
 
     def run_fresh(c):
         return analyze(c["sport"], c["player"], c["stat"], float(c["line"]), team=c.get("team") or None,
@@ -11648,11 +11674,20 @@ def launch_app(share=True):
                 qsports = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
                                            label="Sports")
                 qfresh = gr.Checkbox(value=False, label="Run a fresh scan (ignore the recent one)")
+            with gr.Row():
+                qmax = gr.Slider(10, 400, value=int(st0.get("quick_max") or QUICK_MAX_DEFAULT), step=10,
+                                 label="Max props to check",
+                                 info="Underdog posts hundreds — more = slower, but nothing missed")
+                qevery = gr.Checkbox(value=bool(st0.get("quick_every", False)),
+                                     label="Check every prop (ignores the max)")
+            qmax.release(_safe(lambda v: save_settings(quick_max=int(v))), qmax, None)
+            qevery.change(_safe(lambda v: save_settings(quick_every=bool(v))), qevery, None)
             slip_style_controls()
             qout = gr.HTML()
             qbox, qtxt = ladder_save_box()
 
-            def run_quick(slot, sports_, fresh, qw="Today", qd="", progress=gr.Progress()):
+            def run_quick(slot, sports_, fresh, qw="Today", qd="", qm=QUICK_MAX_DEFAULT, qe=False,
+                          progress=gr.Progress()):
                 if not sports_:
                     return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
                             gr.update(visible=False))
@@ -11664,7 +11699,8 @@ def launch_app(share=True):
                 try:
                     progress(0, f"Getting {_day_word(day_)}'s picks…")
                     res, why = quick_slips(slot, list(sports_), bool(fresh),
-                                           progress=lambda f, d: progress(f, d), date=day_)
+                                           progress=lambda f, d: progress(f, d), date=day_,
+                                           max_props=0 if qe else int(qm or QUICK_MAX_DEFAULT))
                 except Exception as err:  # noqa: BLE001
                     log_error("quick slips", err)
                     return err_html(f"Couldn't build quick slips: {err}"), "", gr.update(visible=False)
@@ -11673,9 +11709,9 @@ def launch_app(share=True):
                             gr.update(visible=False))
                 return render_ladder(res), ladder_text(res), gr.update(visible=bool(res.get("slips")))
             for btn_, sl_ in ((qday, "day"), (qnight, "night"), (qall, None)):
-                btn_.click(lambda sp, fr, qw, qd, progress=gr.Progress(), _sl=sl_:
-                           run_quick(_sl, sp, fr, qw, qd, progress),
-                           [qsports, qfresh, qwhen, qdate], [qout, qtxt, qbox])
+                btn_.click(lambda sp, fr, qw, qd, qm, qe, progress=gr.Progress(), _sl=sl_:
+                           run_quick(_sl, sp, fr, qw, qd, qm, qe, progress),
+                           [qsports, qfresh, qwhen, qdate, qmax, qevery], [qout, qtxt, qbox])
         with gr.Tab("⭐ Best bets"):
             gr.HTML(_guide(["Pick your sports (and a date if it isn't today).",
                             "Press <b>Find best bets</b> — the first run of the day is the slow one.",
