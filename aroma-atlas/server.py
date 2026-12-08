@@ -10,7 +10,11 @@ Environment (Hugging Face Space → Settings → Variables and secrets):
   APP_PASSWORD    optional — needed to see or change your shelf if the Space is public
   AI_MODEL        optional — chat model for lookups (default below)
   AI_DAILY_LIMIT  optional — max NEW AI lookups per day (default 40; repeats are cached and free)
+  EXTENDED_DATA   "off" hides the ~40,000-fragrance Parfumo dataset (data/extended.json.gz). That data was
+                  scraped by a third party with no license — switch it off (or delete the file) for any
+                  version you sell. The curated list and AI lookups keep working without it.
 """
+import gzip
 import datetime as dt
 import json
 import os
@@ -21,7 +25,7 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-VERSION = "2026.12.08.1"
+VERSION = "2026.12.08.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AROMA_DATA_DIR", os.path.join(HERE, "userdata"))
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -36,6 +40,13 @@ AI_DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT", "40") or 40)
 _lock = threading.Lock()
 _sync = {"timer": None, "last": "", "error": ""}
 _ai_count = {"day": "", "n": 0}
+EXTENDED_ON = os.environ.get("EXTENDED_DATA", "on").strip().lower() not in ("off", "0", "false", "no")
+BUDGET_HOUSES = {"armaf", "lattafa", "lattafa perfumes", "afnan", "maison alhambra", "al haramain", "rasasi", "fragrance world",
+                 "paris corner", "zimaya", "french avenue", "khadlaj", "ard al zaafaran", "dossier", "alexandria fragrances",
+                 "al wataniah", "emper", "ajmal", "swiss arabian", "nabeel", "milestone perfumes", "orientica", "riiffs",
+                 "fragrance du bois", "zara", "dua fragrances", "oakcha", "montagne parfums", "pendora scents", "gulf orchid",
+                 "le chameau", "camara", "my perfumes", "ahmed al maghribi", "arabiyat", "khadlaj perfumes", "lattafa pride"}
+_EXT = {"recs": [], "by_id": {}, "keys": [], "loaded": False}
 
 
 # ---------------------------------------------------------------- storage
@@ -117,6 +128,131 @@ def load_state():
     return st
 
 
+# ---------------------------------------------------------------- extended dataset (Parfumo)
+def _norm(t):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower().replace("'", "")
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+def load_extended():
+    if _EXT["loaded"]:
+        return
+    _EXT["loaded"] = True
+    path = os.path.join(HERE, "data", "extended.json.gz")
+    if not (EXTENDED_ON and os.path.exists(path)):
+        return
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            recs = json.load(f)["fragrances"]
+    except Exception as err:  # noqa: BLE001
+        print(f"Couldn't load the extended data: {err}")
+        return
+    for r in recs:
+        r["budget"] = _norm(r["house"]) in BUDGET_HOUSES
+    _EXT["recs"] = recs
+    _EXT["by_id"] = {r["id"]: r for r in recs}
+    _EXT["keys"] = [_norm(r["house"] + " " + r["name"]) for r in recs]
+    print(f"Extended data: {len(recs)} fragrances.")
+
+
+def _curated():
+    return _read(os.path.join(HERE, "data", "fragrances.json"), {"fragrances": []})["fragrances"]
+
+
+def _ai_recs():
+    return list({r["id"]: r for r in _read(AI_FILE, {}).values() if isinstance(r, dict) and r.get("id")}.values())
+
+
+def search_all(q, limit=12):
+    load_extended()
+    toks = _norm(q).split()
+    if not toks:
+        return []
+    hits = []
+    for r in _curated() + _ai_recs():
+        k = _norm(r["house"] + " " + r["name"])
+        if all(t in k for t in toks):
+            hits.append((0 if _norm(r["name"]).startswith(toks[0]) else 1, -1e9, r))
+    for k, r in zip(_EXT["keys"], _EXT["recs"]):
+        if all(t in k for t in toks):
+            hits.append((2 if _norm(r["name"]).startswith(toks[0]) else 3, -(r.get("votes") or 0), r))
+    hits.sort(key=lambda x: (x[0], x[1]))
+    out, seen = [], set()
+    for _, _, r in hits:
+        key = _norm(r["house"] + " " + re.sub(r"\(.*?\)", "", r["name"]))
+        if r.get("source") == "parfumo" and key in seen:
+            continue
+        seen.add(key)
+        out.append(r)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def find_extended(query):
+    """Best Parfumo match for a typed 'House Name' — used before spending an AI lookup. Whole words only,
+    and every word you typed (apart from the house) has to be in the name, so 'Angels' Share Paradis'
+    never falls back to plain 'Angels' Share'."""
+    load_extended()
+    skip = {"777", "edp", "edt", "parfum", "eau", "de", "extrait", "the", "by", "perfume", "cologne", "for", "men", "him"}
+    qt = _norm(query).split()
+    if not qt or not _EXT["recs"]:
+        return None
+    qs = set(qt)
+    best = None
+    for r in _EXT["recs"]:
+        bt = _norm(re.sub(r"\(.*?\)", "", r["name"])).split()
+        if not bt or not set(bt) <= qs:
+            continue
+        ht = _norm(r["house"]).split()
+        if ht and ht[0] not in qs:
+            continue
+        rest = qs - set(bt) - set(ht) - skip
+        if rest:
+            continue
+        has_notes = bool(r["notes"]["top"] or r["notes"]["heart"] or r["notes"]["base"])
+        conc = ((r.get("concentration") or "") + " " + r["name"]).lower()
+        score = (len(bt), has_notes, "parfum" in conc and "extrait" not in conc, r.get("votes") or 0)
+        if best is None or score > best[0]:
+            best = (score, r)
+    return best[1] if best else None
+
+
+def similar_to(target, limit=12):
+    load_extended()
+    ta = target.get("accords") or {}
+    tn = {_norm(n) for v in (target.get("notes") or {}).values() for n in v}
+    tname = _norm(target.get("name", "")).split(" (")[0]
+    na = sum(v * v for v in ta.values()) ** 0.5 or 1
+    scored = []
+    for r in _curated() + _EXT["recs"]:
+        if r.get("id") == target.get("id") or _norm(r["name"]).startswith(tname) and _norm(r["house"]) == _norm(target.get("house")):
+            continue
+        ra = r.get("accords") or {}
+        dot = sum(v * ra.get(k, 0) for k, v in ta.items())
+        if not dot:
+            continue
+        cos = dot / (na * (sum(v * v for v in ra.values()) ** 0.5 or 1))
+        if cos < 0.66:
+            continue
+        rn = {_norm(n) for v in (r.get("notes") or {}).values() for n in v}
+        inter = len(tn & rn)
+        jac = inter / (len(tn | rn) or 1)
+        scored.append((0.72 * cos + 0.28 * min(1, jac * 1.6), r))
+    scored.sort(key=lambda x: -x[0])
+    out, seen = [], set()
+    for sc, r in scored:
+        key = _norm(r["house"] + " " + re.sub(r"\(.*?\)", "", r["name"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({**r, "match": round(sc, 3), "budget": r.get("budget") or r.get("price") == "$"})
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------- AI lookup
 SCHEMA_HINT = """Return ONLY a JSON object, no prose, with exactly these keys:
 {"name": str, "house": str, "price": "$"|"$$"|"$$$"|"$$$$",   // $ under 40 USD, $$ 40-100, $$$ 100-250, $$$$ over 250 (typical 100 ml)
@@ -146,6 +282,9 @@ def ai_lookup(query):
     k = _key(query)
     if k in cache:
         return {**cache[k], "cached": True}
+    ext = find_extended(query)            # free: the big dataset already has it
+    if ext and (ext["notes"]["top"] or ext["notes"]["heart"] or ext["notes"]["base"] or len(ext["accords"]) >= 3):
+        return {**ext, "cached": True}
     today = dt.date.today().isoformat()
     if _ai_count["day"] != today:
         _ai_count.update(day=today, n=0)
@@ -236,7 +375,7 @@ def info():
     return {"version": VERSION, "needs_passcode": bool(PASSWORD), "backup": bool(HF_TOKEN and DATASET),
             "ai": bool(HF_TOKEN), "last_backup": _sync["last"], "backup_error": _sync["error"],
             "ai_left_today": max(0, AI_DAILY_LIMIT - (_ai_count["n"] if _ai_count["day"] == dt.date.today().isoformat() else 0)),
-            "ai_limit": AI_DAILY_LIMIT}
+            "ai_limit": AI_DAILY_LIMIT, "extended": len(_EXT["recs"]) if _EXT["loaded"] else None}
 
 
 @app.get("/api/db")
@@ -244,6 +383,20 @@ def db():
     base = _read(os.path.join(HERE, "data", "fragrances.json"), {"fragrances": []})["fragrances"]
     ai = {r["id"]: r for r in _read(AI_FILE, {}).values() if isinstance(r, dict) and r.get("id")}
     return JSONResponse({"fragrances": base, "ai": list(ai.values())}, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/search")
+def api_search(q: str = "", limit: int = 12):
+    return {"results": search_all(q[:80], max(1, min(30, limit)))}
+
+
+@app.post("/api/similar")
+async def api_similar(request: Request):
+    body = await request.json()
+    rec = body.get("rec") if isinstance(body, dict) else None
+    if not isinstance(rec, dict) or not rec.get("accords"):
+        return {"results": []}
+    return {"results": similar_to(rec, max(1, min(24, int(body.get("limit") or 12))))}
 
 
 @app.get("/api/state")
@@ -277,4 +430,5 @@ async def lookup(request: Request):
 if __name__ == "__main__":
     import uvicorn
     print(pull_backup())
+    threading.Thread(target=load_extended, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 7860)))

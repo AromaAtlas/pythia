@@ -17,7 +17,7 @@ import requests
 
 REPO = os.environ.get("AROMA_REPO", "AromaAtlas/pythia")
 ROOT = os.environ.get("AROMA_PATH", "aroma-atlas")
-FILES = ["server.py", "static/index.html", "data/fragrances.json", "data/seed_shelf.json"]
+FILES = ["server.py", "static/index.html", "data/fragrances.json", "data/seed_shelf.json", "data/extended.json.gz"]
 
 
 def base_url():
