@@ -11725,9 +11725,13 @@ def launch_app(share=True):
                     bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
                                           info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
                 with gr.Row():
-                    bmax = gr.Slider(10, 400, value=100, step=10, label="Max props to check",
+                    bmax = gr.Slider(10, 400, value=int(st0.get("best_max") or 100), step=10,
+                                     label="Max props to check",
                                      info="Underdog posts hundreds — more = slower, but nothing missed")
-                    ball = gr.Checkbox(value=False, label="Check every prop (ignores the max)")
+                    ball = gr.Checkbox(value=bool(st0.get("best_every", False)),
+                                       label="Check every prop (ignores the max)")
+                bmax.release(_safe(lambda v: save_settings(best_max=int(v))), bmax, None)
+                ball.change(_safe(lambda v: save_settings(best_every=bool(v))), ball, None)
             with gr.Accordion("More options", open=False):
                 with gr.Row():
                     bboard = gr.Checkbox(value=True, label="Load Underdog's board automatically")
