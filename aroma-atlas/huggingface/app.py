@@ -6,7 +6,8 @@ so updates arrive by restarting the Space. If GitHub can't be reached it uses th
 Secrets (Settings → Variables and secrets):
   HF_TOKEN        Hugging Face token with WRITE access — backs up your shelf and runs AI lookups
   AROMA_DATASET   where to back up, e.g. yourname/aroma-atlas-data (created for you, private)
-  APP_PASSWORD    a passcode for your shelf (set this if the Space is public)
+  APP_PASSWORD    group passcode you share with friends (keeps strangers out)
+  OWNER_NAME      optional, default Anthony — the profile that starts with the pre-loaded shelf
   AI_DAILY_LIMIT  optional, default 40 new AI lookups a day
 """
 import os

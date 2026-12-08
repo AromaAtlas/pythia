@@ -13,10 +13,14 @@ a wishlist with shop links.
 
 Your shelf lives in a private Hugging Face dataset, never in this repo.
 
-## Data and selling
-- **Curated list (`fragrances.json`)** — written for this app. Safe to keep in a version you sell.
-- **AI lookups** — generated on demand and cached in your private dataset.
-- **Parfumo data (`extended.json.gz`)** — from the TidyTuesday 2024-12-10 dataset, which a third party
-  web-scraped from parfumo.com and published with **no license**. Fine for personal use; **remove it**
-  (delete the file, or set `EXTENDED_DATA=off` on the Space) before selling. Seasons, occasions and
-  performance for these are estimated from their accords. Data stops around 2024.
+## Data
+- **Curated list (`fragrances.json`)** — hand-checked notes and clone links.
+- **Parfumo data (`extended.json.gz`)** — ~40,600 fragrances from the TidyTuesday 2024-12-10 dataset
+  (scraped from parfumo.com by a third party). Seasons, occasions and performance are estimated
+  from the accords; the data stops around 2024. For personal and friends-only use.
+- **AI lookups** — anything missing, cached in your private dataset.
+
+## Friends
+Everyone signs in with their name and a PIN and gets their own shelf, wishlist and wear log.
+`APP_PASSWORD` is the group passcode you share with friends. The owner profile (`OWNER_NAME`,
+default Anthony) starts with the pre-loaded shelf — sign in to it first so you set its PIN.

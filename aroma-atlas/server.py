@@ -1,18 +1,17 @@
 """Aroma Atlas — fragrance wardrobe server.
 
-Serves the app (static/index.html), the curated fragrance database, your saved shelf,
-and an AI lookup for fragrances that aren't in the database.
+Serves the app (static/index.html), the fragrance data (curated list + ~40,600 from Parfumo),
+a shelf per person in your group, and an AI lookup for anything missing.
 
 Environment (Hugging Face Space → Settings → Variables and secrets):
   HF_TOKEN        Hugging Face token with WRITE access. Saves your shelf to a private dataset
                   and pays for AI lookups out of your HF PRO inference credits.
   AROMA_DATASET   where to save, e.g. yourname/aroma-atlas-data (created automatically, private)
-  APP_PASSWORD    optional — needed to see or change your shelf if the Space is public
+  APP_PASSWORD    group passcode — share it with your friends; keeps strangers out if the Space is public
+  OWNER_NAME      the profile that gets the starting shelf (default Anthony)
   AI_MODEL        optional — chat model for lookups (default below)
   AI_DAILY_LIMIT  optional — max NEW AI lookups per day (default 40; repeats are cached and free)
-  EXTENDED_DATA   "off" hides the ~40,000-fragrance Parfumo dataset (data/extended.json.gz). That data was
-                  scraped by a third party with no license — switch it off (or delete the file) for any
-                  version you sell. The curated list and AI lookups keep working without it.
+  EXTENDED_DATA   "off" hides the Parfumo data (data/extended.json.gz)
 """
 import gzip
 import datetime as dt
@@ -25,7 +24,7 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-VERSION = "2026.12.08.2"
+VERSION = "2026.12.08.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AROMA_DATA_DIR", os.path.join(HERE, "userdata"))
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -36,6 +35,10 @@ DATASET = os.environ.get("AROMA_DATASET", "").strip()
 PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 AI_MODEL = os.environ.get("AI_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
 AI_DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT", "40") or 40)
+OWNER = os.environ.get("OWNER_NAME", "Anthony").strip() or "Anthony"
+USERS_FILE = os.path.join(DATA_DIR, "users.json")
+SESS_FILE = os.path.join(DATA_DIR, "sessions.json")
+_fails = {}
 
 _lock = threading.Lock()
 _sync = {"timer": None, "last": "", "error": ""}
@@ -66,24 +69,16 @@ def _write(path, obj):
 
 
 def pull_backup():
-    """On start: bring back the shelf and AI lookups from the private dataset."""
+    """On start: bring back everyone's shelves, profiles and AI lookups from the private dataset."""
     if not (HF_TOKEN and DATASET):
-        return "Backup off (add HF_TOKEN and AROMA_DATASET to keep your shelf across restarts)."
+        return "Backup off (add HF_TOKEN and AROMA_DATASET to keep shelves across restarts)."
     try:
-        from huggingface_hub import hf_hub_download
-        got = []
-        for name in ("state.json", "ai_cache.json"):
-            try:
-                p = hf_hub_download(DATASET, name, repo_type="dataset", token=HF_TOKEN, force_download=True)
-                with open(p, encoding="utf-8") as f:
-                    data = json.load(f)
-                _write(os.path.join(DATA_DIR, name), data)
-                got.append(name)
-            except Exception:  # noqa: BLE001
-                pass
-        return f"Restored {', '.join(got) or 'nothing yet'} from {DATASET}."
+        from huggingface_hub import snapshot_download
+        snapshot_download(DATASET, repo_type="dataset", token=HF_TOKEN, local_dir=DATA_DIR, allow_patterns=["*.json"])
+        n = len([f for f in os.listdir(DATA_DIR) if f.startswith("state_")])
+        return f"Restored {n} shelf(s) from {DATASET}."
     except Exception as err:  # noqa: BLE001
-        return f"Couldn't reach the backup: {err}"
+        return f"Nothing restored yet ({str(err)[:120]})."
 
 
 def _push_now():
@@ -93,11 +88,8 @@ def _push_now():
         from huggingface_hub import HfApi
         api = HfApi(token=HF_TOKEN)
         api.create_repo(DATASET, repo_type="dataset", private=True, exist_ok=True)
-        for name in ("state.json", "ai_cache.json"):
-            p = os.path.join(DATA_DIR, name)
-            if os.path.exists(p):
-                api.upload_file(path_or_fileobj=p, path_in_repo=name, repo_id=DATASET,
-                                repo_type="dataset", commit_message=f"Aroma Atlas: save {name}")
+        api.upload_folder(folder_path=DATA_DIR, repo_id=DATASET, repo_type="dataset", allow_patterns=["*.json"],
+                          commit_message="Aroma Atlas: save")
         _sync["last"] = dt.datetime.now().strftime("%b %-d, %-I:%M %p")
         _sync["error"] = ""
     except Exception as err:  # noqa: BLE001
@@ -114,18 +106,51 @@ def push_soon(delay=8):
     t.start()
 
 
-def default_state():
-    seed = _read(os.path.join(HERE, "data", "seed_shelf.json"), {})
+# ---------------------------------------------------------------- profiles
+def ukey(name):
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:32]
+
+
+def _hash(pin, salt):
+    import hashlib
+    return hashlib.pbkdf2_hmac("sha256", str(pin).encode(), bytes.fromhex(salt), 120_000).hex()
+
+
+def users():
+    u = _read(USERS_FILE, None)
+    if not isinstance(u, dict):
+        u = {}
+    if ukey(OWNER) not in u:                      # the owner's profile exists from the start; PIN set on first sign-in
+        u[ukey(OWNER)] = {"name": OWNER, "salt": "", "pin": "", "share": True, "created": time.time()}
+        _write(USERS_FILE, u)
+    return u
+
+
+def state_file(k):
+    return os.path.join(DATA_DIR, f"state_{k}.json")
+
+
+def default_state(k):
+    seed = _read(os.path.join(HERE, "data", "seed_shelf.json"), {}) if k == ukey(OWNER) else {}
     return {"shelf": seed.get("shelf", []), "wishlist": seed.get("wishlist", []), "wears": [],
             "settings": {"place": "Birmingham, AL", "lat": 33.52, "lon": -86.80}, "updated": time.time()}
 
 
-def load_state():
-    st = _read(STATE_FILE, None)
+def load_state(k):
+    st = _read(state_file(k), None)
     if not isinstance(st, dict):
-        st = default_state()
-        _write(STATE_FILE, st)
+        old = _read(STATE_FILE, None) if k == ukey(OWNER) else None      # shelf saved before profiles existed
+        st = old if isinstance(old, dict) else default_state(k)
+        _write(state_file(k), st)
     return st
+
+
+def session_user(request):
+    tok = request.headers.get("x-session", "")
+    k = _read(SESS_FILE, {}).get(tok) if tok else None
+    if not k or k not in users():
+        raise HTTPException(401, "Sign in to your profile.")
+    return k
 
 
 # ---------------------------------------------------------------- extended dataset (Parfumo)
@@ -362,7 +387,108 @@ app = FastAPI(title="Aroma Atlas")
 
 def _auth(request: Request):
     if PASSWORD and request.headers.get("x-passcode", "") != PASSWORD:
-        raise HTTPException(401, "Enter your passcode to open your shelf.")
+        raise HTTPException(403, "Enter the group passcode.")
+
+
+@app.get("/api/profiles")
+def profiles(request: Request):
+    _auth(request)
+    return {"profiles": [{"key": k, "name": v["name"], "has_pin": bool(v.get("pin"))}
+                         for k, v in sorted(users().items(), key=lambda kv: kv[1]["name"].lower())]}
+
+
+def _new_session(k):
+    import secrets
+    tok = secrets.token_urlsafe(24)
+    with _lock:
+        ss = _read(SESS_FILE, {})
+        ss[tok] = k
+        _write(SESS_FILE, ss)
+    push_soon()
+    return tok
+
+
+@app.post("/api/login")
+async def login(request: Request):
+    _auth(request)
+    b = await request.json()
+    k, pin = ukey(b.get("name")), str(b.get("pin") or "").strip()
+    u = users()
+    if k not in u:
+        raise HTTPException(404, "No profile with that name.")
+    if not re.fullmatch(r"\d{4,8}", pin):
+        raise HTTPException(400, "Your PIN is 4 to 8 digits.")
+    f = _fails.get(k, [0, 0])
+    if f[0] >= 5 and time.time() - f[1] < 60:
+        raise HTTPException(429, "Too many wrong PINs. Wait a minute and try again.")
+    rec = u[k]
+    if not rec.get("pin"):                          # first sign-in sets the PIN
+        import secrets
+        rec["salt"] = secrets.token_hex(16)
+        rec["pin"] = _hash(pin, rec["salt"])
+        with _lock:
+            _write(USERS_FILE, u)
+    elif _hash(pin, rec["salt"]) != rec["pin"]:
+        _fails[k] = [f[0] + 1, time.time()]
+        raise HTTPException(401, "Wrong PIN.")
+    _fails.pop(k, None)
+    return {"session": _new_session(k), "name": rec["name"], "key": k}
+
+
+@app.post("/api/profiles")
+async def create_profile(request: Request):
+    _auth(request)
+    b = await request.json()
+    name, pin = str(b.get("name") or "").strip()[:24], str(b.get("pin") or "").strip()
+    k = ukey(name)
+    if len(k) < 2:
+        raise HTTPException(400, "Pick a name with at least 2 letters.")
+    if not re.fullmatch(r"\d{4,8}", pin):
+        raise HTTPException(400, "Pick a PIN of 4 to 8 digits.")
+    u = users()
+    if k in u:
+        raise HTTPException(409, f"{u[k]['name']} already has a profile — sign in instead.")
+    import secrets
+    salt = secrets.token_hex(16)
+    u[k] = {"name": name, "salt": salt, "pin": _hash(pin, salt), "share": True, "created": time.time()}
+    with _lock:
+        _write(USERS_FILE, u)
+    load_state(k)
+    return {"session": _new_session(k), "name": name, "key": k}
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    tok = request.headers.get("x-session", "")
+    with _lock:
+        ss = _read(SESS_FILE, {})
+        ss.pop(tok, None)
+        _write(SESS_FILE, ss)
+    return {"ok": True}
+
+
+@app.get("/api/group")
+def group(request: Request):
+    """Everyone else's shelf and wishlist (if they share), so you can see who owns what."""
+    _auth(request)
+    me = session_user(request)
+    out = []
+    for k, v in users().items():
+        if k == me or not v.get("share", True):
+            continue
+        st = _read(state_file(k), None)
+        if not isinstance(st, dict):
+            continue
+        def slim(items):
+            res = []
+            for i in items or []:
+                r = i.get("rec") or {}
+                res.append({"ref": i.get("ref"), "rec": r if r else None,
+                            "name": r.get("name") or (i.get("custom") or {}).get("name"),
+                            "house": r.get("house") or (i.get("custom") or {}).get("house")})
+            return res
+        out.append({"key": k, "name": v["name"], "shelf": slim(st.get("shelf")), "wishlist": slim(st.get("wishlist"))})
+    return {"people": out}
 
 
 @app.get("/")
@@ -402,18 +528,27 @@ async def api_similar(request: Request):
 @app.get("/api/state")
 def get_state(request: Request):
     _auth(request)
-    return load_state()
+    k = session_user(request)
+    st = load_state(k)
+    u = users()[k]
+    return {**st, "profile": {"name": u["name"], "key": k, "share": u.get("share", True)}}
 
 
 @app.put("/api/state")
 async def put_state(request: Request):
     _auth(request)
+    k = session_user(request)
     body = await request.json()
     if not isinstance(body, dict) or not isinstance(body.get("shelf"), list):
         raise HTTPException(400, "That doesn't look like a shelf.")
+    prof = body.pop("profile", None)
     body["updated"] = time.time()
     with _lock:
-        _write(STATE_FILE, body)
+        _write(state_file(k), body)
+        if isinstance(prof, dict) and "share" in prof:
+            u = users()
+            u[k]["share"] = bool(prof["share"])
+            _write(USERS_FILE, u)
     push_soon()
     return {"ok": True, "updated": body["updated"]}
 
@@ -421,6 +556,7 @@ async def put_state(request: Request):
 @app.post("/api/lookup")
 async def lookup(request: Request):
     _auth(request)
+    session_user(request)
     q = str((await request.json()).get("name") or "").strip()
     if len(q) < 3:
         raise HTTPException(400, "Type at least the fragrance name.")
