@@ -1,0 +1,3306 @@
+{
+ "version": 1,
+ "fragrances": [
+  {
+   "id": "creed-aventus",
+   "name": "Aventus",
+   "house": "Creed",
+   "price": "$$$$",
+   "accords": {
+    "fruity": 95,
+    "smoky": 70,
+    "woody": 75,
+    "fresh": 60,
+    "musky": 55,
+    "citrus": 50
+   },
+   "notes": {
+    "top": [
+     "pineapple",
+     "bergamot",
+     "black currant",
+     "apple"
+    ],
+    "heart": [
+     "birch",
+     "patchouli",
+     "jasmine",
+     "rose"
+    ],
+    "base": [
+     "musk",
+     "oakmoss",
+     "ambergris",
+     "vanilla"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date",
+    "casual",
+    "formal"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "The smoky-pineapple benchmark that half the clone market is built around.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "creed-silver-mountain-water",
+   "name": "Silver Mountain Water",
+   "house": "Creed",
+   "price": "$$$$",
+   "accords": {
+    "fresh": 90,
+    "citrus": 75,
+    "green": 60,
+    "musky": 60,
+    "fruity": 40,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "mandarin"
+    ],
+    "heart": [
+     "green tea",
+     "black currant"
+    ],
+    "base": [
+     "musk",
+     "petitgrain",
+     "sandalwood"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "gym"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Cold, clean tea-and-citrus air — a crisp mountain-stream feel.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "creed-millesime-imperial",
+   "name": "Millésime Impérial",
+   "house": "Creed",
+   "price": "$$$$",
+   "accords": {
+    "aquatic": 85,
+    "citrus": 75,
+    "fresh": 70,
+    "fruity": 45,
+    "woody": 40,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "lemon",
+     "fruity notes"
+    ],
+    "heart": [
+     "sea salt",
+     "iris"
+    ],
+    "base": [
+     "sea notes",
+     "musk",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "outdoor"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Salty citrus and soft iris — a polished beach-day scent.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "creed-green-irish-tweed",
+   "name": "Green Irish Tweed",
+   "house": "Creed",
+   "price": "$$$$",
+   "accords": {
+    "green": 90,
+    "fresh": 75,
+    "woody": 55,
+    "powdery": 45,
+    "aromatic": 45
+   },
+   "notes": {
+    "top": [
+     "lemon verbena",
+     "peppermint"
+    ],
+    "heart": [
+     "iris",
+     "violet leaf"
+    ],
+    "base": [
+     "sandalwood",
+     "ambergris"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "formal",
+    "casual"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Cut grass, violet leaf and iris — the original gentleman's green.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "maison-francis-kurkdjian-baccarat-rouge-540",
+   "name": "Baccarat Rouge 540",
+   "house": "Maison Francis Kurkdjian",
+   "price": "$$$$",
+   "accords": {
+    "amber": 95,
+    "woody": 75,
+    "sweet": 65,
+    "warm spicy": 50,
+    "floral": 35,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "jasmine"
+    ],
+    "heart": [
+     "amberwood",
+     "ambergris"
+    ],
+    "base": [
+     "fir resin",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "club",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Burnt-sugar saffron and airy amberwood — instantly recognizable, very loud.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-francis-kurkdjian-grand-soir",
+   "name": "Grand Soir",
+   "house": "Maison Francis Kurkdjian",
+   "price": "$$$$",
+   "accords": {
+    "amber": 100,
+    "balsamic": 70,
+    "vanilla": 60,
+    "warm spicy": 40,
+    "sweet": 40
+   },
+   "notes": {
+    "top": [
+     "labdanum"
+    ],
+    "heart": [
+     "benzoin",
+     "amber"
+    ],
+    "base": [
+     "tonka bean",
+     "vanilla"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Glowing, resinous amber — a candlelit winter evening.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "tom-ford-tobacco-vanille",
+   "name": "Tobacco Vanille",
+   "house": "Tom Ford",
+   "price": "$$$$",
+   "accords": {
+    "tobacco": 100,
+    "vanilla": 85,
+    "warm spicy": 70,
+    "sweet": 60,
+    "fruity": 35,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "tobacco leaf",
+     "spicy notes"
+    ],
+    "heart": [
+     "vanilla",
+     "cacao",
+     "tonka bean",
+     "tobacco blossom"
+    ],
+    "base": [
+     "dried fruits",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Rich pipe tobacco, vanilla and dried fruit — cozy and opulent.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "tom-ford-oud-wood",
+   "name": "Oud Wood",
+   "house": "Tom Ford",
+   "price": "$$$$",
+   "accords": {
+    "woody": 95,
+    "oud": 80,
+    "warm spicy": 55,
+    "amber": 40,
+    "smoky": 35,
+    "aromatic": 30
+   },
+   "notes": {
+    "top": [
+     "oud",
+     "rosewood",
+     "cardamom",
+     "Chinese pepper"
+    ],
+    "heart": [
+     "sandalwood",
+     "vetiver"
+    ],
+    "base": [
+     "tonka bean",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date",
+    "formal"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Smooth, polished oud — refined rather than barnyard.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "tom-ford-lost-cherry",
+   "name": "Lost Cherry",
+   "house": "Tom Ford",
+   "price": "$$$$",
+   "accords": {
+    "cherry": 100,
+    "sweet": 80,
+    "almond": 60,
+    "fruity": 60,
+    "boozy": 45,
+    "balsamic": 35
+   },
+   "notes": {
+    "top": [
+     "black cherry",
+     "cherry liqueur",
+     "bitter almond"
+    ],
+    "heart": [
+     "Turkish rose",
+     "jasmine sambac"
+    ],
+    "base": [
+     "Peru balsam",
+     "tonka bean",
+     "sandalwood",
+     "vetiver",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Boozy black cherry and almond — sweet and decadent.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "tom-ford-ombre-leather",
+   "name": "Ombré Leather",
+   "house": "Tom Ford",
+   "price": "$$$",
+   "accords": {
+    "leather": 100,
+    "animalic": 45,
+    "woody": 45,
+    "earthy": 40,
+    "warm spicy": 35,
+    "floral": 25
+   },
+   "notes": {
+    "top": [
+     "cardamom"
+    ],
+    "heart": [
+     "leather",
+     "jasmine sambac"
+    ],
+    "base": [
+     "amber",
+     "moss",
+     "patchouli"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual",
+    "club"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Soft suede and cardamom — rugged desert leather.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "tom-ford-noir-extreme",
+   "name": "Noir Extreme",
+   "house": "Tom Ford",
+   "price": "$$$",
+   "accords": {
+    "vanilla": 85,
+    "warm spicy": 75,
+    "gourmand": 65,
+    "amber": 60,
+    "floral": 35,
+    "woody": 40
+   },
+   "notes": {
+    "top": [
+     "cardamom",
+     "nutmeg",
+     "saffron",
+     "mandarin"
+    ],
+    "heart": [
+     "kulfi",
+     "rose",
+     "orange blossom",
+     "jasmine"
+    ],
+    "base": [
+     "vanilla",
+     "amber",
+     "sandalwood",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Spiced Indian kulfi dessert — creamy, warm and classy.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "dior-sauvage",
+   "name": "Sauvage",
+   "house": "Dior",
+   "price": "$$$",
+   "accords": {
+    "fresh spicy": 95,
+    "aromatic": 75,
+    "citrus": 60,
+    "amber": 55,
+    "woody": 45,
+    "lavender": 35
+   },
+   "notes": {
+    "top": [
+     "Calabrian bergamot",
+     "pepper"
+    ],
+    "heart": [
+     "Sichuan pepper",
+     "lavender",
+     "pink pepper",
+     "vetiver",
+     "patchouli",
+     "geranium",
+     "elemi"
+    ],
+    "base": [
+     "ambroxan",
+     "cedar",
+     "labdanum"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "club",
+    "gym"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Peppery bergamot over ambroxan — the world's best-selling crowd pleaser.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "dior-sauvage-elixir",
+   "name": "Sauvage Elixir",
+   "house": "Dior",
+   "price": "$$$$",
+   "accords": {
+    "warm spicy": 95,
+    "lavender": 70,
+    "amber": 65,
+    "woody": 60,
+    "fresh spicy": 45,
+    "sweet": 35
+   },
+   "notes": {
+    "top": [
+     "grapefruit",
+     "cinnamon",
+     "nutmeg",
+     "cardamom"
+    ],
+    "heart": [
+     "lavender"
+    ],
+    "base": [
+     "licorice",
+     "sandalwood",
+     "amber",
+     "patchouli",
+     "Haitian vetiver"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club",
+    "formal"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Dense cinnamon-lavender spice — a powerhouse Sauvage.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "dior-dior-homme-intense",
+   "name": "Dior Homme Intense",
+   "house": "Dior",
+   "price": "$$$",
+   "accords": {
+    "powdery": 95,
+    "iris": 90,
+    "woody": 55,
+    "floral": 45,
+    "earthy": 35
+   },
+   "notes": {
+    "top": [
+     "lavender"
+    ],
+    "heart": [
+     "iris",
+     "ambrette",
+     "pear"
+    ],
+    "base": [
+     "Virginia cedar",
+     "vetiver"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "formal",
+    "date"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Lipstick-iris elegance — the classic suit-and-tie scent.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "chanel-bleu-de-chanel-edp",
+   "name": "Bleu de Chanel EDP",
+   "house": "Chanel",
+   "price": "$$$",
+   "accords": {
+    "citrus": 85,
+    "woody": 80,
+    "aromatic": 60,
+    "fresh spicy": 55,
+    "amber": 45,
+    "incense": 40
+   },
+   "notes": {
+    "top": [
+     "grapefruit",
+     "lemon",
+     "mint",
+     "pink pepper",
+     "bergamot",
+     "aldehydes",
+     "coriander"
+    ],
+    "heart": [
+     "ginger",
+     "jasmine",
+     "nutmeg",
+     "melon"
+    ],
+    "base": [
+     "incense",
+     "amber",
+     "cedar",
+     "sandalwood",
+     "patchouli",
+     "labdanum",
+     "white musk"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "formal",
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Clean citrus-incense woods — the safest blind buy in fragrance.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "yves-saint-laurent-y-eau-de-parfum",
+   "name": "Y Eau de Parfum",
+   "house": "Yves Saint Laurent",
+   "price": "$$$",
+   "accords": {
+    "aromatic": 85,
+    "fruity": 65,
+    "fresh spicy": 60,
+    "amber": 60,
+    "woody": 55,
+    "sweet": 40
+   },
+   "notes": {
+    "top": [
+     "apple",
+     "ginger",
+     "bergamot"
+    ],
+    "heart": [
+     "sage",
+     "juniper berries",
+     "geranium"
+    ],
+    "base": [
+     "amberwood",
+     "tonka bean",
+     "cedar",
+     "vetiver",
+     "olibanum"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date",
+    "club",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Apple-sage freshness on a sweet amber base — modern and versatile.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "emporio-armani-stronger-with-you",
+   "name": "Stronger With You",
+   "house": "Emporio Armani",
+   "price": "$$",
+   "accords": {
+    "warm spicy": 85,
+    "sweet": 75,
+    "vanilla": 65,
+    "lavender": 55,
+    "aromatic": 45,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "cardamom",
+     "pink pepper",
+     "violet leaf",
+     "mint"
+    ],
+    "heart": [
+     "sage",
+     "cinnamon",
+     "lavender",
+     "pineapple"
+    ],
+    "base": [
+     "chestnut",
+     "vanilla",
+     "amberwood"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual",
+    "club"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Candied chestnut and vanilla — the cozy date-night staple.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "giorgio-armani-acqua-di-gio-profumo",
+   "name": "Acqua di Giò Profumo",
+   "house": "Giorgio Armani",
+   "price": "$$$",
+   "accords": {
+    "aquatic": 95,
+    "aromatic": 75,
+    "citrus": 55,
+    "incense": 50,
+    "fresh spicy": 40,
+    "earthy": 35
+   },
+   "notes": {
+    "top": [
+     "sea notes",
+     "bergamot"
+    ],
+    "heart": [
+     "geranium",
+     "sage",
+     "rosemary"
+    ],
+    "base": [
+     "patchouli",
+     "incense"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "formal",
+    "outdoor"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Darker, incense-tinged aquatic — a grown-up summer scent.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "prada-luna-rossa-carbon",
+   "name": "Luna Rossa Carbon",
+   "house": "Prada",
+   "price": "$$",
+   "accords": {
+    "aromatic": 85,
+    "lavender": 70,
+    "fresh spicy": 60,
+    "metallic": 50,
+    "amber": 50,
+    "woody": 40
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "pepper"
+    ],
+    "heart": [
+     "lavender",
+     "metallic notes"
+    ],
+    "base": [
+     "patchouli",
+     "ambroxan",
+     "dry wood"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "gym",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Clean, almost soapy lavender-ambroxan — easy everyday wear.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "valentino-born-in-roma-uomo-intense",
+   "name": "Born in Roma Uomo Intense",
+   "house": "Valentino",
+   "price": "$$$",
+   "accords": {
+    "vanilla": 90,
+    "lavender": 70,
+    "woody": 55,
+    "sweet": 55,
+    "warm spicy": 40
+   },
+   "notes": {
+    "top": [
+     "lavender"
+    ],
+    "heart": [
+     "vanilla"
+    ],
+    "base": [
+     "vetiver",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Lavender-vanilla, smooth and sweet — a compliment magnet.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "jean-paul-gaultier-ultra-male",
+   "name": "Ultra Male",
+   "house": "Jean Paul Gaultier",
+   "price": "$$",
+   "accords": {
+    "sweet": 90,
+    "fruity": 70,
+    "vanilla": 70,
+    "lavender": 60,
+    "warm spicy": 50,
+    "aromatic": 40
+   },
+   "notes": {
+    "top": [
+     "pear",
+     "mint",
+     "bergamot",
+     "lemon"
+    ],
+    "heart": [
+     "cinnamon",
+     "clary sage",
+     "caraway",
+     "lavender"
+    ],
+    "base": [
+     "black vanilla husk",
+     "amber",
+     "patchouli",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "club",
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Sticky-sweet pear and vanilla — built for the club.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "jean-paul-gaultier-le-male-elixir",
+   "name": "Le Male Elixir",
+   "house": "Jean Paul Gaultier",
+   "price": "$$",
+   "accords": {
+    "honey": 85,
+    "vanilla": 80,
+    "lavender": 70,
+    "tobacco": 55,
+    "sweet": 65,
+    "amber": 50
+   },
+   "notes": {
+    "top": [
+     "lavender",
+     "mint"
+    ],
+    "heart": [
+     "vanilla",
+     "benzoin"
+    ],
+    "base": [
+     "honey",
+     "tonka bean",
+     "tobacco"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Honeyed lavender-tobacco — dense, sweet and very long-lasting.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "jean-paul-gaultier-le-beau",
+   "name": "Le Beau",
+   "house": "Jean Paul Gaultier",
+   "price": "$$",
+   "accords": {
+    "coconut": 95,
+    "woody": 70,
+    "sweet": 60,
+    "fresh": 50,
+    "citrus": 40,
+    "tropical": 50
+   },
+   "notes": {
+    "top": [
+     "bergamot"
+    ],
+    "heart": [
+     "coconut"
+    ],
+    "base": [
+     "tonka bean",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "casual",
+    "outdoor",
+    "date"
+   ],
+   "longevity": 3,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Creamy coconut and tonka — a vacation in a bottle.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "paco-rabanne-1-million",
+   "name": "1 Million",
+   "house": "Paco Rabanne",
+   "price": "$$",
+   "accords": {
+    "warm spicy": 85,
+    "sweet": 75,
+    "leather": 55,
+    "citrus": 50,
+    "amber": 45,
+    "woody": 40
+   },
+   "notes": {
+    "top": [
+     "grapefruit",
+     "mint",
+     "blood mandarin"
+    ],
+    "heart": [
+     "rose",
+     "cinnamon",
+     "spicy notes"
+    ],
+    "base": [
+     "leather",
+     "woody notes",
+     "amber",
+     "Indian patchouli"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "club",
+    "date"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Cinnamon-sweet leather — the classic going-out scent.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "versace-eros",
+   "name": "Eros",
+   "house": "Versace",
+   "price": "$$",
+   "accords": {
+    "fresh": 75,
+    "sweet": 80,
+    "vanilla": 65,
+    "aromatic": 60,
+    "fruity": 50,
+    "amber": 45
+   },
+   "notes": {
+    "top": [
+     "mint",
+     "green apple",
+     "lemon"
+    ],
+    "heart": [
+     "tonka bean",
+     "ambroxan",
+     "geranium"
+    ],
+    "base": [
+     "Madagascar vanilla",
+     "vetiver",
+     "oakmoss",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "club",
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Mint, green apple and vanilla — loud, young and fun.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "viktor-rolf-spicebomb",
+   "name": "Spicebomb",
+   "house": "Viktor&Rolf",
+   "price": "$$",
+   "accords": {
+    "warm spicy": 95,
+    "tobacco": 55,
+    "leather": 50,
+    "fresh spicy": 50,
+    "woody": 45,
+    "citrus": 35
+   },
+   "notes": {
+    "top": [
+     "pink pepper",
+     "bergamot",
+     "grapefruit",
+     "elemi"
+    ],
+    "heart": [
+     "cinnamon",
+     "saffron",
+     "chili"
+    ],
+    "base": [
+     "tobacco",
+     "vetiver",
+     "leather"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "date"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "A grenade of warm spices — cinnamon, chili and tobacco.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "viktor-rolf-spicebomb-extreme",
+   "name": "Spicebomb Extreme",
+   "house": "Viktor&Rolf",
+   "price": "$$",
+   "accords": {
+    "tobacco": 85,
+    "vanilla": 80,
+    "warm spicy": 85,
+    "lavender": 45,
+    "sweet": 55,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "black pepper",
+     "grapefruit"
+    ],
+    "heart": [
+     "cinnamon",
+     "saffron",
+     "lavender",
+     "cumin"
+    ],
+    "base": [
+     "tobacco",
+     "vanilla",
+     "bourbon vanilla"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Spiced tobacco-vanilla — a budget-friendly cousin of Tobacco Vanille.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "parfums-de-marly-layton",
+   "name": "Layton",
+   "house": "Parfums de Marly",
+   "price": "$$$$",
+   "accords": {
+    "fresh spicy": 70,
+    "lavender": 70,
+    "fruity": 65,
+    "vanilla": 65,
+    "woody": 55,
+    "warm spicy": 50
+   },
+   "notes": {
+    "top": [
+     "apple",
+     "lavender",
+     "bergamot",
+     "mandarin"
+    ],
+    "heart": [
+     "geranium",
+     "violet",
+     "jasmine"
+    ],
+    "base": [
+     "vanilla",
+     "cardamom",
+     "sandalwood",
+     "pepper",
+     "guaiac wood",
+     "patchouli"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "office",
+    "formal",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Apple-lavender over creamy vanilla woods — the do-it-all niche pick.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "parfums-de-marly-herod",
+   "name": "Herod",
+   "house": "Parfums de Marly",
+   "price": "$$$$",
+   "accords": {
+    "tobacco": 95,
+    "warm spicy": 75,
+    "vanilla": 65,
+    "woody": 55,
+    "incense": 45,
+    "sweet": 45
+   },
+   "notes": {
+    "top": [
+     "cinnamon",
+     "pepper"
+    ],
+    "heart": [
+     "tobacco leaf",
+     "osmanthus",
+     "incense",
+     "labdanum"
+    ],
+    "base": [
+     "vanilla",
+     "iso E super",
+     "musk",
+     "cypriol",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Cinnamon-spiced tobacco and vanilla — smooth and gentlemanly.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "parfums-de-marly-pegasus",
+   "name": "Pegasus",
+   "house": "Parfums de Marly",
+   "price": "$$$$",
+   "accords": {
+    "almond": 90,
+    "vanilla": 80,
+    "powdery": 65,
+    "lavender": 55,
+    "sweet": 60,
+    "woody": 40
+   },
+   "notes": {
+    "top": [
+     "heliotrope",
+     "cumin",
+     "bergamot"
+    ],
+    "heart": [
+     "bitter almond",
+     "lavender",
+     "jasmine"
+    ],
+    "base": [
+     "vanilla",
+     "sandalwood",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "office",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Creamy almond-vanilla — soft, warm and comforting.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "xerjoff-erba-pura",
+   "name": "Erba Pura",
+   "house": "Xerjoff",
+   "price": "$$$$",
+   "accords": {
+    "fruity": 95,
+    "citrus": 75,
+    "sweet": 70,
+    "musky": 65,
+    "vanilla": 55,
+    "amber": 45
+   },
+   "notes": {
+    "top": [
+     "Sicilian orange",
+     "Calabrian lemon",
+     "bergamot"
+    ],
+    "heart": [
+     "fruits"
+    ],
+    "base": [
+     "white musk",
+     "Madagascar vanilla",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "club",
+    "date"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "A loud basket of juicy fruit over musk — divisive and huge.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "xerjoff-naxos",
+   "name": "Naxos",
+   "house": "Xerjoff",
+   "price": "$$$$",
+   "accords": {
+    "honey": 90,
+    "tobacco": 75,
+    "lavender": 70,
+    "sweet": 65,
+    "warm spicy": 50,
+    "citrus": 40
+   },
+   "notes": {
+    "top": [
+     "lavender",
+     "bergamot",
+     "lemon"
+    ],
+    "heart": [
+     "honey",
+     "cinnamon",
+     "cashmeran",
+     "jasmine"
+    ],
+    "base": [
+     "tobacco leaf",
+     "vanilla",
+     "tonka bean"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Honeyed tobacco and lavender — a Sicilian-sunset classic.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "xerjoff-casamorati-lira",
+   "name": "Casamorati Lira",
+   "house": "Xerjoff",
+   "price": "$$$$",
+   "accords": {
+    "sweet": 85,
+    "caramel": 75,
+    "lavender": 60,
+    "citrus": 55,
+    "vanilla": 65,
+    "warm spicy": 45
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "blood orange",
+     "lavender"
+    ],
+    "heart": [
+     "cinnamon",
+     "licorice",
+     "jasmine"
+    ],
+    "base": [
+     "caramel",
+     "vanilla",
+     "musk"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Caramel, citrus and licorice — a glossy Italian dessert.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "initio-oud-for-greatness",
+   "name": "Oud for Greatness",
+   "house": "Initio",
+   "price": "$$$$",
+   "accords": {
+    "oud": 95,
+    "warm spicy": 70,
+    "lavender": 50,
+    "woody": 65,
+    "earthy": 45,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "nutmeg",
+     "lavender"
+    ],
+    "heart": [
+     "agarwood (oud)"
+    ],
+    "base": [
+     "patchouli",
+     "musk"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "formal",
+    "date",
+    "club"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Saffron-spiced oud — commanding and long-lasting.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "le-labo-santal-33",
+   "name": "Santal 33",
+   "house": "Le Labo",
+   "price": "$$$$",
+   "accords": {
+    "woody": 95,
+    "leather": 55,
+    "powdery": 45,
+    "warm spicy": 45,
+    "earthy": 40,
+    "smoky": 35
+   },
+   "notes": {
+    "top": [
+     "violet",
+     "cardamom"
+    ],
+    "heart": [
+     "iris",
+     "ambrox",
+     "papyrus"
+    ],
+    "base": [
+     "Australian sandalwood",
+     "cedar",
+     "leather"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Dry sandalwood, leather and violet — the cool-downtown signature.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "nishane-hacivat",
+   "name": "Hacivat",
+   "house": "Nishane",
+   "price": "$$$$",
+   "accords": {
+    "fruity": 85,
+    "woody": 75,
+    "citrus": 60,
+    "green": 55,
+    "fresh": 55,
+    "earthy": 45
+   },
+   "notes": {
+    "top": [
+     "pineapple",
+     "grapefruit",
+     "bergamot"
+    ],
+    "heart": [
+     "cedar",
+     "patchouli",
+     "jasmine"
+    ],
+    "base": [
+     "oakmoss",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "outdoor"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Sharp pineapple and oakmoss — a drier, louder Aventus-style scent.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "kilian-angels-share",
+   "name": "Angels' Share",
+   "house": "Kilian",
+   "price": "$$$$",
+   "accords": {
+    "boozy": 95,
+    "warm spicy": 80,
+    "sweet": 75,
+    "vanilla": 60,
+    "woody": 45,
+    "gourmand": 60
+   },
+   "notes": {
+    "top": [
+     "cognac"
+    ],
+    "heart": [
+     "cinnamon",
+     "tonka bean",
+     "oak"
+    ],
+    "base": [
+     "praline",
+     "vanilla",
+     "sandalwood"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Cognac, cinnamon and praline — like a warm apple-pie liqueur.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "kilian-love-dont-be-shy",
+   "name": "Love, Don't Be Shy",
+   "house": "Kilian",
+   "price": "$$$$",
+   "accords": {
+    "sweet": 95,
+    "vanilla": 80,
+    "floral": 65,
+    "citrus": 45,
+    "powdery": 40,
+    "caramel": 55
+   },
+   "notes": {
+    "top": [
+     "neroli",
+     "bergamot",
+     "pink pepper"
+    ],
+    "heart": [
+     "orange blossom",
+     "jasmine",
+     "honeysuckle",
+     "rose",
+     "iris"
+    ],
+    "base": [
+     "marshmallow",
+     "vanilla",
+     "caramel",
+     "musk",
+     "labdanum"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": null,
+   "blurb": "Toasted marshmallow and orange blossom.",
+   "gender": "feminine",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-imagination",
+   "name": "Imagination",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "citrus": 95,
+    "tea": 65,
+    "fresh spicy": 55,
+    "woody": 50,
+    "aromatic": 45,
+    "amber": 40
+   },
+   "notes": {
+    "top": [
+     "citron",
+     "Calabrian bergamot",
+     "Sicilian orange"
+    ],
+    "heart": [
+     "ginger",
+     "neroli",
+     "cinnamon",
+     "black tea"
+    ],
+    "base": [
+     "ambroxan",
+     "guaiac wood",
+     "olibanum"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "formal",
+    "casual"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Sparkling citrus over black tea — clean luxury.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-afternoon-swim",
+   "name": "Afternoon Swim",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "citrus": 100,
+    "fresh": 80,
+    "aquatic": 50,
+    "fresh spicy": 40,
+    "musky": 35
+   },
+   "notes": {
+    "top": [
+     "mandarin",
+     "bergamot",
+     "orange"
+    ],
+    "heart": [
+     "ginger"
+    ],
+    "base": [
+     "ambergris"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "casual",
+    "outdoor",
+    "gym"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "A blast of fresh-squeezed orange — pure summer.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-california-dream",
+   "name": "California Dream",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "citrus": 80,
+    "fresh spicy": 55,
+    "amber": 55,
+    "floral": 45,
+    "musky": 45,
+    "sweet": 40
+   },
+   "notes": {
+    "top": [
+     "mandarin",
+     "pink pepper"
+    ],
+    "heart": [
+     "neroli"
+    ],
+    "base": [
+     "ambrette",
+     "benzoin"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "casual",
+    "date",
+    "outdoor"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Golden-hour mandarin and soft amber — a West Coast sunset.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-city-of-stars",
+   "name": "City of Stars",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "citrus": 95,
+    "fruity": 60,
+    "floral": 50,
+    "musky": 50,
+    "woody": 40,
+    "fresh spicy": 35
+   },
+   "notes": {
+    "top": [
+     "blood orange",
+     "lemon",
+     "tangerine",
+     "lime",
+     "bergamot"
+    ],
+    "heart": [
+     "pink pepper",
+     "tiara flower"
+    ],
+    "base": [
+     "sandalwood",
+     "red ambrette seed"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "date",
+    "club"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "Bright, juicy citrus under city lights.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-pacific-chill",
+   "name": "Pacific Chill",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "citrus": 75,
+    "green": 70,
+    "fresh": 70,
+    "aromatic": 60,
+    "fruity": 50,
+    "aquatic": 35
+   },
+   "notes": {
+    "top": [
+     "mint",
+     "basil",
+     "black currant",
+     "lemon",
+     "orange"
+    ],
+    "heart": [
+     "carrot seed",
+     "apricot",
+     "fig",
+     "coriander"
+    ],
+    "base": [
+     "ambrette",
+     "vetiver"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "casual",
+    "gym",
+    "outdoor"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": null,
+   "blurb": "A green detox smoothie — mint, basil and juicy citrus.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "louis-vuitton-ombre-nomade",
+   "name": "Ombre Nomade",
+   "house": "Louis Vuitton",
+   "price": "$$$$",
+   "accords": {
+    "oud": 95,
+    "fruity": 60,
+    "rose": 55,
+    "smoky": 60,
+    "incense": 55,
+    "woody": 65
+   },
+   "notes": {
+    "top": [
+     "raspberry",
+     "rose"
+    ],
+    "heart": [
+     "oud",
+     "incense",
+     "birch"
+    ],
+    "base": [
+     "benzoin",
+     "geranium",
+     "saffron",
+     "amberwood"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "formal",
+    "date"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": null,
+   "blurb": "Raspberry-laced smoky oud — dark, rich and expensive.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-club-de-nuit-intense-man",
+   "name": "Club de Nuit Intense Man",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "fruity": 85,
+    "smoky": 85,
+    "woody": 70,
+    "citrus": 60,
+    "musky": 45,
+    "fresh": 40
+   },
+   "notes": {
+    "top": [
+     "lemon",
+     "pineapple",
+     "bergamot",
+     "black currant",
+     "apple"
+    ],
+    "heart": [
+     "birch",
+     "jasmine",
+     "rose"
+    ],
+    "base": [
+     "musk",
+     "ambergris",
+     "patchouli",
+     "vanilla"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date",
+    "casual",
+    "club"
+   ],
+   "longevity": 4,
+   "projection": 5,
+   "inspired_by": "creed-aventus",
+   "blurb": "The legendary Aventus alternative — smokier and louder, at a fraction of the price.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-club-de-nuit-untold",
+   "name": "Club de Nuit Untold",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "amber": 95,
+    "woody": 75,
+    "sweet": 65,
+    "warm spicy": 50,
+    "floral": 35,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "jasmine"
+    ],
+    "heart": [
+     "amberwood",
+     "ambergris"
+    ],
+    "base": [
+     "fir resin",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "formal",
+    "club",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": "maison-francis-kurkdjian-baccarat-rouge-540",
+   "blurb": "A very close Baccarat Rouge 540 alternative.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-club-de-nuit-sillage",
+   "name": "Club de Nuit Sillage",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "fresh": 90,
+    "citrus": 70,
+    "green": 60,
+    "musky": 65,
+    "fruity": 45,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "lemon",
+     "black currant"
+    ],
+    "heart": [
+     "green tea",
+     "ginger",
+     "violet"
+    ],
+    "base": [
+     "musk",
+     "sandalwood",
+     "ambergris"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "gym"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "creed-silver-mountain-water",
+   "blurb": "Silver Mountain Water's cold tea-and-citrus feel, with more punch.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-club-de-nuit-milestone",
+   "name": "Club de Nuit Milestone",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "aquatic": 85,
+    "citrus": 70,
+    "fresh": 70,
+    "fruity": 50,
+    "woody": 40,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "sea notes",
+     "red fruits"
+    ],
+    "heart": [
+     "violet",
+     "sea salt"
+    ],
+    "base": [
+     "sandalwood",
+     "musk",
+     "ambergris"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "outdoor"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": "creed-millesime-imperial",
+   "blurb": "Salty citrus in the Millésime Impérial style.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-club-de-nuit-blue-iconic",
+   "name": "Club de Nuit Blue Iconic",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "citrus": 85,
+    "woody": 75,
+    "aromatic": 60,
+    "fresh spicy": 55,
+    "incense": 40,
+    "amber": 40
+   },
+   "notes": {
+    "top": [
+     "grapefruit",
+     "lemon",
+     "mint",
+     "pink pepper"
+    ],
+    "heart": [
+     "ginger",
+     "jasmine",
+     "nutmeg"
+    ],
+    "base": [
+     "incense",
+     "cedar",
+     "sandalwood",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "formal",
+    "casual"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "chanel-bleu-de-chanel-edp",
+   "blurb": "A budget take on Bleu de Chanel's citrus-incense woods.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "armaf-tres-nuit",
+   "name": "Tres Nuit",
+   "house": "Armaf",
+   "price": "$",
+   "accords": {
+    "green": 90,
+    "fresh": 75,
+    "powdery": 45,
+    "woody": 50,
+    "aromatic": 45
+   },
+   "notes": {
+    "top": [
+     "lemon",
+     "green apple"
+    ],
+    "heart": [
+     "violet",
+     "iris",
+     "lemon verbena"
+    ],
+    "base": [
+     "sandalwood",
+     "ambergris",
+     "musk"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "creed-green-irish-tweed",
+   "blurb": "A long-loved Green Irish Tweed alternative.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "lattafa-khamrah",
+   "name": "Khamrah",
+   "house": "Lattafa",
+   "price": "$",
+   "accords": {
+    "warm spicy": 85,
+    "sweet": 90,
+    "vanilla": 70,
+    "boozy": 55,
+    "fruity": 50,
+    "amber": 50
+   },
+   "notes": {
+    "top": [
+     "cinnamon",
+     "nutmeg",
+     "bergamot"
+    ],
+    "heart": [
+     "dates",
+     "praline",
+     "tuberose",
+     "mahonial"
+    ],
+    "base": [
+     "vanilla",
+     "tonka bean",
+     "amberwood",
+     "myrrh",
+     "benzoin",
+     "akigalawood"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual",
+    "club"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": "kilian-angels-share",
+   "blurb": "Sweeter, date-and-praline take on Angels' Share — huge performance.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "lattafa-asad",
+   "name": "Asad",
+   "house": "Lattafa",
+   "price": "$",
+   "accords": {
+    "warm spicy": 85,
+    "amber": 70,
+    "tobacco": 50,
+    "fruity": 45,
+    "woody": 55,
+    "sweet": 45
+   },
+   "notes": {
+    "top": [
+     "black pepper",
+     "pineapple",
+     "tobacco"
+    ],
+    "heart": [
+     "coffee",
+     "iris",
+     "patchouli"
+    ],
+    "base": [
+     "amber",
+     "dry wood",
+     "benzoin",
+     "labdanum",
+     "vanilla"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "club",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 4,
+   "inspired_by": "dior-sauvage-elixir",
+   "blurb": "Spicy-amber Sauvage Elixir alternative, a little sweeter.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "lattafa-badee-al-oud-oud-for-glory",
+   "name": "Bade'e Al Oud Oud for Glory",
+   "house": "Lattafa",
+   "price": "$",
+   "accords": {
+    "oud": 90,
+    "warm spicy": 70,
+    "lavender": 45,
+    "woody": 65,
+    "earthy": 45,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "nutmeg",
+     "lavender"
+    ],
+    "heart": [
+     "oud",
+     "patchouli"
+    ],
+    "base": [
+     "musk",
+     "oud"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "formal",
+    "date",
+    "club"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": "initio-oud-for-greatness",
+   "blurb": "Oud for Greatness at a tiny price.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "lattafa-fakhar-black",
+   "name": "Fakhar Black",
+   "house": "Lattafa",
+   "price": "$",
+   "accords": {
+    "aromatic": 80,
+    "fruity": 65,
+    "fresh spicy": 55,
+    "amber": 60,
+    "woody": 55,
+    "sweet": 45
+   },
+   "notes": {
+    "top": [
+     "apple",
+     "ginger",
+     "bergamot"
+    ],
+    "heart": [
+     "sage",
+     "juniper",
+     "geranium"
+    ],
+    "base": [
+     "amberwood",
+     "tonka bean",
+     "cedar",
+     "vetiver"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "yves-saint-laurent-y-eau-de-parfum",
+   "blurb": "A close YSL Y EDP alternative.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "afnan-9pm",
+   "name": "9pm",
+   "house": "Afnan",
+   "price": "$",
+   "accords": {
+    "sweet": 90,
+    "vanilla": 75,
+    "fruity": 60,
+    "warm spicy": 55,
+    "lavender": 50,
+    "amber": 50
+   },
+   "notes": {
+    "top": [
+     "apple",
+     "cinnamon",
+     "wild lavender",
+     "bergamot"
+    ],
+    "heart": [
+     "orange blossom",
+     "lily of the valley"
+    ],
+    "base": [
+     "vanilla",
+     "tonka bean",
+     "amber",
+     "patchouli"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "club",
+    "date",
+    "casual"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": "jean-paul-gaultier-ultra-male",
+   "blurb": "Ultra Male's sweet club vibe, often said to last even longer.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "afnan-supremacy-silver",
+   "name": "Supremacy Silver",
+   "house": "Afnan",
+   "price": "$",
+   "accords": {
+    "fruity": 85,
+    "smoky": 60,
+    "woody": 65,
+    "citrus": 60,
+    "musky": 50,
+    "fresh": 45
+   },
+   "notes": {
+    "top": [
+     "black currant",
+     "bergamot",
+     "apple",
+     "pineapple"
+    ],
+    "heart": [
+     "birch",
+     "patchouli",
+     "jasmine"
+    ],
+    "base": [
+     "musk",
+     "oakmoss",
+     "ambergris",
+     "vanilla"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "date"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "creed-aventus",
+   "blurb": "A smoother, fruitier Aventus-style scent.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "al-haramain-laventure",
+   "name": "L'Aventure",
+   "house": "Al Haramain",
+   "price": "$",
+   "accords": {
+    "citrus": 85,
+    "fruity": 70,
+    "woody": 60,
+    "smoky": 40,
+    "fresh": 55,
+    "musky": 40
+   },
+   "notes": {
+    "top": [
+     "lemon",
+     "bergamot",
+     "black currant"
+    ],
+    "heart": [
+     "pineapple",
+     "jasmine",
+     "patchouli"
+    ],
+    "base": [
+     "musk",
+     "ambergris",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "gym"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "creed-aventus",
+   "blurb": "Lemony, brighter spin on the Aventus style.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "al-haramain-amber-oud-gold-edition",
+   "name": "Amber Oud Gold Edition",
+   "house": "Al Haramain",
+   "price": "$$",
+   "accords": {
+    "fruity": 90,
+    "sweet": 75,
+    "citrus": 60,
+    "musky": 60,
+    "vanilla": 55,
+    "amber": 50
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "green notes"
+    ],
+    "heart": [
+     "melon",
+     "pineapple"
+    ],
+    "base": [
+     "amber",
+     "vanilla",
+     "musk",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "club",
+    "date"
+   ],
+   "longevity": 5,
+   "projection": 5,
+   "inspired_by": "xerjoff-erba-pura",
+   "blurb": "A popular Erba Pura alternative — big fruity sweetness.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-philos-pura",
+   "name": "Philos Pura",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "fruity": 90,
+    "citrus": 70,
+    "sweet": 70,
+    "musky": 60,
+    "vanilla": 50,
+    "amber": 40
+   },
+   "notes": {
+    "top": [
+     "orange",
+     "lemon",
+     "bergamot"
+    ],
+    "heart": [
+     "fruits"
+    ],
+    "base": [
+     "white musk",
+     "vanilla",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "club",
+    "date"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "xerjoff-erba-pura",
+   "blurb": "Budget Erba Pura alternative.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-kismet-angel",
+   "name": "Kismet Angel",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "boozy": 80,
+    "warm spicy": 75,
+    "sweet": 75,
+    "vanilla": 60,
+    "gourmand": 55,
+    "woody": 40
+   },
+   "notes": {
+    "top": [
+     "cognac",
+     "cinnamon"
+    ],
+    "heart": [
+     "tonka bean",
+     "oak"
+    ],
+    "base": [
+     "praline",
+     "vanilla",
+     "sandalwood"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "kilian-angels-share",
+   "blurb": "Angels' Share alternative, closer to the original than Khamrah.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-tobacco-touch",
+   "name": "Tobacco Touch",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "tobacco": 90,
+    "vanilla": 80,
+    "warm spicy": 65,
+    "sweet": 60,
+    "fruity": 35,
+    "woody": 35
+   },
+   "notes": {
+    "top": [
+     "tobacco leaf",
+     "spices"
+    ],
+    "heart": [
+     "vanilla",
+     "cacao",
+     "tonka bean"
+    ],
+    "base": [
+     "dried fruits",
+     "woody notes"
+    ]
+   },
+   "seasons": [
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual"
+   ],
+   "longevity": 4,
+   "projection": 3,
+   "inspired_by": "tom-ford-tobacco-vanille",
+   "blurb": "Tobacco Vanille alternative for a fraction of the price.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-salvo",
+   "name": "Salvo",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "fresh spicy": 90,
+    "aromatic": 70,
+    "citrus": 60,
+    "amber": 55,
+    "woody": 45,
+    "lavender": 35
+   },
+   "notes": {
+    "top": [
+     "bergamot",
+     "pepper"
+    ],
+    "heart": [
+     "lavender",
+     "Sichuan pepper",
+     "geranium"
+    ],
+    "base": [
+     "ambroxan",
+     "cedar",
+     "labdanum"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "summer",
+    "fall"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "casual",
+    "gym"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "dior-sauvage",
+   "blurb": "Inexpensive Sauvage alternative.",
+   "gender": "masculine",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-woody-oud",
+   "name": "Woody Oud",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "woody": 90,
+    "oud": 70,
+    "warm spicy": 50,
+    "amber": 40,
+    "smoky": 35
+   },
+   "notes": {
+    "top": [
+     "rosewood",
+     "cardamom",
+     "pepper"
+    ],
+    "heart": [
+     "oud",
+     "sandalwood",
+     "vetiver"
+    ],
+    "base": [
+     "tonka bean",
+     "amber"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "office",
+    "date"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "tom-ford-oud-wood",
+   "blurb": "Oud Wood-style smooth woods for very little.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "maison-alhambra-jean-lowe-ombre",
+   "name": "Jean Lowe Ombre",
+   "house": "Maison Alhambra",
+   "price": "$",
+   "accords": {
+    "leather": 90,
+    "woody": 45,
+    "earthy": 40,
+    "warm spicy": 35,
+    "animalic": 35
+   },
+   "notes": {
+    "top": [
+     "cardamom"
+    ],
+    "heart": [
+     "leather",
+     "jasmine"
+    ],
+    "base": [
+     "amber",
+     "moss",
+     "patchouli"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "date"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "tom-ford-ombre-leather",
+   "blurb": "Ombré Leather alternative.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "fragrance-world-barakkat-rouge-540",
+   "name": "Barakkat Rouge 540",
+   "house": "Fragrance World",
+   "price": "$",
+   "accords": {
+    "amber": 90,
+    "woody": 70,
+    "sweet": 65,
+    "warm spicy": 45,
+    "floral": 35
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "jasmine"
+    ],
+    "heart": [
+     "amberwood",
+     "ambergris"
+    ],
+    "base": [
+     "fir resin",
+     "cedar"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "date",
+    "casual",
+    "club"
+   ],
+   "longevity": 4,
+   "projection": 4,
+   "inspired_by": "maison-francis-kurkdjian-baccarat-rouge-540",
+   "blurb": "Another well-known BR540 alternative.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "dossier-ambery-saffron",
+   "name": "Ambery Saffron",
+   "house": "Dossier",
+   "price": "$",
+   "accords": {
+    "amber": 90,
+    "woody": 70,
+    "sweet": 60,
+    "warm spicy": 45
+   },
+   "notes": {
+    "top": [
+     "saffron",
+     "jasmine"
+    ],
+    "heart": [
+     "amberwood",
+     "ambergris"
+    ],
+    "base": [
+     "cedar",
+     "fir resin"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day",
+    "night"
+   ],
+   "occasions": [
+    "casual",
+    "date"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "maison-francis-kurkdjian-baccarat-rouge-540",
+   "blurb": "Dossier's BR540-inspired scent — easy to order online.",
+   "gender": "unisex",
+   "source": "curated"
+  },
+  {
+   "id": "dossier-woody-sandalwood",
+   "name": "Woody Sandalwood",
+   "house": "Dossier",
+   "price": "$",
+   "accords": {
+    "woody": 90,
+    "leather": 50,
+    "powdery": 40,
+    "warm spicy": 40,
+    "earthy": 35
+   },
+   "notes": {
+    "top": [
+     "cardamom",
+     "violet"
+    ],
+    "heart": [
+     "iris",
+     "papyrus"
+    ],
+    "base": [
+     "sandalwood",
+     "cedar",
+     "leather"
+    ]
+   },
+   "seasons": [
+    "spring",
+    "fall",
+    "winter"
+   ],
+   "time": [
+    "day"
+   ],
+   "occasions": [
+    "office",
+    "casual"
+   ],
+   "longevity": 3,
+   "projection": 3,
+   "inspired_by": "le-labo-santal-33",
+   "blurb": "Dossier's Santal 33-inspired scent.",
+   "gender": "unisex",
+   "source": "curated"
+  }
+ ]
+}

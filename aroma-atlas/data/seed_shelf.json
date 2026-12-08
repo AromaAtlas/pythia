@@ -1,0 +1,148 @@
+{
+ "shelf": [
+  {
+   "uid": "s0",
+   "ref": "kilian-angels-share",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s1",
+   "ref": "viktor-rolf-spicebomb-extreme",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s2",
+   "ref": "xerjoff-casamorati-lira",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s3",
+   "ref": "armaf-club-de-nuit-untold",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s4",
+   "ref": "armaf-club-de-nuit-sillage",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s5",
+   "ref": "armaf-club-de-nuit-milestone",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s6",
+   "ref": "jean-paul-gaultier-ultra-male",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s7",
+   "ref": "jean-paul-gaultier-le-male-elixir",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s8",
+   "ref": "jean-paul-gaultier-le-beau",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s9",
+   "ref": "paco-rabanne-1-million",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s10",
+   "ref": "versace-eros",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s11",
+   "ref": "louis-vuitton-afternoon-swim",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s12",
+   "ref": "louis-vuitton-california-dream",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s13",
+   "ref": "louis-vuitton-city-of-stars",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "s14",
+   "ref": "louis-vuitton-pacific-chill",
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p0",
+   "custom": {
+    "name": "Venom Incarnat",
+    "house": "Stéphane Humbert Lucas 777"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p1",
+   "custom": {
+    "name": "God of Fire",
+    "house": "Stéphane Humbert Lucas 777"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p2",
+   "custom": {
+    "name": "Mortal Skin",
+    "house": "Stéphane Humbert Lucas 777"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p3",
+   "custom": {
+    "name": "Angels' Share Paradis",
+    "house": "Kilian"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p4",
+   "custom": {
+    "name": "Spicebomb Infrared",
+    "house": "Viktor&Rolf"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p5",
+   "custom": {
+    "name": "Odyssey Homme White Edition",
+    "house": "Armaf"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  },
+  {
+   "uid": "p6",
+   "custom": {
+    "name": "Gelati",
+    "house": "Maison Alhambra"
+   },
+   "pending": true,
+   "added": "2026-12-08"
+  }
+ ],
+ "wishlist": [
+  {
+   "uid": "w0",
+   "ref": "tom-ford-tobacco-vanille"
+  }
+ ]
+}
