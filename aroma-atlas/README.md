@@ -5,7 +5,9 @@ the weather and occasion, find dupes (and spot the ones you already own), get la
 a wishlist with shop links.
 
 - `server.py` — the app server (FastAPI)
-- `static/index.html` — the app itself
+- `static/index.html` — the app itself (built from `static/index.template.html` by `tools/build_index.py`,
+  which embeds the traced logo from `tools/logo.json`)
+- `static/*.png`, `manifest.webmanifest` — home-screen icons (fetched by the server on first start)
 - `data/fragrances.json` — curated database (built by `tools/build_db.py`)
 - `data/seed_shelf.json` — the starting shelf on first run
 - `data/extended.json.gz` — ~40,600 fragrances with notes from Parfumo (built by `tools/build_extended.py`)

@@ -4,201 +4,485 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Aroma Atlas</title>
-<meta name="theme-color" content="#231C2B">
+<meta name="theme-color" content="#544C3C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Aroma Atlas">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
+/* ===================================================================== tokens — taken from the logo */
 :root{
-  --bg:#E9E6EC; --surface:#F6F4F8; --raise:#FFFFFF; --ink:#231C2B; --muted:#6E6577; --line:#D6D0DC;
-  --brass:#8E5B2E; --brass-soft:#F1E4D6; --bottle:#2F4A43; --bottle-soft:#DCE7E2; --warn:#9A3B2E;
+  --olive:#544C3C; --gold:#BFAE78;
+  --bg:#F2EBDC; --bg2:#EAE0CB; --card:#FBF7EE; --card2:#F5EEDF; --ink:#352F24; --ink2:#5C5444; --muted:#83796A;
+  --line:#E0D5BE; --line2:#D2C4A6; --gold-ink:#7A6833; --gold-wash:#ECE1C3;
+  --btn:#544C3C; --on-btn:#F6EFDF; --sage:#5F6B45; --sage-wash:#E1E3CF; --warn:#9A4E3A; --warn-wash:#F2DDD4;
+  --amber:#8A5A1E; --amber-wash:#F1E2C6; --shadow:0 1px 2px rgba(53,47,36,.08),0 6px 20px rgba(53,47,36,.07);
+  --glass:rgba(53,47,36,.28); --cap:#BFAE78; --neck:#A8975F;
   --serif:"Cormorant Garamond",Georgia,serif; --sans:"Instrument Sans",system-ui,-apple-system,sans-serif;
-  --r-sm:6px; --r-md:12px; --r-lg:20px;
+  --ease:cubic-bezier(.3,.7,.2,1); --spring:cubic-bezier(.34,1.4,.5,1);
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#17131C; --surface:#211B28; --raise:#2A2332; --ink:#EDE7F2; --muted:#A69CB0; --line:#382F42;
-  --brass:#D39A5B; --brass-soft:#3A2C22; --bottle:#8FB8A9; --bottle-soft:#22332E; --warn:#E08A7A; color-scheme:dark;}}
+  --bg:#2C2820; --bg2:#342F26; --card:#3A342A; --card2:#433C31; --ink:#F1E9D7; --ink2:#D8CEB8; --muted:#AA9F88;
+  --line:#4A4336; --line2:#5B5242; --gold-ink:#D4C389; --gold-wash:#4A4232;
+  --btn:#BFAE78; --on-btn:#2C2820; --sage:#B1BC92; --sage-wash:#394030; --warn:#E39C86; --warn-wash:#4B3229;
+  --amber:#E2B26A; --amber-wash:#4A3B24; --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.25);
+  --glass:rgba(241,233,215,.35); color-scheme:dark;}}
 :root[data-theme="dark"]{
-  --bg:#17131C; --surface:#211B28; --raise:#2A2332; --ink:#EDE7F2; --muted:#A69CB0; --line:#382F42;
-  --brass:#D39A5B; --brass-soft:#3A2C22; --bottle:#8FB8A9; --bottle-soft:#22332E; --warn:#E08A7A; color-scheme:dark;}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+  --bg:#2C2820; --bg2:#342F26; --card:#3A342A; --card2:#433C31; --ink:#F1E9D7; --ink2:#D8CEB8; --muted:#AA9F88;
+  --line:#4A4336; --line2:#5B5242; --gold-ink:#D4C389; --gold-wash:#4A4232;
+  --btn:#BFAE78; --on-btn:#2C2820; --sage:#B1BC92; --sage-wash:#394030; --warn:#E39C86; --warn-wash:#4B3229;
+  --amber:#E2B26A; --amber-wash:#4A3B24; --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.25);
+  --glass:rgba(241,233,215,.35); color-scheme:dark;}
+
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);-webkit-font-smoothing:antialiased;overscroll-behavior-y:none}
+body.booting{background:var(--olive);overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer}
-:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
-.wrap{max-width:720px;margin:0 auto;padding:0 16px calc(96px + env(safe-area-inset-bottom))}
+button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:2px solid var(--gold-ink);outline-offset:2px}
+img{max-width:100%}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
-/* header */
-header.top{display:flex;align-items:flex-end;justify-content:space-between;padding:22px 0 14px;gap:12px}
-.brand{font-family:var(--serif);font-weight:600;font-size:30px;line-height:1;letter-spacing:.01em}
-.brand small{display:block;font:500 12.5px/1.4 var(--sans);color:var(--muted);letter-spacing:0;margin-top:6px}
-.iconbtn{border:1px solid var(--line);background:var(--surface);border-radius:999px;width:40px;height:40px;display:grid;place-items:center}
+/* ===================================================================== splash */
+#splash{position:fixed;inset:0;z-index:200;display:grid;place-items:center;overflow:hidden;cursor:pointer}
+#splash .door{position:absolute;top:0;bottom:0;width:50.4%;background:var(--olive);transition:transform .85s cubic-bezier(.75,0,.22,1)}
+#splash .door.l{left:0;background:radial-gradient(120% 70% at 100% 46%,#5E5544 0%,var(--olive) 55%)}
+#splash .door.r{right:0;background:radial-gradient(120% 70% at 0% 46%,#5E5544 0%,var(--olive) 55%)}
+#splash .seam{position:absolute;left:50%;top:50%;width:2px;height:0;transform:translate(-50%,-50%);background:linear-gradient(transparent,#E9DDB4,transparent);opacity:0;z-index:3}
+#splash svg{position:relative;z-index:2;width:min(80vw,520px);height:auto;overflow:visible;transition:opacity .45s ease,transform .6s var(--ease)}
+#splash .hint{position:absolute;bottom:calc(28px + env(safe-area-inset-bottom));left:0;right:0;text-align:center;color:#BFAE78;opacity:0;font-size:12.5px;letter-spacing:.04em;z-index:3;transition:opacity .4s}
+#splash.wait .hint{opacity:.65}
+#splash.open .door.l{transform:translateX(-101%)}
+#splash.open .door.r{transform:translateX(101%)}
+#splash.open svg{opacity:0;transform:scale(1.14)}
+#splash.open .seam{animation:seam .5s ease-out forwards}
+#splash.gone{display:none}
+@keyframes seam{0%{opacity:0;height:0}40%{opacity:1;height:70%}100%{opacity:0;height:100%}}
+.s-icon{transform-box:fill-box;transform-origin:50% 60%}
+.play .s-grow{animation:sgrow 1.25s var(--ease) both}
+.s-body{fill:#BFAE78;fill-opacity:0;stroke:#BFAE78;stroke-width:9;stroke-dasharray:1;stroke-dashoffset:1}
+.play .s-body{animation:sdraw 1.1s .15s cubic-bezier(.5,0,.3,1) forwards,sfill .5s 1s ease forwards}
+.s-dot{fill:#BFAE78;opacity:0;transform-box:fill-box;transform-origin:center}
+.play .s-dot{animation:sdrop .6s 1.05s var(--spring) forwards}
+.s-letter{fill:#BFAE78;opacity:0;transform-box:fill-box;transform-origin:center}
+.play .s-letter{animation:sletter .7s var(--ease) forwards;animation-delay:calc(.55s + var(--i) * 60ms)}
+.s-glint{opacity:0}
+.play .s-glint{animation:sglint 1.1s 1.75s ease-in-out forwards}
+@keyframes sgrow{from{transform:scale(.55);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes sdraw{to{stroke-dashoffset:0}}
+@keyframes sfill{to{fill-opacity:1;stroke-width:0}}
+@keyframes sdrop{0%{opacity:0;transform:translateY(-120px) scale(.6)}100%{opacity:1;transform:none}}
+@keyframes sletter{from{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.55)}to{opacity:1;transform:none}}
+@keyframes sglint{0%{opacity:0;transform:translateX(-700px)}15%{opacity:1}85%{opacity:1}100%{opacity:0;transform:translateX(700px)}}
+@media (prefers-reduced-motion:reduce){
+  .play .s-grow,.play .s-body,.play .s-dot,.play .s-letter,.play .s-glint{animation:none}
+  .s-body{fill-opacity:1;stroke-width:0}.s-dot,.s-letter{opacity:1}
+  #splash .door,#splash svg{transition:opacity .3s}
+  #splash.open .door.l,#splash.open .door.r{transform:none;opacity:0}
+}
+
+/* ===================================================================== gate (sign in) */
+#gate{position:fixed;inset:0;z-index:60;background:var(--bg);overflow-y:auto;display:none}
+#gate.show{display:block;animation:fadein .35s ease}
+.g-hero{background:var(--olive);border-radius:0 0 32px 32px;padding:calc(28px + env(safe-area-inset-top)) 16px 26px;display:grid;place-items:center}
+.g-hero svg{width:min(72vw,360px);height:auto}
+.g-body{max-width:440px;margin:0 auto;padding:22px 16px 40px}
+.g-body h2{text-align:center}
+.g-body .lede{text-align:center;margin:0 auto 18px}
+.who-grid{display:flex;flex-wrap:wrap;justify-content:center;gap:16px 14px;margin:8px 0 4px}
+.who{display:flex;flex-direction:column;align-items:center;gap:7px;width:78px;background:none;border:0;padding:0;color:var(--ink);font-size:13.5px;font-weight:500}
+.av{width:62px;height:62px;border-radius:50%;background:var(--olive);color:#BFAE78;font:600 27px/1 var(--serif);display:grid;place-items:center;transition:transform .2s var(--spring),box-shadow .2s;box-shadow:0 0 0 0 var(--gold)}
+.who:active .av{transform:scale(.93)}
+.who.new .av{background:var(--card);color:var(--gold-ink);border:1.5px dashed var(--line2);font-family:var(--sans);font-size:28px;font-weight:400}
+.pinwrap{animation:slideup .35s var(--ease)}
+.pinhead{display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:14px}
+.pins{display:flex;gap:12px;justify-content:center;margin:6px 0 20px;min-height:14px}
+.pin{width:13px;height:13px;border-radius:50%;border:1.5px solid var(--gold-ink);transition:background .15s,transform .15s var(--spring)}
+.pin.on{background:var(--gold-ink);transform:scale(1.08)}
+.pins.shake{animation:shake .4s}
+.pad{display:grid;grid-template-columns:repeat(3,74px);gap:14px 22px;justify-content:center;user-select:none}
+.key{height:74px;border-radius:50%;background:var(--card);border:1px solid var(--line);font:500 28px/1 var(--serif);color:var(--ink);transition:transform .12s,background .12s}
+.key:active{transform:scale(.93);background:var(--gold-wash)}
+.key.fn{background:none;border-color:transparent;font:500 14px var(--sans);color:var(--muted)}
+.key.go{background:var(--btn);color:var(--on-btn);border-color:transparent;font-size:24px}
+@keyframes shake{0%,100%{transform:none}20%{transform:translateX(-9px)}40%{transform:translateX(8px)}60%{transform:translateX(-6px)}80%{transform:translateX(4px)}}
+
+/* ===================================================================== app shell */
+#app{opacity:1}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px calc(110px + env(safe-area-inset-bottom))}
+header.top{position:sticky;top:0;z-index:30;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-bottom:1px solid transparent;transition:border-color .2s;padding-top:env(safe-area-inset-top)}
+header.top.scrolled{border-bottom-color:var(--line)}
+header.top .in{max-width:760px;margin:0 auto;height:58px;padding:0 16px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:9px;background:none;border:0;padding:0}
+.brand svg{width:30px;height:28px;color:var(--gold-ink)}
+.brand span{font:600 23px/1 var(--serif);letter-spacing:.01em}
+.me{width:36px;height:36px;border-radius:50%;background:var(--olive);color:#BFAE78;border:0;font:600 17px/1 var(--serif);display:grid;place-items:center}
+
+nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;background:color-mix(in srgb,var(--card) 90%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs .in{max-width:760px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr);align-items:end}
+nav.tabs button{background:none;border:0;padding:9px 2px 9px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11.5px;color:var(--muted);transition:color .2s}
+nav.tabs button svg{width:23px;height:23px;transition:transform .25s var(--spring)}
+nav.tabs button[aria-current="page"]{color:var(--ink);font-weight:600}
+nav.tabs button[aria-current="page"] svg{color:var(--gold-ink);transform:translateY(-1px) scale(1.06)}
+nav.tabs .add{position:relative}
+nav.tabs .add span.fab{width:54px;height:54px;border-radius:50%;background:var(--fab,var(--olive));color:var(--fab-fg,#BFAE78);display:grid;place-items:center;margin-top:-22px;box-shadow:0 6px 18px rgba(84,76,60,.35);transition:transform .2s var(--spring)}
+nav.tabs .add:active span.fab{transform:scale(.92)}
+nav.tabs .add svg{width:26px;height:26px;color:inherit}
+:root[data-theme="dark"]{--fab:#BFAE78;--fab-fg:#2C2820}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--fab:#BFAE78;--fab-fg:#2C2820}}
+
+#view{min-height:60vh}
+.v-enter{animation:venter .32s var(--ease)}
+@keyframes venter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@keyframes slideup{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.v-enter,#gate.show,.pinwrap{animation:none}}
+
+/* ===================================================================== type & atoms */
+h1,h2,h3{font-family:var(--serif);font-weight:600;letter-spacing:.005em;margin:0}
+h1{font-size:34px;line-height:1.08}
+h2{font-size:29px;line-height:1.12;margin:18px 0 4px}
+h3{font-size:21px;line-height:1.2}
+.lede{color:var(--muted);margin:2px 0 14px;max-width:58ch}
+.muted{color:var(--muted)}.small{font-size:13px}.tiny{font-size:12px}
+.sec{margin:26px 0 8px}
+.sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:4px}
+.sec-h .link{font-size:13.5px}
+.sec .sub{color:var(--muted);font-size:13.5px;margin:0 0 10px}
+.link{background:none;border:0;padding:0;color:var(--gold-ink);font-weight:600;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+
+.btn{border:0;background:var(--btn);color:var(--on-btn);padding:12px 18px;border-radius:999px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:8px;transition:transform .15s,opacity .2s,background .2s}
+.btn:active{transform:scale(.97)}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line2)}
+.btn.soft{background:var(--gold-wash);color:var(--gold-ink)}
+.btn.small{padding:8px 14px;font-size:13.5px}
+.btn.block{width:100%}
+.btn:disabled{opacity:.5;cursor:default}
+.btn svg{width:17px;height:17px}
+.chips{display:flex;gap:7px;flex-wrap:wrap}
+.chips.scroll{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:2px 16px 4px}
+.chips.scroll::-webkit-scrollbar{display:none}
+.chip{border:1px solid var(--line2);background:var(--card);padding:7px 13px;border-radius:999px;font-size:13.5px;white-space:nowrap;display:inline-flex;align-items:center;gap:7px;transition:background .18s,color .18s,border-color .18s,transform .15s}
+.chip:active{transform:scale(.96)}
+.chip[aria-pressed="true"]{background:var(--olive);color:#F3EAD3;border-color:var(--olive)}
+:root[data-theme="dark"] .chip[aria-pressed="true"]{background:var(--gold);color:#2C2820;border-color:var(--gold)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .chip[aria-pressed="true"]{background:var(--gold);color:#2C2820;border-color:var(--gold)}}
+.chip .dot{width:9px;height:9px;border-radius:50%}
+.tag{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--muted);white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+.tag.own{background:var(--sage-wash);border-color:transparent;color:var(--sage);font-weight:600}
+.tag.clone{background:var(--gold-wash);border-color:transparent;color:var(--gold-ink);font-weight:600}
+.tag.src{border-style:dashed}
+.meta{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.bb{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:2px 9px 2px 7px;border-radius:999px;white-space:nowrap}
+.bb b{font:700 13px/1 var(--sans)}
+.bb.safe{background:var(--sage-wash);color:var(--sage)}
+.bb.likely{background:var(--gold-wash);color:var(--gold-ink)}
+.bb.sample{background:var(--amber-wash);color:var(--amber)}
+.bb.test{background:var(--warn-wash);color:var(--warn)}
+.price{font:600 16px var(--serif);color:var(--gold-ink)}
+
+.search{position:relative;display:block;flex:1;min-width:0}
+.search input,.search input[type=text]{width:100%;padding:12px 16px 12px 42px;border-radius:999px;border:1px solid var(--line2);background:var(--card);outline:none;transition:border-color .2s,box-shadow .2s}
+.search input:focus{border-color:var(--gold-ink);box-shadow:0 0 0 3px var(--gold-wash)}
+.search svg{position:absolute;left:15px;top:50%;width:17px;height:17px;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.search.big input,.search.big input[type=text]{padding:15px 18px 15px 46px;font-size:16px}
+input[type=text],input[type=number],input[type=password],select,textarea{border:1px solid var(--line2);background:var(--card);border-radius:12px;padding:10px 12px;width:100%;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--gold-ink)}
+label.f{display:block;font-size:13px;color:var(--muted);margin:12px 0 5px}
+.bar{display:flex;gap:8px;align-items:center;margin:10px 0}
+.iconbtn{width:44px;height:44px;flex:none;border-radius:50%;border:1px solid var(--line2);background:var(--card);display:grid;place-items:center;color:var(--ink2)}
 .iconbtn svg{width:19px;height:19px}
+.empty{padding:26px 8px;color:var(--muted);text-align:center}
+.notice{border-radius:16px;padding:12px 14px;margin:12px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--gold-wash);color:var(--ink)}
 
-h2{font-family:var(--serif);font-weight:600;font-size:26px;line-height:1.15;margin:8px 0 4px}
-h3{font-family:var(--serif);font-weight:600;font-size:20px;margin:22px 0 8px}
-.lede{color:var(--muted);margin:0 0 14px;max-width:60ch}
+/* segmented control */
+.seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--bg2);border-radius:14px;padding:3px;margin:14px 0 6px}
+.seg button{position:relative;z-index:1;border:0;background:none;padding:9px 6px;font-weight:600;font-size:14px;color:var(--muted);border-radius:11px;transition:color .2s}
+.seg button[aria-pressed="true"]{color:var(--ink)}
+.seg .pill{position:absolute;top:3px;bottom:3px;left:3px;width:calc((100% - 6px) / var(--n));transform:translateX(calc(100% * var(--i)));
+  background:var(--card);border-radius:11px;box-shadow:0 1px 3px rgba(53,47,36,.14);transition:transform .32s var(--ease)}
 
-/* blotter strip — the signature */
-.blotter{width:14px;border-radius:3px 3px 7px 7px;flex:none;align-self:stretch;min-height:56px;
-  box-shadow:inset 0 0 0 1px rgba(0,0,0,.06)}
-.blotter.big{width:100%;height:84px;min-height:0;border-radius:var(--r-md);position:relative;overflow:hidden}
-.blotter.big::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(255,255,255,.18),transparent 30%)}
-.blotter.pending{background:repeating-linear-gradient(135deg,var(--line) 0 6px,transparent 6px 12px)}
+/* bottles */
+.btl{display:block;flex:none;overflow:visible}
+.btl .gl{fill:none;stroke:var(--glass);stroke-width:1.1}
+.btl .hl{fill:#fff;opacity:.3}
 
 /* rows */
-.list{display:flex;flex-direction:column;border-top:1px solid var(--line)}
-.row{display:flex;gap:14px;padding:12px 2px;border-bottom:1px solid var(--line);background:none;border-left:0;border-right:0;border-top:0;text-align:left;width:100%;align-items:center}
-.row:hover{background:color-mix(in srgb,var(--surface) 70%,transparent)}
+.list{display:flex;flex-direction:column}
+.row{display:flex;gap:13px;align-items:center;padding:11px 4px;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;width:100%;color:inherit;border-radius:0;transition:background .15s}
+.row:active{background:var(--card2)}
 .row .main{flex:1;min-width:0}
-.fname{font-family:var(--serif);font-weight:600;font-size:20px;line-height:1.15}
+.fname{font:600 19px/1.15 var(--serif);display:block}
 .fhouse{color:var(--muted);font-size:13px}
-.meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.tag{font-size:12px;padding:2px 8px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
-.tag.own{background:var(--bottle-soft);border-color:transparent;color:var(--bottle);font-weight:600}
-.tag.clone{background:var(--brass-soft);border-color:transparent;color:var(--brass);font-weight:600}
-.tag.ai{border-style:dashed}
-.price{font-family:var(--serif);font-weight:600;color:var(--brass);font-size:17px;flex:none}
-.seasons{display:flex;gap:3px;flex:none}
-.sdot{width:9px;height:9px;border-radius:50%;background:var(--line)}
-.sdot.on.spring{background:#8DBF6A}.sdot.on.summer{background:#E9B93A}.sdot.on.fall{background:#C2672F}.sdot.on.winter{background:#6F8FB8}
+.row .side{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}
 
-/* controls */
-.bar{display:flex;gap:8px;align-items:center;margin:10px 0 12px;flex-wrap:wrap}
-.search{flex:1;min-width:180px;position:relative}
-.search input[type=text]{width:100%;padding:11px 14px 11px 38px;border-radius:999px;border:1px solid var(--line);background:var(--raise)}
-.search svg{pointer-events:none;z-index:1;position:absolute;left:13px;top:50%;width:16px;height:16px;transform:translateY(-50%);color:var(--muted)}
-.chips{display:flex;gap:6px;flex-wrap:wrap}
-.chip{border:1px solid var(--line);background:var(--surface);padding:6px 12px;border-radius:999px;font-size:13.5px}
-.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.btn{border:0;background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:999px;font-weight:600}
-.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
-.btn.brass{background:var(--brass);color:#fff}
-.btn.small{padding:7px 13px;font-size:13.5px}
-.btn:disabled{opacity:.5;cursor:default}
-.link{background:none;border:0;padding:0;color:var(--brass);font-weight:600;text-decoration:underline;text-underline-offset:3px}
-select,input[type=text],input[type=number],input[type=password],textarea{border:1px solid var(--line);background:var(--raise);border-radius:var(--r-sm);padding:9px 11px;width:100%}
-label.f{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+/* cards in rails */
+.rail{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;margin:0 -16px;padding:4px 16px 10px;scroll-padding:0 16px}
+.rail::-webkit-scrollbar{display:none}
+.pcard{flex:0 0 152px;scroll-snap-align:start;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:10px 10px 12px;text-align:left;color:inherit;display:flex;flex-direction:column;gap:6px;transition:transform .18s var(--spring),box-shadow .2s}
+.pcard:active{transform:scale(.97)}
+.pcard .plate{height:104px;border-radius:13px;display:grid;place-items:center;background:var(--bg2);position:relative;overflow:hidden}
+.pcard .plate img{max-height:92px;object-fit:contain;mix-blend-mode:multiply}
+.pcard .nm{font:600 17px/1.12 var(--serif);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:38px}
+.pcard .hs{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcard .meta{margin-top:auto}
+.pcard .why{font-size:11.5px;color:var(--muted);line-height:1.35}
+.skel{background:linear-gradient(100deg,var(--bg2) 30%,var(--card2) 50%,var(--bg2) 70%);background-size:300% 100%;animation:shimmer 1.3s linear infinite;border-radius:18px}
+.skel.card{flex:0 0 152px;height:214px}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:0 0}}
 
-.notice{border:1px solid var(--line);background:var(--surface);border-radius:var(--r-md);padding:12px 14px;margin:10px 0;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.notice.brass{background:var(--brass-soft);border-color:transparent}
-.empty{padding:28px 6px;color:var(--muted)}
+/* grid */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}
+.grid .pcard{flex:none}
 
-/* today */
-.weather{display:flex;align-items:baseline;gap:14px;margin:4px 0 2px}
-.weather .deg{font-family:var(--serif);font-size:56px;font-weight:600;line-height:1}
-.weather .cond{color:var(--muted)}
-.pick{display:flex;gap:14px;padding:16px 0;border-bottom:1px solid var(--line)}
-.pick .rank{font-family:var(--serif);font-size:22px;color:var(--muted);width:18px;flex:none}
-.why{margin:6px 0 0;padding:0;list-style:none;font-size:13.5px;color:var(--muted)}
-.why li::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--bottle);margin:0 8px 2px 0}
+/* home hero */
+.hero{margin:6px -16px 0;padding:22px 20px 20px;background:var(--olive);color:#EFE6D0;border-radius:0 0 28px 28px;position:relative;overflow:hidden}
+.hero .hi{font:600 30px/1.1 var(--serif);color:#F4ECD8}
+.hero .wx{color:#CFC2A0;font-size:13.5px;margin-top:4px}
+.hero .pick{display:flex;gap:14px;align-items:center;margin-top:16px;background:rgba(255,248,230,.06);border:1px solid rgba(191,174,120,.28);border-radius:18px;padding:12px;color:inherit;width:100%;text-align:left}
+.hero .pick .lbl{font-size:12px;color:#BFAE78}
+.hero .pick .nm{font:600 22px/1.1 var(--serif);color:#F7EFDC}
+.hero .pick .hs{font-size:13px;color:#CFC2A0}
+.hero .pick .rs{font-size:12.5px;color:#D9CDAE;margin-top:3px}
+.hero .acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.hero .btn{background:#BFAE78;color:#2E2920}
+.hero .btn.ghost{background:transparent;color:#E8DDC0;border-color:rgba(191,174,120,.45)}
+.hero .lotus-bg{position:absolute;right:-36px;bottom:-30px;width:200px;opacity:.09;color:#BFAE78;pointer-events:none}
+
+/* taste */
+.taste{display:grid;gap:9px}
+.tbar{display:grid;grid-template-columns:92px 1fr 34px;gap:10px;align-items:center;background:none;border:0;padding:0;text-align:left;font-size:13.5px;color:inherit}
+.tbar .tr{height:10px;border-radius:9px;background:var(--bg2);overflow:hidden}
+.tbar .tr i{display:block;height:100%;border-radius:9px;transform-origin:left;animation:grow .7s var(--ease) both}
+.tbar .n{color:var(--muted);font-size:12px;text-align:right}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.cov{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:12px}
+.cv{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:13px}
+.cv .ring{width:26px;height:26px;flex:none}
+.cv.gap{border-style:dashed;background:transparent}
+.cv b{font-weight:600;display:block;line-height:1.2}
+.cv span{color:var(--muted);font-size:11.5px}
+
+/* wear */
+.wx-row{display:flex;align-items:center;gap:14px;margin:8px 0 4px}
+.wx-row .deg{font:600 52px/1 var(--serif)}
+.wx-row .cond{color:var(--muted);font-size:13.5px}
+.toppick{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:16px;margin-top:14px;display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:center}
+.toppick .nm{font:600 26px/1.08 var(--serif)}
+.why{margin:8px 0 0;padding:0;list-style:none;font-size:13.5px;color:var(--ink2)}
+.why li{display:flex;gap:8px;align-items:baseline;margin:2px 0}
+.why li::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--sage);transform:translateY(-1px)}
 .why li.minus::before{background:var(--warn)}
-
-/* layering */
-.pair{display:grid;grid-template-columns:14px 14px 1fr auto;gap:0 6px;padding:14px 0;border-bottom:1px solid var(--line);align-items:stretch}
-.pair .main{padding-left:8px}
-.score{font-family:var(--serif);font-weight:600;font-size:22px;color:var(--bottle);align-self:center}
-.how{font-size:13.5px;margin-top:6px}
+.done-pop{animation:pop .45s var(--spring)}
+@keyframes pop{0%{transform:scale(1)}40%{transform:scale(1.12)}100%{transform:scale(1)}}
+.pair{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:14px 2px;border-bottom:1px solid var(--line)}
+.duo{position:relative;width:62px;height:56px}
+.duo .btl{position:absolute;bottom:0}
+.duo .btl:first-child{left:0}.duo .btl:last-child{left:24px}
+.ringscore{width:46px;height:46px;position:relative;display:grid;place-items:center;font:600 16px var(--serif)}
+.ringscore svg{position:absolute;inset:0}
+.pickrail .pcard[aria-pressed="true"]{border-color:var(--gold-ink);box-shadow:0 0 0 2px var(--gold-wash)}
+.logday{margin:14px 0 4px;font-size:12.5px;color:var(--muted);font-weight:600}
+.statbars{display:grid;gap:8px;margin-top:8px}
 
 /* sheet */
-.scrim{position:fixed;inset:0;background:rgba(20,14,26,.45);z-index:40;opacity:0;pointer-events:none;transition:opacity .2s}
+.scrim{position:fixed;inset:0;background:rgba(36,31,23,.42);z-index:70;opacity:0;pointer-events:none;transition:opacity .3s}
 .scrim.open{opacity:1;pointer-events:auto}
-.sheet{position:fixed;left:0;right:0;bottom:0;z-index:50;max-height:92vh;overflow:auto;background:var(--bg);
-  border-radius:var(--r-lg) var(--r-lg) 0 0;transform:translateY(100%);transition:transform .26s cubic-bezier(.2,.8,.2,1);
-  padding:10px 16px calc(28px + env(safe-area-inset-bottom))}
-.sheet.open{transform:none}
-.sheet .inner{max-width:680px;margin:0 auto}
-.grab{width:42px;height:5px;border-radius:9px;background:var(--line);margin:4px auto 12px}
-.sheet-close{float:right}
-@media (prefers-reduced-motion:reduce){.sheet,.scrim{transition:none}}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:80;max-height:94vh;overflow:auto;background:var(--bg);border-radius:26px 26px 0 0;
+  transform:translateY(calc(100% + 60px));visibility:hidden;transition:transform .42s cubic-bezier(.2,.9,.25,1),visibility 0s .42s;padding:0 16px calc(24px + env(safe-area-inset-bottom));box-shadow:0 -10px 40px rgba(36,31,23,.18);overscroll-behavior:contain}
+.sheet.open{transform:none;visibility:visible;transition:transform .42s cubic-bezier(.2,.9,.25,1),visibility 0s}
+.sheet.dragging{transition:none}
+.sheet .inner{max-width:700px;margin:0 auto}
+.grabzone{position:sticky;top:0;z-index:5;padding:10px 0 6px;background:linear-gradient(var(--bg) 70%,transparent);display:flex;justify-content:center;touch-action:none;cursor:grab}
+.grab{width:44px;height:5px;border-radius:9px;background:var(--line2)}
+.sheet-x{position:absolute;right:0;top:6px;width:34px;height:34px;border-radius:50%;border:0;background:var(--bg2);color:var(--ink2);display:grid;place-items:center}
+.sheet-x svg{width:16px;height:16px}
+.sticky-acts{position:sticky;bottom:calc(-24px - env(safe-area-inset-bottom));margin:18px -16px 0;padding:12px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 26%);display:flex;gap:8px;flex-wrap:wrap}
+.sticky-acts .btn{flex:1;min-width:130px}
+#app .wrap,#app header.top .in{transition:transform .42s cubic-bezier(.2,.9,.25,1),opacity .3s}
+body.sheet-open #app .wrap{transform:scale(.965);opacity:.85}
+@media (prefers-reduced-motion:reduce){body.sheet-open #app .wrap{transform:none}.sheet,.scrim{transition-duration:.01s}}
 
-.acc{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;align-items:center;font-size:13.5px;margin:6px 0}
-.acc .bar2{height:10px;border-radius:9px}
-.pyr{display:grid;gap:10px;margin:8px 0}
-.pyr div{display:grid;grid-template-columns:62px 1fr;gap:10px}
-.pyr b{font-weight:600;font-size:13px;color:var(--muted)}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:12px 0}
-.fact{background:var(--surface);border-radius:var(--r-sm);padding:9px 11px}
-.fact span{display:block;font-size:12px;color:var(--muted)}
-.dots{letter-spacing:2px;color:var(--brass)}
-.shops{display:flex;flex-wrap:wrap;gap:6px}
-.shops a{font-size:13.5px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);color:var(--ink);text-decoration:none;background:var(--surface)}
-.actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 4px}
-.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* detail */
+.dhero{border-radius:24px;height:220px;display:grid;place-items:center;position:relative;overflow:hidden;background:var(--bg2);margin-top:2px}
+.dhero .glow{position:absolute;inset:-20%;background:radial-gradient(closest-side,var(--accent),transparent);opacity:.55;filter:blur(6px)}
+.dhero img{position:relative;max-height:190px;object-fit:contain;mix-blend-mode:multiply}
+.dhero .btl{position:relative}
+.dtitle{margin-top:16px}
+.dtitle h1{font-size:33px}
+.dtitle .sub{display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin-top:4px;color:var(--muted)}
+.bbcard{display:grid;grid-template-columns:auto 1fr;gap:16px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:16px;margin-top:16px}
+.bbnum{width:84px;height:84px;position:relative;display:grid;place-items:center}
+.bbnum svg{position:absolute;inset:0}
+.bbnum b{font:700 30px/1 var(--serif)}
+.bbnum small{display:block;font-size:10.5px;color:var(--muted);text-align:center;margin-top:2px}
+.bbcard .lbl{font:600 20px/1.15 var(--serif)}
+.bbcard .foryou{font-size:13px;color:var(--muted);margin-top:2px}
+.reasons{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;grid-column:1/-1}
+.reasons span{font-size:12.5px;padding:4px 10px;border-radius:999px;background:var(--bg2);color:var(--ink2)}
+.reasons span.p{background:var(--sage-wash);color:var(--sage)}
+.reasons span.m{background:var(--warn-wash);color:var(--warn)}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.fact{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:11px 13px;font-size:13.5px}
+.fact .k{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.seasonset{display:flex;gap:10px}
+.seasonset span{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);opacity:.35}
+.seasonset span.on{opacity:1;color:var(--ink)}
+.seasonset svg{width:22px;height:22px}
+.meter{display:flex;gap:4px;margin-top:2px}
+.meter i{flex:1;height:7px;border-radius:5px;background:var(--bg2)}
+.meter i.on{background:var(--gold-ink)}
+.acc{display:grid;grid-template-columns:92px 1fr;gap:8px 10px;align-items:center;font-size:13.5px;margin:7px 0}
+.acc .tr{height:10px;border-radius:9px;background:var(--bg2);overflow:hidden}
+.acc .tr i{display:block;height:100%;border-radius:9px;transform-origin:left;animation:grow .6s var(--ease) both}
+.pyr{display:grid;gap:12px;margin-top:6px}
+.pyr .lvl b{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:6px}
+.stars{display:flex;gap:4px}
+.stars button{background:none;border:0;padding:2px;color:var(--line2);transition:transform .2s var(--spring),color .15s}
+.stars button.on{color:var(--gold-ink)}
+.stars button:active{transform:scale(1.25)}
+.stars svg{width:28px;height:28px}
+.mybottle{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px 16px;margin-top:14px}
+.counters{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+.counter{flex:1;min-width:120px;border:1px solid var(--line);border-radius:14px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--card2)}
+.counter b{font:600 24px/1 var(--serif)}
+.counter .k{font-size:12px;color:var(--muted)}
+.shops{display:flex;flex-wrap:wrap;gap:7px}
+.shops a{font-size:13.5px;padding:7px 13px;border-radius:999px;border:1px solid var(--line2);color:var(--ink);text-decoration:none;background:var(--card)}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.sugg{border:1px solid var(--line);background:var(--card);border-radius:16px;margin-top:8px;overflow:hidden}
+.sugg .row{padding:9px 12px}
+.sugg .row:last-child{border-bottom:0}
 
-/* nav */
-nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:color-mix(in srgb,var(--bg) 88%,transparent);
-  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav.tabs .in{max-width:720px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr)}
-nav.tabs button{background:none;border:0;padding:9px 2px 10px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11.5px;color:var(--muted)}
-nav.tabs button svg{width:22px;height:22px}
-nav.tabs button[aria-current="page"]{color:var(--ink);font-weight:600}
-nav.tabs button[aria-current="page"] svg{color:var(--brass)}
-
-.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--bg);
-  padding:10px 16px;border-radius:999px;font-size:14px;opacity:0;transition:.2s;z-index:60;pointer-events:none;max-width:90vw}
+/* toast */
+.toast{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(16px);background:var(--olive);color:#F2E9D3;
+  padding:11px 18px;border-radius:999px;font-size:14px;opacity:0;transition:opacity .25s,transform .3s var(--spring);z-index:120;pointer-events:none;max-width:90vw;box-shadow:var(--shadow)}
 .toast.show{opacity:1;transform:translateX(-50%)}
-.sugg{border:1px solid var(--line);background:var(--raise);border-radius:var(--r-md);margin-top:6px;overflow:hidden}
-.sugg button{display:flex;gap:10px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:9px 12px;align-items:center}
-.sugg button:last-child{border-bottom:0}
-.sugg .blotter{min-height:30px;width:8px}
-.muted{color:var(--muted)}
-.small{font-size:13px}
-.split{display:flex;justify-content:space-between;align-items:center;gap:10px}
-hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+.settings-group{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:4px 14px;margin:10px 0}
+.settings-group .srow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.settings-group .srow:last-child{border-bottom:0}
+.switch{position:relative;width:48px;height:28px;flex:none}
+.switch input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer;z-index:1}
+.switch span{position:absolute;inset:0;border-radius:99px;background:var(--line2);transition:background .2s}
+.switch span::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .25s var(--spring);box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.switch input:checked+span{background:var(--sage)}
+.switch input:checked+span::after{transform:translateX(20px)}
+@media (min-width:640px){.hero{margin:6px 0 0;border-radius:28px}}
 </style>
 </head>
-<body>
-<div class="wrap">
-  <header class="top">
-    <div class="brand">Aroma Atlas<small id="subtitle">Your fragrance wardrobe</small></div>
-    <button class="iconbtn" id="openSettings" aria-label="Settings">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-    </button>
-  </header>
-  <main id="view"></main>
+<body class="booting">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="lotus" viewBox="0 0 1 1"></symbol></defs></svg>
+
+<div id="splash" role="img" aria-label="Aroma Atlas">
+  <div class="door l"></div><div class="door r"></div><div class="seam"></div>
+  <div class="hint">Tap to skip</div>
 </div>
 
-<nav class="tabs" aria-label="Sections"><div class="in">
-  <button data-tab="shelf"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 3h6v3H9zM8 6h8l1 3v11a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V9z"/><path d="M7 13h10"/></svg>Shelf</button>
-  <button data-tab="today"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>Wear today</button>
-  <button data-tab="dupes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="7" width="8" height="14" rx="1.5"/><rect x="13" y="7" width="8" height="14" rx="1.5"/><path d="M5.5 7V4h3v3M15.5 7V4h3v3"/></svg>Dupes</button>
-  <button data-tab="layer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 2 8l10 5 10-5z"/><path d="m2 13 10 5 10-5"/></svg>Layering</button>
-  <button data-tab="wish"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>Wishlist</button>
-</div></nav>
+<div id="gate" aria-live="polite"></div>
+
+<div id="app" hidden>
+  <header class="top"><div class="in">
+    <button class="brand" id="brandBtn" aria-label="Aroma Atlas — For You"><svg aria-hidden="true"><use href="#lotus"/></svg><span>Aroma Atlas</span></button>
+    <button class="me" id="meBtn" aria-label="Settings and profile">A</button>
+  </div></header>
+  <div class="wrap"><main id="view"></main></div>
+  <nav class="tabs" aria-label="Sections"><div class="in">
+    <button data-tab="home"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c2.6 3 3.6 6 3.6 8.4A3.6 3.6 0 0 1 12 15a3.6 3.6 0 0 1-3.6-3.6C8.4 9 9.4 6 12 3z"/><path d="M3.5 9.5c3.2.2 6 1.8 7.2 5M20.5 9.5c-3.2.2-6 1.8-7.2 5"/><path d="M5 19.5h14"/></svg>For You</button>
+    <button data-tab="shelf"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M9.5 3h5v3h-5zM8 6h8l1.2 3v10.5a1.5 1.5 0 0 1-1.5 1.5H8.3a1.5 1.5 0 0 1-1.5-1.5V9z"/><path d="M6.8 13.5h10.4"/></svg>Shelf</button>
+    <button class="add" id="fab" aria-label="Add a bottle"><span class="fab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span></button>
+    <button data-tab="wear"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>Wear</button>
+    <button data-tab="discover"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>Discover</button>
+  </div></nav>
+</div>
 
 <div class="scrim" id="scrim"></div>
-<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Details"><div class="inner" id="sheetBody"></div></section>
+<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="Details"><div class="grabzone" id="grab"><div class="grab"></div></div><div class="inner" id="sheetBody"></div></section>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 "use strict";
-/* ------------------------------------------------------------ data & helpers */
-const ACCORD_COLORS={citrus:"#E8C547",fresh:"#9FD3C7",aquatic:"#4A90B8",green:"#6FA35A",aromatic:"#7C9C7A",lavender:"#9C8AC9",tea:"#A89A62",
- fruity:"#E0705A",tropical:"#F2A541",coconut:"#E6DCC4",cherry:"#A3243B",sweet:"#E8A0B4",vanilla:"#E5CF96",caramel:"#C68B4E",honey:"#D9A43A",
- almond:"#D8C3A0",gourmand:"#9C6B4A",boozy:"#8A3B2E","warm spicy":"#B5502E","fresh spicy":"#C9A06A",amber:"#C9822B",balsamic:"#8E5E3A",
- woody:"#7A5A3C",oud:"#4A3328",smoky:"#6B6670",incense:"#8C8577",leather:"#5C3A2A",tobacco:"#7E5631",earthy:"#6A5D45",floral:"#E7A4C4",
- rose:"#C9506E",iris:"#8D86B8",powdery:"#D9C8D6",musky:"#CBC1CB",animalic:"#6E4B3A",metallic:"#A7AEB5",ozonic:"#B9D7E6"};
+/* =================================================================== logo (traced from the Aroma Atlas artwork) */
+const LOGO={"icon":{"viewBox":[171.5,81.1,920.2,862.1],"body":"M562.0,921.9C434.5,916.8 324.2,899.6 270.2,876.2C191.5,842.2 240.7,802.2 390.0,779.1C400.6,777.4 409.4,775.9 409.6,775.8C409.7,775.6 405.7,772.9 400.6,769.7C389.3,762.8 369.6,748.3 357.6,738.1C279.0,671.6 227.0,572.6 213.0,463.0C211.1,447.6 208.2,388.5 209.4,387.3C210.2,386.5 256.5,389.9 274.0,392.1C326.8,398.6 377.9,414.2 422.9,437.6C430.8,441.7 437.3,445.0 437.5,444.8C437.6,444.6 440.4,437.8 443.5,429.5C472.5,354.0 528.6,254.9 594.1,163.4C615.0,134.3 639.4,101.1 640.0,101.1C640.6,101.1 663.2,131.8 684.9,162.0C751.7,255.1 807.3,353.3 836.6,429.9C839.8,438.2 842.7,445.0 843.2,445.0C843.6,445.0 846.3,443.6 849.1,441.9C864.5,432.9 891.7,420.9 915.5,412.7C946.2,402.2 980.0,394.8 1014.0,391.1C1027.5,389.6 1070.1,386.8 1070.7,387.3C1071.8,388.5 1068.9,447.8 1067.0,463.0C1055.7,552.2 1018.8,635.3 962.0,699.5C938.2,726.4 908.5,751.6 878.6,770.4C873.6,773.5 870.0,776.0 870.6,776.0C871.1,776.0 881.2,777.6 893.0,779.4C991.7,795.3 1046.9,818.0 1047.0,842.9C1047.0,858.6 1021.7,874.7 976.3,888.0C916.4,905.6 822.1,917.8 713.5,922.0C683.7,923.1 592.4,923.1 562.0,921.9ZM595.8,762.0C597.9,762.0 598.1,761.7 597.5,758.8C597.1,757.0 594.4,748.3 591.5,739.5C571.7,679.0 541.3,624.1 502.8,579.3C492.4,567.2 474.7,549.0 473.3,549.0C471.4,549.0 468.1,580.2 468.0,598.1C467.9,673.5 502.4,724.7 575.9,758.2C584.2,762.0 587.3,762.9 590.0,762.5C591.9,762.2 594.5,762.0 595.8,762.0ZM709.5,755.6C745.6,738.3 771.1,717.2 788.2,690.4C803.9,665.9 812.0,634.2 812.0,597.6C812.0,580.2 808.8,549.0 807.0,549.0C805.6,549.0 782.2,573.4 773.4,584.0C740.1,624.0 714.3,669.0 695.0,721.0C690.1,734.0 682.0,759.3 682.0,761.3C682.0,762.1 688.8,762.8 692.7,762.4C694.5,762.3 702.1,759.2 709.5,755.6ZM434.9,714.8C422.2,692.0 413.7,666.8 409.4,639.0C406.8,622.5 406.7,576.2 409.3,557.0C410.9,544.9 417.2,511.2 418.5,507.8C419.0,506.4 408.1,499.6 391.0,490.8C360.0,474.9 324.9,463.1 289.3,456.5C281.9,455.1 275.4,454.0 274.9,454.0C273.7,454.0 274.2,457.7 277.6,477.0C294.6,571.6 343.0,653.0 413.1,704.8C421.1,710.7 437.9,722.0 438.7,722.0C438.8,722.0 437.1,718.7 434.9,714.8ZM857.8,711.2C882.7,694.1 912.2,666.3 930.0,643.2C969.3,592.4 995.8,527.4 1005.5,458.8C1006.2,453.1 1007.1,453.3 992.4,456.0C966.9,460.7 944.9,466.9 921.0,476.3C896.3,485.9 860.4,505.0 861.5,507.8C862.7,510.9 869.0,544.5 870.5,556.0C872.8,572.7 873.6,610.4 872.0,625.6C868.4,660.9 859.1,690.8 843.5,717.5L840.6,722.4L844.5,720.0C846.7,718.7 852.7,714.8 857.8,711.2ZM645.4,679.2C652.9,660.8 671.0,625.0 681.3,607.8C711.9,556.9 743.1,520.6 789.9,481.4C790.1,481.2 788.3,475.8 786.0,469.3C760.4,398.0 717.2,317.6 656.6,228.8C641.6,206.8 640.4,205.3 638.9,206.8C636.4,209.4 612.4,244.6 599.1,265.2C558.4,328.5 523.7,393.5 503.1,445.3C496.9,461.0 489.7,481.0 490.1,481.4C539.4,522.3 574.2,564.2 606.4,621.3C615.4,637.2 627.5,662.2 634.5,679.2C637.2,685.7 639.7,691.0 640.0,691.0C640.3,691.0 642.7,685.7 645.4,679.2Z","dot":"M626.2,510.6C611.5,507.0 597.0,496.0 589.6,482.8C571.5,450.4 587.9,409.8 623.5,398.8C638.3,394.2 655.9,396.4 669.9,404.7C686.6,414.6 698.0,434.9 698.0,454.4C697.9,480.4 678.9,504.6 653.9,510.5C646.2,512.3 633.5,512.3 626.2,510.6Z"},"full":{"viewBox":[150,250,990,610],"iconTransform":[335.27,389.44,0.48299],"letters":[{"d":"M274.5,781.3C272.8,774.4 269.1,771.9 253.5,767.2C248.0,765.6 233.8,761.2 221.9,757.6C210.0,754.0 198.9,751.0 197.2,751.0C193.7,751.0 191.3,753.0 190.4,756.6C190.0,758.2 189.2,759.0 188.1,758.8C186.7,758.5 186.5,756.5 186.2,745.0L185.9,731.5L200.7,725.8C264.3,701.4 264.6,701.2 269.9,695.9C272.0,693.7 273.9,692.0 274.2,692.0C275.0,692.0 275.9,703.0 276.2,716.5C276.4,726.9 276.2,728.5 274.8,728.8C273.8,729.0 272.9,728.0 272.2,726.1C270.3,720.8 268.0,720.5 257.7,724.0C252.6,725.6 248.0,727.4 247.3,727.8C246.4,728.3 246.3,732.6 246.7,743.7L247.3,758.8L253.9,760.6C261.4,762.6 269.5,762.9 272.9,761.1C277.4,758.7 278.0,760.0 278.0,771.9C278.0,780.3 277.7,782.9 276.6,783.3C275.7,783.7 275.0,783.0 274.5,781.3ZM242.0,751.8C242.0,748.9 241.7,742.9 241.4,738.4L240.7,730.3L222.6,737.2C212.7,741.0 203.8,744.3 203.0,744.6C201.9,745.1 237.1,756.4 241.2,756.9C241.7,757.0 242.0,754.6 242.0,751.8Z","c":[232.0,737.8]},{"d":"M280.0,640.1C280.0,637.9 279.3,635.3 278.2,634.1C277.0,632.6 267.5,628.9 247.0,621.9C215.6,611.2 209.0,609.9 205.3,613.2C202.4,615.9 200.0,615.5 200.0,612.4C200.0,607.0 205.0,585.1 207.9,578.1C216.3,557.5 229.7,548.5 245.2,553.2C253.5,555.7 261.5,565.8 262.4,575.1C262.7,577.5 262.9,579.6 262.9,579.8C263.0,580.0 264.4,579.1 266.2,577.9C269.0,575.9 271.2,575.5 284.4,574.7C301.8,573.7 303.0,573.2 303.0,566.3C303.0,561.4 304.1,560.8 305.9,564.6C311.1,576.1 305.1,590.4 294.0,592.9C291.5,593.5 283.3,594.0 275.7,594.0C261.6,594.0 258.1,594.8 255.1,598.4C254.3,599.3 253.2,600.0 252.5,600.0C251.5,600.0 251.5,599.0 252.7,595.2C255.4,586.7 252.5,579.2 244.5,574.1C236.0,568.7 223.7,568.3 217.0,573.0C211.2,577.1 209.0,587.5 213.2,590.5C214.5,591.3 229.0,596.5 245.6,602.0C276.7,612.3 281.7,613.4 289.7,611.1C291.8,610.5 293.2,610.5 293.6,611.1C293.9,611.6 291.8,619.3 288.9,628.0C284.7,640.7 283.2,644.0 281.8,644.0C280.4,644.0 280.0,643.2 280.0,640.1Z","c":[255.5,596.3]},{"d":"M317.0,507.2C308.9,504.5 299.0,497.8 291.7,490.1C276.1,473.5 274.1,453.8 286.2,436.2C304.3,410.0 334.0,408.3 358.1,432.0C368.2,442.0 372.2,450.0 372.8,461.7C373.1,467.7 372.8,471.3 371.4,475.5C367.7,487.4 357.2,499.7 346.1,505.2C340.7,507.9 338.4,508.4 331.1,508.7C324.8,508.9 321.0,508.5 317.0,507.2ZM349.5,495.9C354.8,494.4 360.5,488.6 362.0,483.1C365.0,471.8 356.3,455.6 340.3,442.9C322.8,429.0 306.2,424.7 295.9,431.4C287.9,436.7 286.7,449.0 293.0,460.9C300.9,475.6 320.1,491.4 335.3,495.5C341.8,497.2 344.4,497.3 349.5,495.9Z","c":[323.6,458.6]},{"d":"M428.2,422.3C426.4,421.6 426.7,420.5 430.0,417.0C431.9,415.0 433.0,412.7 433.0,410.9C433.0,408.2 415.0,363.9 409.3,352.5C406.0,345.9 404.6,344.4 399.4,342.4C397.0,341.5 395.0,340.1 395.0,339.4C395.0,338.2 417.6,326.0 419.8,326.0C420.3,326.0 430.5,335.9 442.6,348.0C456.2,361.8 464.6,369.5 464.8,368.6C465.1,367.1 464.4,360.8 459.9,323.7C458.7,314.4 458.0,306.7 458.2,306.5C459.2,305.6 480.3,296.0 481.4,296.0C482.2,296.0 482.6,298.2 482.6,303.2C482.5,311.8 482.4,311.4 499.4,340.0C512.4,361.7 516.3,367.0 522.0,370.2C524.2,371.5 526.0,373.0 526.0,373.6C526.0,374.9 498.4,389.0 495.9,389.0C493.0,389.0 493.0,387.7 496.1,384.2C501.0,378.6 501.5,379.8 477.0,338.0C473.0,331.1 468.6,323.7 467.4,321.5C466.1,319.3 465.0,317.9 465.0,318.4C465.0,320.0 474.0,392.5 474.5,394.6C474.8,396.1 474.3,397.0 472.3,397.9C469.8,399.1 469.3,398.7 460.1,389.7C422.2,352.6 414.5,345.2 414.2,345.9C413.7,347.2 436.2,399.3 438.7,402.8C440.1,404.6 442.9,407.2 445.1,408.7C447.2,410.1 449.0,411.7 449.0,412.1C449.0,413.4 429.7,422.8 428.2,422.3Z","c":[460.5,359.4]},{"d":"M575.8,362.5C574.3,361.0 575.0,360.0 578.4,358.6C583.5,356.5 585.8,353.3 588.4,344.6C597.5,314.7 606.0,283.1 605.8,280.5C605.6,278.2 604.7,277.1 601.8,275.7C594.0,271.9 598.7,270.0 616.0,270.0L624.7,270.0L627.3,275.8C629.6,281.0 633.8,291.2 648.6,327.8C656.0,345.9 658.3,350.3 662.7,353.9C665.0,355.8 666.1,357.3 665.5,357.9C664.9,358.4 656.5,359.2 646.8,359.5C631.0,360.2 629.0,360.1 629.0,358.7C629.0,357.8 629.9,356.8 631.0,356.5C636.9,354.6 637.3,350.5 632.8,338.6L629.6,330.1L615.0,330.7C606.4,331.0 600.0,331.7 599.3,332.4C598.7,333.0 597.4,337.2 596.5,341.8C594.9,349.5 594.9,350.3 596.6,355.5C597.5,358.6 598.1,361.3 597.8,361.5C596.9,362.4 576.5,363.3 575.8,362.5ZM626.6,324.7C626.9,324.4 616.9,298.0 613.3,289.7L611.6,285.9L606.4,304.7C603.5,315.0 601.1,324.1 601.0,324.9C601.0,326.1 603.2,326.2 613.6,325.7C620.5,325.4 626.4,324.9 626.6,324.7Z","c":[620.2,316.6]},{"d":"M777.2,386.3C764.9,382.1 761.0,380.4 761.2,379.3C761.4,378.3 762.8,377.6 764.8,377.5C766.7,377.3 768.6,376.8 769.2,376.2C770.9,374.5 771.5,369.5 771.2,360.6L770.9,352.3L756.7,347.6L742.5,343.0L740.5,345.5C739.3,346.9 736.9,350.5 735.0,353.6C732.3,358.1 731.6,360.3 731.6,364.6C731.5,367.6 731.0,370.1 730.5,370.3C730.0,370.5 725.0,369.3 719.5,367.5C712.7,365.3 709.4,363.8 709.2,362.7C708.9,361.4 709.6,361.0 712.3,361.0C718.4,361.0 721.8,359.1 726.8,352.7C747.7,326.2 767.9,298.2 768.0,295.8C768.0,295.4 766.6,293.5 764.9,291.5C759.7,285.6 762.1,285.3 776.4,290.0L789.0,294.1L789.1,306.3C789.1,313.0 789.5,332.3 789.9,349.2C790.7,379.8 790.7,379.9 793.3,385.0C795.8,389.7 796.1,392.1 794.2,391.9C793.8,391.9 786.2,389.4 777.2,386.3ZM770.8,315.4L770.5,304.7L758.2,321.5C751.4,330.7 746.0,338.4 746.2,338.5C746.4,338.7 751.9,340.6 758.5,342.7L770.5,346.7L770.8,336.3C770.9,330.7 770.9,321.2 770.8,315.4Z","c":[752.5,338.7]},{"d":"M856.6,431.9C849.1,426.3 843.1,421.3 843.2,420.8C843.4,420.2 845.4,419.1 847.5,418.2C855.9,415.0 855.9,415.0 882.8,378.2C891.5,366.3 897.0,357.9 897.0,356.5C897.0,353.5 892.2,350.0 887.1,349.3C883.9,348.9 881.9,349.5 876.4,352.4C871.0,355.3 869.3,355.7 868.3,354.7C867.4,353.8 868.6,351.5 874.1,344.0C877.9,338.8 881.7,334.4 882.5,334.2C883.3,334.0 884.4,334.9 884.9,336.2C886.2,339.6 889.7,343.0 898.6,349.6C902.9,352.8 911.0,358.7 916.5,362.8C927.2,370.7 934.7,375.0 937.9,375.0C939.0,375.0 940.1,375.4 940.4,375.9C940.9,376.7 927.1,396.9 926.0,396.9C925.7,397.0 924.9,396.6 924.1,396.1C923.0,395.4 922.9,394.4 923.9,390.7C924.5,388.2 925.0,383.8 925.0,381.0C925.0,376.5 924.6,375.4 921.8,372.9C915.4,366.8 913.6,367.3 906.4,377.3C904.3,380.1 898.9,387.4 894.5,393.5C866.2,431.9 867.1,430.3 871.0,436.8C872.9,439.9 872.9,442.0 871.1,442.0C870.7,442.0 864.2,437.4 856.6,431.9Z","c":[892.0,388.0]},{"d":"M952.7,541.3C952.3,541.0 952.0,539.7 952.0,538.5C952.0,535.9 946.8,527.8 930.7,505.2C924.2,496.2 919.0,488.2 919.0,487.6C919.0,485.2 920.2,485.2 924.7,487.7C929.0,490.2 929.4,490.2 932.4,488.7C934.2,487.9 942.9,482.1 951.6,475.8C960.4,469.6 970.2,462.7 973.4,460.5C976.7,458.3 981.7,454.2 984.6,451.5C989.0,447.3 989.9,445.8 990.5,441.8C991.4,435.8 993.5,435.5 996.9,440.8C998.2,442.8 1002.4,448.8 1006.1,454.1C1013.4,464.3 1014.7,467.7 1010.8,466.6C1002.7,464.1 1000.2,464.5 992.7,469.5C979.9,478.1 944.9,503.2 942.9,505.3C940.1,508.4 940.5,510.8 945.2,517.7C951.7,527.3 954.5,528.2 969.8,525.4C974.9,524.4 974.0,527.8 967.9,532.0C965.2,533.9 960.9,537.0 958.5,538.8C953.7,542.3 953.7,542.3 952.7,541.3Z","c":[966.8,488.9]},{"d":"M1001.7,665.2C1001.4,664.8 999.1,657.1 996.6,648.1C991.5,630.2 991.5,626.9 997.0,632.8C1000.1,636.2 1001.8,636.7 1005.3,634.9C1009.0,633.0 1021.0,624.7 1021.0,624.0C1021.0,623.7 1019.9,619.4 1018.5,614.5C1017.0,609.5 1015.2,603.1 1014.4,600.2L1012.9,594.8L1002.6,595.2C993.2,595.5 991.9,595.8 988.4,598.2C983.5,601.7 983.0,601.2 979.5,589.2C977.5,582.2 977.1,579.5 977.9,578.7C978.8,577.8 980.0,578.6 982.8,581.8C987.5,587.2 988.6,587.4 1030.8,589.5C1067.2,591.4 1067.1,591.4 1068.4,584.5C1068.9,581.9 1069.6,581.0 1070.7,581.2C1071.9,581.4 1073.4,585.1 1075.8,593.8C1077.7,600.5 1079.1,606.2 1078.9,606.3C1078.7,606.5 1070.6,612.2 1061.0,619.0C1051.4,625.8 1041.7,632.6 1039.5,634.2C1037.3,635.8 1029.8,641.1 1022.8,646.0C1010.5,654.7 1007.1,658.0 1005.0,663.4C1004.1,665.9 1002.6,666.8 1001.7,665.2ZM1059.6,597.3C1059.1,596.7 1019.6,595.1 1019.1,595.6C1018.7,596.0 1024.7,618.3 1025.6,620.2C1025.8,620.5 1033.6,615.6 1043.0,609.2C1052.3,602.8 1059.8,597.4 1059.6,597.3Z","c":[1028.1,622.3]},{"d":"M1069.8,780.0C1066.0,777.0 1064.5,771.2 1066.0,764.9C1066.7,762.2 1067.4,760.0 1067.6,760.0C1067.8,760.0 1068.9,760.9 1069.9,761.9C1071.0,763.0 1073.7,764.4 1076.0,765.0C1084.2,767.2 1091.0,760.8 1091.0,751.0C1091.0,739.2 1079.9,733.8 1069.1,740.3C1066.0,742.2 1063.3,745.6 1049.0,765.4C1042.3,774.8 1036.1,779.2 1028.6,779.8C1018.2,780.6 1010.2,776.2 1005.5,767.0C997.2,750.6 1001.9,721.7 1014.0,715.5C1018.2,713.3 1025.6,713.6 1029.0,716.0C1032.8,718.7 1034.3,723.0 1033.8,729.5C1033.5,732.5 1033.1,735.3 1032.7,735.6C1032.4,736.0 1030.7,735.1 1029.0,733.7C1022.6,728.3 1012.1,729.5 1008.0,736.2C1005.5,740.4 1005.3,749.9 1007.6,754.0C1009.9,757.8 1014.3,760.2 1019.3,760.2C1027.4,760.4 1029.4,758.4 1046.4,734.4C1055.2,721.9 1063.2,717.2 1073.6,718.3C1088.8,719.9 1098.1,736.7 1095.1,757.5C1093.0,772.4 1086.7,780.9 1077.2,781.7C1073.6,782.0 1071.9,781.6 1069.8,780.0Z","c":[1047.6,747.7]}]}};
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const h=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const norm=s=>String(s||"").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g,"").replace(/['’]/g,"").replace(/[^a-z0-9]+/g," ").trim();
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const sess={get(k){try{return sessionStorage.getItem(k)}catch{return null}},set(k,v){try{sessionStorage.setItem(k,v)}catch{}}};
+const uid=()=>Math.random().toString(36).slice(2,9);
+const today=()=>new Date().toLocaleDateString("en-CA");
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const REDUCED=window.matchMedia&&matchMedia("(prefers-reduced-motion: reduce)").matches;
+const vib=(ms=8)=>{try{navigator.vibrate&&navigator.vibrate(ms)}catch{}};
+
+function lotusMarkup(fill="currentColor"){return `<path fill="${fill}" fill-rule="evenodd" d="${LOGO.icon.body}"/><path fill="${fill}" d="${LOGO.icon.dot}"/>`}
+function fullLogoSVG(cls=""){const [tx,ty,s]=LOGO.full.iconTransform;
+  return `<svg class="${cls}" viewBox="${LOGO.full.viewBox.join(" ")}" aria-hidden="true"><g fill="#BFAE78"><g transform="translate(${tx} ${ty}) scale(${s})">${lotusMarkup("#BFAE78")}</g>${LOGO.full.letters.map(l=>`<path fill-rule="evenodd" d="${l.d}"/>`).join("")}</g></svg>`}
+(function initLogo(){
+  const sym=$("#lotus");sym.setAttribute("viewBox",LOGO.icon.viewBox.join(" "));sym.innerHTML=lotusMarkup();
+})();
+
+/* =================================================================== splash */
+const SPLASH={start:performance.now(),ready:false,skip:false,opened:false,on:store.get("aa.splash",true)&&!sess.get("aa.seen")};
+(function buildSplash(){
+  const sp=$("#splash");
+  if(!SPLASH.on){sp.classList.add("gone");return}
+  const [tx,ty,s]=LOGO.full.iconTransform, cx=640, cy=800;
+  const letters=LOGO.full.letters.map((l,i)=>{const dx=((l.c[0]-cx)*.28).toFixed(1),dy=((l.c[1]-cy)*.28).toFixed(1);
+    return `<path class="s-letter" style="--i:${i};--dx:${dx}px;--dy:${dy}px" fill-rule="evenodd" d="${l.d}"/>`}).join("");
+  const shapes=`<path class="s-body" pathLength="1" fill-rule="evenodd" transform="translate(${tx} ${ty}) scale(${s})" d="${LOGO.icon.body}"/>`;
+  sp.insertAdjacentHTML("beforeend",`<svg viewBox="${LOGO.full.viewBox.join(" ")}" aria-hidden="true">
+    <defs><linearGradient id="glintG" x1="0" x2="1"><stop offset="0" stop-color="#FFF6DA" stop-opacity="0"/><stop offset=".5" stop-color="#FFF6DA" stop-opacity=".75"/><stop offset="1" stop-color="#FFF6DA" stop-opacity="0"/></linearGradient>
+      <clipPath id="logoClip"><path transform="translate(${tx} ${ty}) scale(${s})" d="${LOGO.icon.body}"/><path transform="translate(${tx} ${ty}) scale(${s})" d="${LOGO.icon.dot}"/>${LOGO.full.letters.map(l=>`<path d="${l.d}"/>`).join("")}</clipPath></defs>
+    <g class="s-icon s-grow">${shapes}<g transform="translate(${tx} ${ty}) scale(${s})"><path class="s-dot" d="${LOGO.icon.dot}"/></g></g>
+    ${letters}
+    <g clip-path="url(#logoClip)"><rect class="s-glint" x="40" y="250" width="260" height="620" fill="url(#glintG)"/></g></svg>`);
+  requestAnimationFrame(()=>sp.classList.add("play"));
+  sp.addEventListener("click",()=>{SPLASH.skip=true;maybeOpenSplash()});
+  setTimeout(()=>{if(!SPLASH.opened)sp.classList.add("wait")},3200);
+})();
+function maybeOpenSplash(){
+  const sp=$("#splash");
+  if(!SPLASH.on||SPLASH.opened){document.body.classList.remove("booting");return}
+  if(!SPLASH.ready)return;
+  const minT=REDUCED?500:2550, wait=SPLASH.skip?0:Math.max(0,minT-(performance.now()-SPLASH.start));
+  setTimeout(()=>{if(SPLASH.opened)return;SPLASH.opened=true;sess.set("aa.seen","1");
+    document.body.classList.remove("booting");sp.classList.add("open");setTimeout(()=>sp.classList.add("gone"),950)},wait);
+}
+function splashReady(){SPLASH.ready=true;maybeOpenSplash()}
+
+/* =================================================================== data */
+const ACCORD_COLORS={citrus:"#E2C25A",fresh:"#A8CDBF",aquatic:"#6F9DB6",green:"#86A267",aromatic:"#8FA58A",lavender:"#A89BC7",tea:"#B0A576",
+ fruity:"#D8846C",tropical:"#E6A95A",coconut:"#E8DEC8",cherry:"#9E3B49",sweet:"#E0A9B5",vanilla:"#E8D29C",caramel:"#C4925A",honey:"#D6A84A",
+ almond:"#D8C6A4",gourmand:"#946A4E",boozy:"#8C4637","warm spicy":"#B5613F","fresh spicy":"#CCA571",amber:"#C78A3B",balsamic:"#8C6443",
+ woody:"#82653F",oud:"#4F3A2E",smoky:"#78717A",incense:"#958C7C",leather:"#67442F",tobacco:"#85603A",earthy:"#76694D",floral:"#E2AFC5",
+ rose:"#C1607A",iris:"#9993BF",powdery:"#DACDD8",musky:"#CEC4CA",animalic:"#74513F",metallic:"#A9B0B6",ozonic:"#BBD5E1"};
 const FAMILY={citrus:"fresh",fresh:"fresh",aquatic:"aquatic",green:"fresh",aromatic:"fresh",lavender:"fresh",tea:"fresh",ozonic:"aquatic",metallic:"fresh",
  fruity:"fruity",tropical:"fruity",coconut:"sweet",cherry:"fruity",sweet:"sweet",vanilla:"sweet",caramel:"sweet",honey:"sweet",almond:"sweet",gourmand:"sweet",boozy:"sweet",
  "warm spicy":"spicy","fresh spicy":"spicy",amber:"amber",balsamic:"amber",woody:"woody",oud:"dark",smoky:"dark",incense:"dark",leather:"dark",tobacco:"dark",earthy:"woody",
  floral:"floral",rose:"floral",iris:"floral",powdery:"floral",musky:"musky",animalic:"dark"};
 const FAMILY_WORD={fresh:"fresh",aquatic:"aquatic",fruity:"fruity",sweet:"sweet",spicy:"spicy",amber:"amber",woody:"woody",dark:"dark & smoky",floral:"floral",musky:"musky"};
 const SEASONS=["spring","summer","fall","winter"];
-const OCCASIONS={office:"Office",date:"Date night",club:"Going out",casual:"Everyday",formal:"Formal event",gym:"Gym",outdoor:"Outdoors"};
+const OCCASIONS={casual:"Everyday",office:"Office",date:"Date night",club:"Going out",formal:"Formal",gym:"Gym",outdoor:"Outdoors"};
 const PRICE_WORD={"$":"under $40","$$":"$40–100","$$$":"$100–250","$$$$":"$250+"};
+const WMO={0:"Clear",1:"Mostly clear",2:"Partly cloudy",3:"Cloudy",45:"Fog",48:"Fog",51:"Drizzle",53:"Drizzle",55:"Drizzle",61:"Rain",63:"Rain",65:"Heavy rain",71:"Snow",73:"Snow",75:"Heavy snow",80:"Showers",81:"Showers",82:"Heavy showers",95:"Thunderstorms"};
+const BROWSE_ACCORDS=["citrus","aquatic","fresh","aromatic","lavender","green","fruity","vanilla","sweet","warm spicy","amber","woody","oud","tobacco","leather","smoky","rose","floral","iris","coconut","cherry","honey","boozy","musky"];
+const POPULAR=["creed-aventus","maison-francis-kurkdjian-baccarat-rouge-540","tom-ford-tobacco-vanille","kilian-angels-share","xerjoff-erba-pura","dior-sauvage-elixir","parfums-de-marly-layton","tom-ford-oud-wood","creed-silver-mountain-water","yves-saint-laurent-y-eau-de-parfum"];
 
-const $=s=>document.querySelector(s);
-const h=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const norm=s=>String(s||"").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g,"").replace(/['’]/g,"").replace(/[^a-z0-9]+/g," ").trim();
-const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
-const uid=()=>Math.random().toString(36).slice(2,9);
-const today=()=>new Date().toLocaleDateString("en-CA");
-
-let DB={}, LIST=[], STATE=null, INFO={}, TAB=store.get("aa.tab","shelf");
-let WEATHER=null, PASS=store.get("aa.pass",""), SESS=store.get("aa.sess",""), PROFILE=null, GROUP=[], VIEWING=null;
-const UI={shelfQ:"",season:"",today:{occ:store.get("aa.occ","casual"),time:null},dupeQ:"",dupeId:null,layerBase:null};
+let DB={}, LIST=[], STATE=null, INFO={}, TAB=store.get("aa.tab","home");
+let WEATHER=null, PASS=store.get("aa.pass",""), SESS=store.get("aa.sess",""), PROFILE=null, GROUP=[], REC=null, RECKEY="";
+const UI={shelfSeg:store.get("aa.shelfSeg","mine"),wearSeg:"today",shelfQ:"",season:"",sort:store.get("aa.sort","name"),view:store.get("aa.view","grid"),
+  friend:null,occ:store.get("aa.occ","casual"),time:null,layerBase:null,dq:"",browse:null,browseSeason:"",browseBudget:false,recBudget:store.get("aa.recBudget",false)};
+const SCROLL={};
 
 function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),2600)}
 async function api(path,opt={}){
@@ -207,7 +491,7 @@ async function api(path,opt={}){
   return r.json();
 }
 
-/* ------------------------------------------------------------ records */
+/* =================================================================== records */
 function addRec(r){if(!r||!r.id)return;DB[r.id]=r}
 function rebuildList(){LIST=Object.values(DB)}
 function rec(item){
@@ -219,491 +503,708 @@ function rec(item){
     longevity:3,projection:3,price:"",pending:!!item.pending,source:"manual"};
   return null;
 }
+const keepRef=r=>r.source==="curated"?{ref:r.id}:{rec:r};
 function topAccords(r,n=6){return Object.entries(r.accords||{}).sort((a,b)=>b[1]-a[1]).slice(0,n)}
-function blotterStyle(r){
-  const a=topAccords(r,4);if(!a.length)return "";
-  const tot=a.reduce((s,x)=>s+x[1],0);let at=0;
-  const stops=a.map(([k,v])=>{const c=ACCORD_COLORS[k]||"#999";const s=at;at+=v/tot*100;return `${c} ${s.toFixed(0)}%, ${c} ${at.toFixed(0)}%`});
-  return `background:linear-gradient(180deg,${stops.join(",")})`;
-}
-function blotterBig(r){const a=topAccords(r,5);if(!a.length)return "";const tot=a.reduce((s,x)=>s+x[1],0);let at=0;
-  return `background:linear-gradient(90deg,${a.map(([k,v])=>{const c=ACCORD_COLORS[k]||"#999";const m=at+v/tot*50;at+=v/tot*100;return `${c} ${m.toFixed(0)}%`}).join(",")})`}
 function family(r){const a=topAccords(r,1)[0];return a?(FAMILY[a[0]]||"woody"):""}
 function notesOf(r){return new Set([...(r.notes?.top||[]),...(r.notes?.heart||[]),...(r.notes?.base||[])].map(n=>norm(n).replace(/^(madagascar|sicilian|calabrian|indian|haitian|virginia|australian|turkish|moroccan|chinese|bourbon|black|white|red|pink|green) /,"")))}
-function similarity(a,b){
-  const ka=new Set([...Object.keys(a.accords||{}),...Object.keys(b.accords||{})]);let dot=0,na=0,nb=0;
-  ka.forEach(k=>{const x=(a.accords||{})[k]||0,y=(b.accords||{})[k]||0;dot+=x*y;na+=x*x;nb+=y*y});
-  const cos=na&&nb?dot/Math.sqrt(na*nb):0;
-  const A=notesOf(a),B=notesOf(b);let inter=0;A.forEach(n=>{if(B.has(n))inter++});
-  const jac=(A.size+B.size-inter)?inter/(A.size+B.size-inter):0;
-  return .75*cos+.25*Math.min(1,jac*1.6);
-}
+function cosine(a,b){let dot=0,na=0,nb=0;const ks=new Set([...Object.keys(a||{}),...Object.keys(b||{})]);
+  ks.forEach(k=>{const x=(a||{})[k]||0,y=(b||{})[k]||0;dot+=x*y;na+=x*x;nb+=y*y});return na&&nb?dot/Math.sqrt(na*nb):0}
+function similarity(a,b){const cos=cosine(a.accords,b.accords);const A=notesOf(a),B=notesOf(b);let inter=0;A.forEach(n=>{if(B.has(n))inter++});
+  const jac=(A.size+B.size-inter)?inter/(A.size+B.size-inter):0;return .75*cos+.25*Math.min(1,jac*1.6)}
+function shelfRecs(){return STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending)}
 function ownedIds(){return new Set(STATE.shelf.map(i=>i.ref||(i.rec&&i.rec.id)).filter(Boolean))}
 function shelfItemFor(id){return STATE.shelf.find(i=>i.ref===id||(i.rec&&i.rec.id===id))}
+function inWish(id){return STATE.wishlist.some(i=>i.ref===id||(i.rec&&i.rec.id===id))}
 function originalOf(r){
   if(r.inspired_by&&DB[r.inspired_by])return DB[r.inspired_by];
   if(r.inspired_by_name){const q=norm(r.inspired_by_name.name);return LIST.find(x=>norm(x.name)===q&&(!r.inspired_by_name.house||norm(x.house).includes(norm(r.inspired_by_name.house).split(" ")[0])))||LIST.find(x=>norm(x.name)===q)||null}
   return null;
 }
 function clonesOf(r){return LIST.filter(x=>x.id!==r.id&&originalOf(x)?.id===r.id)}
-function shopLinks(r){
-  const q=encodeURIComponent(`${r.house} ${r.name}`.trim());
-  return [["Google Shopping",`https://www.google.com/search?tbm=shop&q=${q}`],["Amazon",`https://www.amazon.com/s?k=${q}`],
-    ["eBay",`https://www.ebay.com/sch/i.html?_nkw=${q}`],["Walmart",`https://www.walmart.com/search?q=${q}`],
-    ["Fragrantica page",`https://www.google.com/search?q=${encodeURIComponent("site:fragrantica.com "+r.house+" "+r.name)}`]];
-}
-function search(q,limit=8){
-  const t=norm(q).split(" ").filter(Boolean);if(!t.length)return [];
-  return LIST.map(r=>{const s=norm(r.house+" "+r.name);if(!t.every(w=>s.includes(w)))return null;
-    return [r,(norm(r.name).startsWith(t[0])?0:1)+(r.source==="ai"?.5:0)]}).filter(Boolean).sort((a,b)=>a[1]-b[1]).slice(0,limit).map(x=>x[0]);
-}
-let _rsTimer=null,_rsSeq=0;
-function remoteSearch(q,cb){clearTimeout(_rsTimer);const seq=++_rsSeq;
-  _rsTimer=setTimeout(async()=>{if(norm(q).length<2)return;try{const j=await api(`/api/search?limit=10&q=${encodeURIComponent(q)}`);
-    if(seq!==_rsSeq)return;j.results.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();cb(j.results)}catch{}},220)}
-function mergeRes(local,remote,limit=9){const seen=new Set(),out=[];for(const r of [...local,...remote]){if(seen.has(r.id))continue;seen.add(r.id);out.push(r)}return out.slice(0,limit)}
-function srcTag(r){return r.source==="parfumo"?`<span class="tag ai">${r.rating?`★ ${r.rating} · `:""}Parfumo data</span>`
-  :r.source==="fragella"?`<span class="tag ai">${r.year?h(r.year)+" · ":""}Fragella</span>`:""}
-const keepRef=r=>r.source==="curated"?{ref:r.id}:{rec:r};
-function friendKey(x){return x.ref||norm((x.house||"")+" "+(x.name||"").replace(/\(.*?\)/g,""))}
+function shopLinks(r){const q=encodeURIComponent(`${r.house} ${r.name}`.replace(/\(.*?\)/g,"").trim());
+  return [["Google Shopping",`https://www.google.com/search?tbm=shop&q=${q}`],["Amazon",`https://www.amazon.com/s?k=${q}`],["eBay",`https://www.ebay.com/sch/i.html?_nkw=${q}`],
+    ["Walmart",`https://www.walmart.com/search?q=${q}`],["Fragrantica",`https://www.google.com/search?q=${encodeURIComponent("site:fragrantica.com "+r.house+" "+r.name.replace(/\(.*?\)/g,""))}`]]}
+function search(q,limit=8){const t=norm(q).split(" ").filter(Boolean);if(!t.length)return [];
+  return LIST.map(r=>{const s=norm(r.house+" "+r.name);if(!t.every(w=>s.includes(w)))return null;return [r,(norm(r.name).startsWith(t[0])?0:1)+(r.source==="ai"?.5:0)]})
+    .filter(Boolean).sort((a,b)=>a[1]-b[1]).slice(0,limit).map(x=>x[0])}
+let _rsT=null,_rsSeq=0;
+function remoteSearch(q,cb){clearTimeout(_rsT);const seq=++_rsSeq;
+  _rsT=setTimeout(async()=>{if(norm(q).length<2)return;try{const j=await api(`/api/search?limit=12&q=${encodeURIComponent(q)}`);
+    if(seq!==_rsSeq)return;j.results.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();cb(j.results)}catch{}},200)}
+function mergeRes(a,b,limit=10){const seen=new Set(),out=[];for(const r of [...a,...b]){if(seen.has(r.id))continue;seen.add(r.id);out.push(r)}return out.slice(0,limit)}
 function friendsOwning(r){if(!r)return [];const k1=r.id,k2=norm((r.house||"")+" "+(r.name||"").replace(/\(.*?\)/g,""));
   return GROUP.filter(p=>p.shelf.some(i=>i.ref===k1||(i.rec&&i.rec.id===k1)||norm((i.house||"")+" "+(i.name||"").replace(/\(.*?\)/g,""))===k2)).map(p=>p.name)}
-function friendTag(r){const f=friendsOwning(r);return f.length?`<span class="tag own">${h(f.length>2?f.slice(0,2).join(", ")+" +"+(f.length-2):f.join(" & "))} ${f.length>1?"own":"owns"} it</span>`:""}
 async function loadGroup(){try{GROUP=(await api("/api/group")).people||[];GROUP.forEach(p=>p.shelf.concat(p.wishlist).forEach(i=>{if(i.rec)addRec(i.rec)}));rebuildList()}catch{GROUP=[]}}
-function seasonDots(r){return `<span class="seasons" aria-label="${h((r.seasons||[]).join(", ")||"seasons unknown")}">${SEASONS.map(s=>`<span class="sdot ${s} ${(r.seasons||[]).includes(s)?"on":""}"></span>`).join("")}</span>`}
+function wearCount(id){return STATE.wears.filter(w=>w.id===id).length}
+function lastWorn(id){return STATE.wears.filter(w=>w.id===id).map(w=>w.date).sort().pop()}
 
-/* ------------------------------------------------------------ saving */
-let saveTimer=null;
-function save(){if(VIEWING)return;STATE.updated=Date.now()/1000;store.set("aa.state."+(PROFILE?.key||""),STATE);clearTimeout(saveTimer);
-  saveTimer=setTimeout(async()=>{try{await api("/api/state",{method:"PUT",body:JSON.stringify(STATE)});store.set("aa.unsynced",false)}
-  catch(e){store.set("aa.unsynced",true);if(e.status===403)askPass();else if(e.status===401)signIn();else toast("Saved on this phone — couldn't reach the app to back up.")}},600)}
+/* =================================================================== taste & blind-buy rating */
+function tasteVec(){const vec={};STATE.shelf.forEach(i=>{const r=rec(i);if(!r||r.pending)return;
+  const wt=Math.max(.2,1+.45*((i.rating||3)-3)+.12*Math.min(10,wearCount(r.id)));
+  Object.entries(r.accords||{}).forEach(([k,v])=>vec[k]=(vec[k]||0)+v*wt)});
+  const top=Math.max(1,...Object.values(vec));Object.keys(vec).forEach(k=>vec[k]=Math.round(vec[k]/top*100));return vec}
+function crowd10(r){let v=parseFloat(r.rating);if(isNaN(v))return null;if(v<=5)v*=2;const n=r.votes;return n?(v*n+7.4*120)/(n+120):v}
+const POLAR={animalic:1,oud:.7,smoky:.6,leather:.5,earthy:.5,metallic:.6,incense:.4,cherry:.4,coconut:.35,powdery:.3,iris:.3,boozy:.15};
+const MASS={fresh:1,citrus:1,aromatic:1,vanilla:1,amber:1,woody:.9,"fresh spicy":1,lavender:.9,sweet:.8,"warm spicy":.8,fruity:.7,musky:.7,gourmand:.6};
+function blindBuy(r){
+  if(!r||r.pending||!Object.keys(r.accords||{}).length)return null;
+  let s=5.5;const why=[];const a=r.accords||{};
+  const c=crowd10(r);
+  if(c!=null){s+=clamp((c-7.4)*1.6,-2,2);const raw=parseFloat(r.rating)<=5?parseFloat(r.rating)*2:parseFloat(r.rating);
+    why.push([c>=7.6?"p":c<7?"m":"",`Rated ${raw.toFixed(1)}/10${r.votes?` by ${r.votes.toLocaleString()}`:""}`])}
+  else if(r.source==="curated"){s+=1.2;why.push(["p","Well-known and widely liked"])}
+  const ns=(r.seasons||[]).length;s+=({1:-.6,2:0,3:.5,4:.8})[ns]||0;
+  if(ns>=3)why.push(["p","Works most of the year"]);else if(ns===1)why.push(["m",`Mostly a ${r.seasons[0]} scent`]);
+  if((r.time||[]).length===2){s+=.3;why.push(["p","Day or night"])}
+  const pol=Object.entries(POLAR).map(([k,w])=>[k,Math.max(0,(a[k]||0)-40)/60*w*1.6]).filter(x=>x[1]>.15);
+  const pen=Math.min(2.5,pol.reduce((t,x)=>t+x[1],0));s-=pen;
+  if(pol.length)why.push(["m",`Polarizing: ${pol.sort((x,y)=>y[1]-x[1]).slice(0,2).map(x=>x[0]).join(", ")}`]);
+  const mass=Math.min(1.2,Object.entries(MASS).reduce((t,[k,w])=>t+Math.min(85,a[k]||0)*w,0)/330);s+=mass;
+  if(mass>=.7&&pol.length<2)why.push(["p","Crowd-pleasing profile"]);
+  if((r.longevity||3)<=2){s-=.6;why.push(["m","Fades fast"])}else if((r.longevity||3)>=5)why.push(["p","Lasts all day"]);
+  s=clamp(s,1,10);
+  const out={score:Math.round(s*10)/10,why};
+  const mine=shelfRecs();
+  if(mine.length>=3){const fit=cosine(tasteVec(),a);let fy=.55*s+.45*(fit*10);const fyWhy=[];
+    fyWhy.push([fit>=.75?"p":fit<.5?"m":"",fit>=.75?"Right in your taste":fit<.5?"Outside your usual taste":"Close to your taste"]);
+    if(!shelfItemFor(r.id)){let best=null;for(const m of mine){if(m.id===r.id)continue;const sim=similarity(r,m);if(!best||sim>best[1])best=[m,sim]}
+      if(best&&best[1]>=.86){fy-=1.4;fyWhy.push(["m",`Very close to your ${best[0].name}`])}}
+    out.forYou=Math.round(clamp(fy,1,10)*10)/10;out.fyWhy=fyWhy}
+  out.tone=toneOf(out.score);out.fyTone=out.forYou!=null?toneOf(out.forYou):null;
+  out.label={safe:"Safe blind buy",likely:"Likely a safe buy",sample:"Sample it first",test:"Test before buying"}[out.tone];
+  return out;
+}
+function toneOf(v){return v>=8?"safe":v>=6.5?"likely":v>=5?"sample":"test"}
+function bbBadge(r){const b=blindBuy(r);if(!b)return "";return `<span class="bb ${toneOf(b.score)}" title="Blind-buy rating"><b>${b.score.toFixed(1)}</b>blind buy</span>`}
 
-/* ------------------------------------------------------------ views */
-function setTab(t){TAB=t;store.set("aa.tab",t);document.querySelectorAll("nav.tabs button").forEach(b=>b.setAttribute("aria-current",b.dataset.tab===t?"page":"false"));render();window.scrollTo(0,0)}
-function render(){({shelf:vShelf,today:vToday,dupes:vDupes,layer:vLayer,wish:vWish})[TAB]()}
+/* =================================================================== drawing */
+let _bid=0;
+function hashStr(s){let x=0;for(const ch of String(s))x=(x*31+ch.charCodeAt(0))|0;return Math.abs(x)}
+function bottle(r,size=44){
+  const id="b"+(++_bid);const pend=!r||r.pending;const shape=hashStr(r?.house||"")%3;
+  const W=40,H=60;let body,cap,neck,inner;
+  if(shape===0){body=`<rect x="5" y="18" width="30" height="40" rx="8"/>`;cap=`<rect x="14.5" y="3" width="11" height="9" rx="2"/>`;neck=`<rect x="17" y="11.5" width="6" height="7"/>`;inner=[18,58]}
+  else if(shape===1){body=`<circle cx="20" cy="39" r="18"/>`;cap=`<rect x="15" y="4" width="10" height="9" rx="2.5"/>`;neck=`<rect x="17.5" y="12.5" width="5" height="9"/>`;inner=[21,57]}
+  else{body=`<rect x="9" y="15" width="22" height="43" rx="4"/>`;cap=`<rect x="15" y="2" width="10" height="8" rx="1.5"/>`;neck=`<rect x="17.5" y="9.5" width="5" height="6"/>`;inner=[15,58]}
+  let bands="";
+  if(!pend){const a=topAccords(r,4);const tot=a.reduce((t,x)=>t+x[1],0)||1;let y=inner[1];const span=inner[1]-inner[0]-3;
+    a.forEach(([k,v])=>{const hh=v/tot*span;y-=hh;bands+=`<rect x="0" y="${y.toFixed(1)}" width="40" height="${(hh+.6).toFixed(1)}" fill="${ACCORD_COLORS[k]||"#B8AC90"}"/>`})}
+  const w=size*W/H;
+  return `<svg class="btl" width="${w.toFixed(0)}" height="${size}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><defs><clipPath id="${id}">${body}</clipPath></defs>
+    <g fill="var(--cap)">${cap}</g><g fill="var(--neck)">${neck}</g>
+    <g clip-path="url(#${id})"><rect width="40" height="60" fill="var(--card2)"/>${bands}<rect x="${shape===2?11:9}" y="${inner[0]+4}" width="3.5" height="${inner[1]-inner[0]-14}" rx="1.75" class="hl"/></g>
+    <g class="gl" ${pend?'stroke-dasharray="2.5 2"':""}>${body}</g></svg>`;
+}
+const SEASON_ICON={spring:`<path d="M12 21v-8M12 13c0-4 3-6 7-6 0 4-3 6-7 6zM12 15c0-3-2.5-5-6-5 0 3 2.5 5 6 5z"/>`,
+ summer:`<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>`,
+ fall:`<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14zM5 19l8-8"/>`,
+ winter:`<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>`};
+function seasonSet(r){return `<div class="seasonset">${SEASONS.map(s=>`<span class="${(r.seasons||[]).includes(s)?"on":""}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SEASON_ICON[s]}</svg>${s[0].toUpperCase()+s.slice(1)}</span>`).join("")}</div>`}
+function meter(n){n=n||3;return `<div class="meter" aria-label="${n} of 5">${[1,2,3,4,5].map(i=>`<i class="${i<=n?"on":""}"></i>`).join("")}</div>`}
+function ring(v,max=100,size=46,stroke=4,color="var(--gold-ink)"){const r=(size-stroke)/2,c=2*Math.PI*r,p=clamp(v/max,0,1);
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="var(--bg2)" stroke-width="${stroke}"/><circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-dasharray="${(c*p).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${size/2} ${size/2})"/></svg>`}
+const ICON={x:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>`,
+ search:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+ grid:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>`,
+ list:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>`,
+ check:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`,
+ star:`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>`,
+ heart:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`,
+ back:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>`};
 
-function rowHTML(r,item,extra=""){
+function srcTag(r){return r.source==="parfumo"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Parfumo</span>`:r.source==="fragella"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Fragella</span>`:r.source==="ai"?`<span class="tag src">AI notes</span>`:""}
+function friendTag(r){const f=friendsOwning(r);return f.length?`<span class="tag own">${h(f.length>2?f.slice(0,2).join(", ")+" +"+(f.length-2):f.join(" & "))} ${f.length>1?"own":"owns"} it</span>`:""}
+function rowHTML(r,item,extra="",opts={}){
   const pend=r.pending;const orig=!pend&&originalOf(r);
-  const tags=[];
-  if(orig)tags.push(`<span class="tag clone">Inspired by ${h(orig.name)}</span>`);
-  if(r.source==="ai")tags.push(`<span class="tag ai">AI notes${r.confidence==="low"?" — unsure":""}</span>`);
-  if(r.source==="parfumo"||r.source==="fragella")tags.push(srcTag(r));
-  if(pend)tags.push(`<span class="tag">Notes not loaded</span>`);
-  else topAccords(r,3).forEach(([k])=>tags.push(`<span class="tag">${h(k)}</span>`));
-  return `<button class="row" data-open="${h(item?item.uid:r.id)}" data-kind="${item?"item":"rec"}">
-    <span class="blotter ${pend?"pending":""}" style="${blotterStyle(r)}"></span>
-    <span class="main"><span class="fname">${h(r.name)}</span><br><span class="fhouse">${h(r.house)}</span>
-    <span class="meta">${tags.join("")}${extra}</span></span>
-    ${pend?"":seasonDots(r)}</button>`;
+  return `<button class="row" data-open="${h(item?item.uid:r.id)}" data-kind="${item?"item":"rec"}">${bottle(r,46)}
+    <span class="main"><span class="fname">${h(r.name)}</span><span class="fhouse">${h(r.house)}</span>
+    <span class="meta">${pend?`<span class="tag">Notes not loaded</span>`:""}${orig?`<span class="tag clone">Inspired by ${h(orig.name)}</span>`:""}${extra}${opts.noAcc||pend?"":topAccords(r,2).map(([k])=>`<span class="tag">${h(k)}</span>`).join("")}</span></span>
+    <span class="side">${opts.noBB?"":bbBadge(r)}</span></button>`;
 }
+function cardHTML(r,extra="",why="",opts={}){
+  return `<button class="pcard" data-open="${h(opts.uid||r.id)}" data-kind="${opts.uid?"item":"rec"}" ${opts.pressed!=null?`aria-pressed="${opts.pressed}"`:""}>
+    <span class="plate">${r.image?`<img src="${h(r.image)}" alt="" loading="lazy" onerror="this.nextElementSibling.hidden=false;this.remove()"><span hidden>${bottle(r,78)}</span>`:bottle(r,78)}</span>
+    <span class="nm">${h(r.name)}</span><span class="hs">${h(r.house)}</span>${why?`<span class="why">${h(why)}</span>`:""}
+    <span class="meta">${opts.noBB?"":bbBadge(r)}${extra}</span></button>`;
+}
+function skeletonRail(n=4){return `<div class="rail">${Array.from({length:n},()=>`<div class="skel card"></div>`).join("")}</div>`}
+function segHTML(id,opts,cur){const i=Math.max(0,opts.findIndex(o=>o[0]===cur));
+  return `<div class="seg" id="${id}" style="--n:${opts.length};--i:${i}" role="group"><span class="pill"></span>${opts.map(([k,l])=>`<button data-k="${h(k)}" aria-pressed="${k===cur}">${l}</button>`).join("")}</div>`}
+function bindSeg(id,fn){const el=$("#"+id);if(!el)return;el.querySelectorAll("button").forEach((b,i)=>b.onclick=()=>{
+  el.style.setProperty("--i",i);el.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));vib(6);fn(b.dataset.k)})}
 
-function vShelf(){
-  const friend=VIEWING?GROUP.find(p=>p.key===VIEWING):null;if(VIEWING&&!friend)VIEWING=null;
-  const src=friend?friend.shelf.map((i,n)=>({...i,uid:"f"+n,custom:i.rec||i.ref?null:{name:i.name,house:i.house},pending:!i.rec&&!i.ref})):STATE.shelf;
-  const items=src.map(i=>[i,rec(i)]).filter(x=>x[1]);
-  const pend=items.filter(x=>x[1].pending);
-  let shown=items;
-  if(UI.shelfQ){const t=norm(UI.shelfQ).split(" ");shown=shown.filter(([,r])=>t.every(w=>norm(r.house+" "+r.name+" "+Object.keys(r.accords||{}).join(" ")).includes(w)))}
-  if(UI.season)shown=shown.filter(([,r])=>(r.seasons||[]).includes(UI.season));
-  shown.sort((a,b)=>(a[1].pending-b[1].pending)||a[1].name.localeCompare(b[1].name));
-  $("#view").innerHTML=`
-   ${GROUP.length?`<div class="chips" role="group" aria-label="Whose shelf" style="margin-bottom:6px"><button class="chip" data-who="" aria-pressed="${!VIEWING}">Mine</button>${GROUP.map(p=>`<button class="chip" data-who="${h(p.key)}" aria-pressed="${VIEWING===p.key}">${h(p.name)}</button>`).join("")}</div>`:""}
-   <h2>${friend?`${h(friend.name)}'s shelf`:"Your shelf"}</h2><p class="lede">${items.length} bottle${items.length===1?"":"s"}. ${friend?"Tap a bottle to see it — ask before you borrow a spray.":gapLine(items.map(x=>x[1]).filter(r=>!r.pending))}</p>
-   ${pend.length&&!friend?`<div class="notice brass"><span>${pend.length} bottle${pend.length>1?"s don't":" doesn't"} have notes yet.</span><button class="btn small brass" id="lookAll">Look up notes</button></div>`:""}
-   <div class="bar"><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-     <input id="shelfQ" type="text" placeholder="Search ${friend?"this shelf":"your shelf"} or an accord" value="${h(UI.shelfQ)}" aria-label="Search your shelf"></label>
-     ${friend?"":`<button class="btn" id="addBottle">Add bottle</button>`}</div>
-   <div class="chips" role="group" aria-label="Season">${["",...SEASONS].map(s=>`<button class="chip" data-season="${s}" aria-pressed="${UI.season===s}">${s?s[0].toUpperCase()+s.slice(1):"All seasons"}</button>`).join("")}</div>
-   <div class="list" style="margin-top:12px">${shown.map(([i,r])=>friend?rowHTML(r,null,ownedIds().has(r.id)?`<span class="tag own">You have it too</span>`:""):rowHTML(r,i,friendTag(r))).join("")||`<p class="empty">Nothing matches. Clear the search or pick another season.</p>`}</div>`;
-  $("#shelfQ").oninput=e=>{UI.shelfQ=e.target.value;const p=e.target.selectionStart;vShelf();const n=$("#shelfQ");n.focus();n.setSelectionRange(p,p)};
-  document.querySelectorAll("[data-season]").forEach(b=>b.onclick=()=>{UI.season=b.dataset.season;vShelf()});
-  if($("#addBottle"))$("#addBottle").onclick=()=>openAdd("shelf");
-  document.querySelectorAll("[data-who]").forEach(b=>b.onclick=()=>{VIEWING=b.dataset.who||null;vShelf()});
-  if($("#lookAll"))$("#lookAll").onclick=lookupPending;
-}
-function gapLine(rs){
-  if(rs.length<3)return "Add a few bottles to see what your wardrobe is missing.";
-  const cnt={};SEASONS.forEach(s=>cnt[s]=rs.filter(r=>(r.seasons||[]).includes(s)).length);
-  const fam={};rs.forEach(r=>{const f=family(r);fam[f]=(fam[f]||0)+1});
-  const topF=Object.entries(fam).sort((a,b)=>b[1]-a[1])[0];
-  const low=SEASONS.slice().sort((a,b)=>cnt[a]-cnt[b])[0];
-  const office=rs.filter(r=>(r.occasions||[]).includes("office")&&r.projection<=3).length;
-  let s=`Mostly ${FAMILY_WORD[topF[0]]} scents.`;
-  if(cnt[low]<=Math.max(2,rs.length*.25))s+=` Thinnest for ${low} (${cnt[low]}).`;
-  if(office<2)s+=" Few quiet office-safe picks.";
-  return s;
-}
+/* =================================================================== saving */
+let saveTimer=null;
+function save(){STATE.updated=Date.now()/1000;store.set("aa.state."+(PROFILE?.key||""),STATE);RECKEY="";clearTimeout(saveTimer);
+  saveTimer=setTimeout(async()=>{try{await api("/api/state",{method:"PUT",body:JSON.stringify(STATE)});store.set("aa.unsynced",false)}
+  catch(e){store.set("aa.unsynced",true);if(e.status===403||e.status===401)showGate();else toast("Saved on this phone — will back up when online.")}},600)}
 
-async function lookupPending(){
-  const pend=STATE.shelf.filter(i=>i.pending&&i.custom);
-  const btn=$("#lookAll");if(btn){btn.disabled=true;btn.textContent="Looking up…"}
-  let ok=0,fail="";
-  for(const i of pend){try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${i.custom.house} ${i.custom.name}`})});
-    addRec(r);i.rec=r;i.pending=false;delete i.custom;ok++;rebuildList();save();if(TAB==="shelf")vShelf()}catch(e){fail=e.message}}
-  toast(ok?`Loaded notes for ${ok} bottle${ok>1?"s":""}.`:(fail||"Couldn't look those up."));
-  if(fail&&ok)setTimeout(()=>toast(fail),2800);
-  render();
+/* =================================================================== navigation */
+function setTab(t,{keepScroll=false}={}){
+  if(TAB!==t)SCROLL[TAB]=window.scrollY;
+  TAB=t;store.set("aa.tab",t);
+  $$("nav.tabs button[data-tab]").forEach(b=>b.setAttribute("aria-current",b.dataset.tab===t?"page":"false"));
+  const go=()=>{render();window.scrollTo(0,keepScroll?(SCROLL[t]||0):0)};
+  if(document.startViewTransition&&!REDUCED){document.startViewTransition(go)}else{go();const v=$("#view");v.classList.remove("v-enter");void v.offsetWidth;v.classList.add("v-enter")}
 }
+function render(){({home:vHome,shelf:vShelf,wear:vWear,discover:vDiscover})[TAB]?.()}
+window.addEventListener("scroll",()=>$("header.top").classList.toggle("scrolled",window.scrollY>4),{passive:true});
 
-/* ---------- wear today */
-const WMO={0:"Clear",1:"Mostly clear",2:"Partly cloudy",3:"Cloudy",45:"Fog",48:"Fog",51:"Drizzle",53:"Drizzle",55:"Drizzle",61:"Rain",63:"Rain",65:"Heavy rain",71:"Snow",73:"Snow",75:"Heavy snow",80:"Showers",81:"Showers",82:"Heavy showers",95:"Thunderstorms"};
+/* =================================================================== FOR YOU */
+function greeting(){const hr=new Date().getHours();return hr<5?"Good night":hr<12?"Good morning":hr<17?"Good afternoon":"Good evening"}
 async function getWeather(){
-  if(WEATHER&&Date.now()-WEATHER.at<20*60e3)return WEATHER;
-  const s=STATE.settings||{};
+  if(WEATHER&&Date.now()-WEATHER.at<20*60e3)return WEATHER;const s=STATE.settings||{};
   try{const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${s.lat}&longitude=${s.lon}&current=temperature_2m,relative_humidity_2m,weather_code&temperature_unit=fahrenheit&timezone=auto`);
     const j=await r.json();WEATHER={t:Math.round(j.current.temperature_2m),hum:j.current.relative_humidity_2m,code:j.current.weather_code,at:Date.now()}}
   catch{WEATHER={t:null,at:Date.now()}}
   return WEATHER;
 }
 function seasonWeights(t){
-  if(t==null){const m=new Date().getMonth();const s=[3,4,5].includes(m)?"spring":[6,7,8].includes(m)?"summer":[9,10].includes(m)?"fall":m===11||m<2?"winter":"spring";return {[s]:1}}
+  if(t==null){const m=new Date().getMonth();const s=[2,3,4].includes(m)?"spring":[5,6,7].includes(m)?"summer":[8,9,10].includes(m)?"fall":"winter";return {[s]:1}}
   if(t>=85)return {summer:1,spring:.55};if(t>=72)return {summer:.85,spring:.9,fall:.45};if(t>=58)return {spring:.9,fall:.9,summer:.4,winter:.35};
   if(t>=42)return {fall:.9,winter:.85,spring:.4};return {winter:1,fall:.6};
 }
 function wearScore(r,ctx){
   const why=[],minus=[];let s=0;
   const sw=seasonWeights(ctx.t);const sfit=Math.max(0,...(r.seasons||[]).map(x=>sw[x]||0));s+=sfit*3;
-  if(sfit>=.85)why.push(ctx.t!=null?`Made for ${ctx.t}°F weather`:"Right for the season");else if(sfit<.4)minus.push("Not really a weather match");
-  if((r.time||[]).includes(ctx.time)){s+=1.5}else{s-=.5;minus.push(`Better for the ${ctx.time==="day"?"evening":"daytime"}`)}
+  if(sfit>=.85)why.push(ctx.t!=null?`Made for ${ctx.t}°F`:"Right for the season");else if(sfit<.4)minus.push("Not a weather match");
+  if((r.time||[]).includes(ctx.time))s+=1.5;else{s-=.5;minus.push(`Better ${ctx.time==="day"?"in the evening":"during the day"}`)}
   if((r.occasions||[]).includes(ctx.occ)){s+=2.4;why.push(`Fits ${OCCASIONS[ctx.occ].toLowerCase()}`)}
   if(ctx.occ==="office"||ctx.occ==="gym"){if(r.projection>=5){s-=1.6;minus.push("Very loud for close quarters")}else if(r.projection<=3)s+=.6}
-  if(ctx.occ==="club"||ctx.occ==="date"){if(r.projection>=4){s+=.7;why.push("Projects well")}}
-  if(ctx.t!=null&&ctx.t>=80&&ctx.hum>=65){const heavy=["sweet","vanilla","amber","oud","tobacco","gourmand","boozy","honey"].reduce((a,k)=>a+((r.accords||{})[k]||0),0);
-    if(heavy>150){s-=1.2;minus.push("Heavy in humid heat")}}
-  const last=STATE.wears.filter(w=>w.id===r.id).map(w=>w.date).sort().pop();
-  if(last){const days=(Date.now()-new Date(last+"T12:00"))/864e5;if(days<3){s-=1.4;minus.push(days<1?"You wore it today":"Worn in the last few days")}
-    else if(days>21){s+=.4;why.push("Haven't worn it in a while")}}
-  else{s+=.3}
+  if((ctx.occ==="club"||ctx.occ==="date")&&r.projection>=4){s+=.7;why.push("Projects well")}
+  if(ctx.t!=null&&ctx.t>=80&&ctx.hum>=65){const heavy=["sweet","vanilla","amber","oud","tobacco","gourmand","boozy","honey"].reduce((a,k)=>a+((r.accords||{})[k]||0),0);if(heavy>150){s-=1.2;minus.push("Heavy in humid heat")}}
+  const it=shelfItemFor(r.id);if(it?.rating)s+=(it.rating-3)*.35;
+  const last=lastWorn(r.id);
+  if(last){const days=(Date.now()-new Date(last+"T12:00"))/864e5;if(days<3){s-=1.4;minus.push(days<1?"Worn today":"Worn in the last few days")}else if(days>21){s+=.4;why.push("Haven't worn it in a while")}}else s+=.3;
   return {s,why,minus};
 }
-async function vToday(){
-  if(UI.today.time==null){const hr=new Date().getHours();UI.today.time=hr>=16||hr<4?"night":"day"}
-  $("#view").innerHTML=`<h2>What to wear</h2><p class="lede">Ranked from your shelf by the weather, the occasion and what you've worn lately.</p><div class="empty">Checking the weather…</div>`;
-  const w=await getWeather();if(TAB!=="today")return;
-  const ctx={t:w.t,hum:w.hum,occ:UI.today.occ,time:UI.today.time};
-  const ranked=STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending).map(r=>({r,...wearScore(r,ctx)})).sort((a,b)=>b.s-a.s);
-  const recent=STATE.wears.slice(-5).reverse();
+function wearCtx(w){if(UI.time==null){const hr=new Date().getHours();UI.time=hr>=16||hr<4?"night":"day"}return {t:w.t,hum:w.hum,occ:UI.occ,time:UI.time}}
+function logWear(id){const r=DB[id];STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===today()));
+  STATE.wears.push({id,name:r?.name,date:today(),occ:UI.occ});STATE.wears=STATE.wears.slice(-600);save();vib(12);toast(`Logged ${r?.name||"it"} for today.`)}
+function shelfSig(){return JSON.stringify([STATE.shelf.map(i=>[i.uid,i.rating]),STATE.wishlist.length,UI.recBudget,STATE.settings?.rec_for])}
+async function loadRec(force=false){const key=shelfSig();if(!force&&REC&&RECKEY===key)return REC;
+  REC=await api("/api/recommend",{method:"POST",body:JSON.stringify({budget:UI.recBudget,state:{shelf:STATE.shelf,wishlist:STATE.wishlist,wears:STATE.wears,settings:STATE.settings}})});RECKEY=key;
+  [...REC.gaps.flatMap(g=>g.items),...REC.loves.flatMap(l=>l.items),...REC.budget.flatMap(b=>b.items)].forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();return REC}
+
+async function vHome(){
+  const mine=shelfRecs();const pend=STATE.shelf.filter(i=>i.pending).length;
+  const name=PROFILE?.name||"";
   $("#view").innerHTML=`
-   <h2>What to wear</h2>
-   <div class="weather">${w.t!=null?`<span class="deg">${w.t}°</span><span class="cond">${h(WMO[w.code]||"")}${w.hum!=null?`, ${w.hum}% humidity`:""}<br>${h(STATE.settings.place||"")} <button class="link" id="chgPlace">change</button></span>`:`<span class="cond">Couldn't load the weather, so this goes by the season. <button class="link" id="chgPlace">Set your city</button></span>`}</div>
-   <label class="f">Occasion</label><div class="chips" role="group" aria-label="Occasion">${Object.entries(OCCASIONS).map(([k,v])=>`<button class="chip" data-occ="${k}" aria-pressed="${UI.today.occ===k}">${v}</button>`).join("")}</div>
-   <label class="f">When</label><div class="chips" role="group" aria-label="Time"><button class="chip" data-time="day" aria-pressed="${UI.today.time==="day"}">Daytime</button><button class="chip" data-time="night" aria-pressed="${UI.today.time==="night"}">Evening</button></div>
-   <h3>Your best picks</h3>
-   ${ranked.length?ranked.slice(0,4).map((x,n)=>`<div class="pick"><span class="rank">${n+1}</span><span class="blotter" style="${blotterStyle(x.r)}"></span>
-     <div class="main" style="flex:1"><button class="row" style="padding:0;border:0" data-open="${h(x.r.id)}" data-kind="rec"><span class="main"><span class="fname">${h(x.r.name)}</span><br><span class="fhouse">${h(x.r.house)}</span></span></button>
-     <ul class="why">${x.why.map(t=>`<li>${h(t)}</li>`).join("")}${x.minus.map(t=>`<li class="minus">${h(t)}</li>`).join("")}</ul>
-     <div style="margin-top:8px"><button class="btn small ghost" data-wear="${h(x.r.id)}">Wearing this today</button></div></div></div>`).join("")
-     :`<p class="empty">Add bottles to your shelf and they'll show up here.</p>`}
-   ${recent.length?`<h3>Recently worn</h3><div class="small muted">${recent.map(x=>`${h(DB[x.id]?.name||x.name||"")} — ${new Date(x.date+"T12:00").toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})}`).join("<br>")}</div>`:""}`;
-  document.querySelectorAll("[data-occ]").forEach(b=>b.onclick=()=>{UI.today.occ=b.dataset.occ;store.set("aa.occ",b.dataset.occ);vToday()});
-  document.querySelectorAll("[data-time]").forEach(b=>b.onclick=()=>{UI.today.time=b.dataset.time;vToday()});
-  document.querySelectorAll("[data-wear]").forEach(b=>b.onclick=()=>{logWear(b.dataset.wear);vToday()});
+   <section class="hero">
+     <svg class="lotus-bg" viewBox="${LOGO.icon.viewBox.join(" ")}" aria-hidden="true">${lotusMarkup()}</svg>
+     <div class="hi">${greeting()}${name?`, ${h(name)}`:""}</div>
+     <div class="wx" id="heroWx">${new Date().toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric"})}</div>
+     <div id="heroPick">${mine.length?`<div class="pick" style="opacity:.6"><span class="lbl">Finding today's pick…</span></div>`:`<div class="pick"><div><div class="lbl">Start here</div><div class="nm">Add your first bottle</div><div class="rs">Your picks, gaps and recommendations build from your shelf.</div></div></div>`}</div>
+   </section>
+   ${pend?`<div class="notice"><span>${pend} bottle${pend>1?"s need":" needs"} notes before they count.</span><button class="btn small" id="lookAll">Look up notes</button></div>`:""}
+   <section class="sec"><div class="sec-h"><h3>Your scent profile</h3>${mine.length?`<button class="link" data-tab-go="shelf">Your shelf</button>`:""}</div>
+     <p class="sub">${mine.length>=2?"What your shelf leans toward, weighted by your ratings and what you wear. Tap one to explore it.":"Add a few bottles and your profile appears here."}</p>
+     <div id="tasteOut">${mine.length>=2?tasteHTML(tasteVec()):""}</div><div id="covOut"></div></section>
+   <div class="chips" style="margin-top:18px"><button class="chip" id="recBudget" aria-pressed="${UI.recBudget}">Budget picks only</button>
+     <button class="chip" id="recFor">For: ${h({masculine:"him",feminine:"her",all:"everyone",auto:"auto"}[STATE.settings?.rec_for||"auto"])}</button></div>
+   <div id="recOut">${mine.length?skeletonRail():""}</div>
+   <div id="homeExtras"></div>`;
+  $("#recBudget").onclick=e=>{UI.recBudget=!UI.recBudget;store.set("aa.recBudget",UI.recBudget);e.currentTarget.setAttribute("aria-pressed",UI.recBudget);$("#recOut").innerHTML=skeletonRail();fillRecs()};
+  $("#recFor").onclick=()=>{const order=["auto","masculine","feminine","all"];const cur=STATE.settings?.rec_for||"auto";STATE.settings.rec_for=order[(order.indexOf(cur)+1)%4];save();
+    toast(`Recommending for ${({masculine:"him",feminine:"her",all:"everyone",auto:"you (auto)"})[STATE.settings.rec_for]}`);vHome()};
+  if($("#lookAll"))$("#lookAll").onclick=lookupPending;
+  bindTaste();homeExtras();
+  getWeather().then(w=>{if(TAB!=="home")return;
+    if(w.t!=null)$("#heroWx").textContent=`${new Date().toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric"})} · ${w.t}° ${WMO[w.code]||""}`;
+    if(!mine.length)return;const ctx=wearCtx(w);const best=mine.map(r=>({r,...wearScore(r,ctx)})).sort((a,b)=>b.s-a.s)[0];
+    const worn=STATE.wears.some(x=>x.id===best.r.id&&x.date===today());
+    $("#heroPick").innerHTML=`<button class="pick" data-open="${h(best.r.id)}" data-kind="rec">${bottle(best.r,64)}<div><div class="lbl">${ctx.time==="night"?"Tonight's":"Today's"} pick · ${h(OCCASIONS[ctx.occ])}</div>
+      <div class="nm">${h(best.r.name)}</div><div class="hs">${h(best.r.house)}</div><div class="rs">${h(best.why.slice(0,2).join(" · ")||"Best match from your shelf")}</div></div></button>
+      <div class="acts"><button class="btn small" id="heroWear">${worn?ICON.check+"Logged for today":"Wearing it"}</button><button class="btn small ghost" data-tab-go="wear">More picks</button></div>`;
+    $("#heroWear").onclick=e=>{logWear(best.r.id);e.currentTarget.innerHTML=ICON.check+"Logged for today";e.currentTarget.classList.add("done-pop")}});
+  if(mine.length)fillRecs();
+}
+function tasteHTML(vec){const top=Object.entries(vec).sort((a,b)=>b[1]-a[1]).slice(0,6);
+  return `<div class="taste">${top.map(([k,v],i)=>`<button class="tbar" data-browse="${h(k)}"><span>${h(k)}</span><span class="tr"><i style="width:${v}%;background:${ACCORD_COLORS[k]||"#B8AC90"};animation-delay:${i*60}ms"></i></span><span class="n">${v}</span></button>`).join("")}</div>`}
+function bindTaste(){$$("[data-browse]").forEach(b=>b.onclick=()=>{UI.browse=b.dataset.browse;UI.dq="";setTab("discover")})}
+async function fillRecs(){
+  try{const R=await loadRec();if(TAB!=="home")return;
+    $("#covOut").innerHTML=`<div class="cov">${R.coverage.map(g=>`<div class="cv ${g.count?"":"gap"}">${ring(Math.min(g.count,3),3,26,3.5,g.count?"var(--sage)":"var(--line2)")}<div><b>${h(g.title)}</b><span>${g.count?`${g.count} on your shelf`:"Missing"}</span></div></div>`).join("")}</div>`;
+    let html="";
+    R.gaps.forEach(g=>{html+=`<section class="sec"><div class="sec-h"><h3>${g.count?"Thin":"Missing"}: ${h(g.title)}</h3></div><p class="sub">${h(g.why[0].toUpperCase()+g.why.slice(1))}. ${g.count?`You only have ${h(g.have[0])}.`:"Nothing on your shelf covers this yet."}</p>
+      <div class="rail">${g.items.map(r=>cardHTML(DB[r.id]||r,friendTag(r)+(r.budget?`<span class="tag clone">Budget</span>`:""))).join("")}</div></section>`});
+    R.loves.forEach(l=>{html+=`<section class="sec"><div class="sec-h"><h3>Because you love ${h(l.fav.name)}</h3></div><p class="sub">Shares its signature notes — tap one to compare.</p>
+      <div class="rail">${l.items.map(r=>cardHTML(DB[r.id]||r,`<span class="tag">${Math.round(r.match*100)}%</span>`,r.shared?.length?`Shares ${r.shared.slice(0,3).join(", ")}`:"")).join("")}</div></section>`});
+    R.budget.forEach(b=>{html+=`<section class="sec"><div class="sec-h"><h3>Cheaper way to ${h(b.for.name)}</h3></div><p class="sub">From your wishlist — budget houses with the same signature notes.</p>
+      <div class="rail">${b.items.map(r=>cardHTML(DB[r.id]||r,`<span class="tag">${Math.round(r.match*100)}%</span>`,r.shared?.length?`Shares ${r.shared.slice(0,3).join(", ")}`:"",{noBB:true})).join("")}</div></section>`});
+    $("#recOut").innerHTML=html||`<p class="empty">Your shelf already covers the main scent types. Rate your bottles to sharpen your picks.</p>`;
+  }catch(e){if(TAB==="home")$("#recOut").innerHTML=`<p class="empty">Couldn't load recommendations (${h(e.message)}).</p>`}
+}
+function homeExtras(){
+  let html="";
+  const counts={};GROUP.forEach(p=>p.shelf.forEach(i=>{const r=rec(i)||(i.ref&&DB[i.ref]);if(!r||r.pending||shelfItemFor(r.id))return;counts[r.id]=(counts[r.id]||{r,n:0,who:[]});counts[r.id].n++;counts[r.id].who.push(p.name)}));
+  const fr=Object.values(counts).sort((a,b)=>b.n-a.n).slice(0,8);
+  if(fr.length)html+=`<section class="sec"><div class="sec-h"><h3>On your friends' shelves</h3></div><p class="sub">Ask for a spray before you buy.</p><div class="rail">${fr.map(x=>cardHTML(x.r,"",`${x.who.slice(0,2).join(" & ")}${x.who.length>2?" +"+(x.who.length-2):""}`)).join("")}</div></section>`;
+  const neglected=STATE.shelf.map(i=>[i,rec(i)]).filter(([,r])=>r&&!r.pending).map(([i,r])=>{const l=lastWorn(r.id);return [i,r,l?(Date.now()-new Date(l+"T12:00"))/864e5:999]}).filter(x=>x[2]>30).sort((a,b)=>b[2]-a[2]).slice(0,8);
+  if(neglected.length&&STATE.wears.length)html+=`<section class="sec"><div class="sec-h"><h3>Give these some love</h3></div><p class="sub">Bottles you haven't worn in a month or more.</p><div class="rail">${neglected.map(([i,r,d])=>cardHTML(r,"",d>=999?"Never logged":`${Math.round(d)} days ago`,{uid:i.uid,noBB:true})).join("")}</div></section>`;
+  $("#homeExtras").innerHTML=html;
+}
+async function lookupPending(){
+  const pend=STATE.shelf.filter(i=>i.pending&&i.custom);const btn=$("#lookAll");if(btn){btn.disabled=true;btn.textContent="Looking up…"}
+  let ok=0,fail="";
+  for(const i of pend){try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${i.custom.house} ${i.custom.name}`})});
+    addRec(r);i.rec=r;i.pending=false;delete i.custom;ok++;rebuildList();save()}catch(e){fail=e.message}}
+  toast(ok?`Loaded notes for ${ok} bottle${ok>1?"s":""}.`:(fail||"Couldn't look those up."));if(fail&&ok)setTimeout(()=>toast(fail),2800);render();
+}
+
+/* =================================================================== SHELF */
+function vShelf(){
+  const fr=GROUP.length;
+  $("#view").innerHTML=`<h2>Shelf</h2>${segHTML("shelfSeg",[["mine",`Mine · ${STATE.shelf.length}`],["wish",`Wishlist · ${STATE.wishlist.length}`],...(fr?[["friends","Friends"]]:[])],UI.shelfSeg)}<div id="sub"></div>`;
+  bindSeg("shelfSeg",k=>{UI.shelfSeg=k;store.set("aa.shelfSeg",k);shelfSub(true)});shelfSub();
+}
+function shelfSub(anim){
+  const sub=$("#sub");if(!sub)return;
+  if(UI.shelfSeg==="friends"&&!GROUP.length)UI.shelfSeg="mine";
+  ({mine:subMine,wish:subWish,friends:subFriends})[UI.shelfSeg]();
+  if(anim&&!REDUCED){sub.classList.remove("v-enter");void sub.offsetWidth;sub.classList.add("v-enter")}
+}
+function sortItems(items){
+  const by={name:(a,b)=>a[1].name.localeCompare(b[1].name),recent:(a,b)=>String(b[0].added||"").localeCompare(String(a[0].added||"")),
+    worn:(a,b)=>wearCount(b[1].id)-wearCount(a[1].id),rating:(a,b)=>(b[0].rating||0)-(a[0].rating||0),
+    blind:(a,b)=>((blindBuy(b[1])?.score)||0)-((blindBuy(a[1])?.score)||0)}[UI.sort]||(()=>0);
+  return items.sort((a,b)=>(a[1].pending-b[1].pending)||by(a,b));
+}
+function subMine(){
+  const items=STATE.shelf.map(i=>[i,rec(i)]).filter(x=>x[1]);const pend=items.filter(x=>x[1].pending).length;
+  let shown=items;
+  if(UI.shelfQ){const t=norm(UI.shelfQ).split(" ");shown=shown.filter(([,r])=>t.every(w=>norm(r.house+" "+r.name+" "+Object.keys(r.accords||{}).join(" ")).includes(w)))}
+  if(UI.season)shown=shown.filter(([,r])=>(r.seasons||[]).includes(UI.season));
+  sortItems(shown);
+  const houses=new Set(items.map(([,r])=>norm(r.house))).size;
+  $("#sub").innerHTML=`
+   <p class="lede">${items.length} bottle${items.length===1?"":"s"} from ${houses} house${houses===1?"":"s"}. ${gapLine(items.map(x=>x[1]).filter(r=>!r.pending))}</p>
+   ${pend?`<div class="notice"><span>${pend} bottle${pend>1?"s don't":" doesn't"} have notes yet.</span><button class="btn small" id="lookAll">Look up notes</button></div>`:""}
+   <div class="bar"><label class="search">${ICON.search}<input id="shelfQ" type="text" placeholder="Search your shelf or an accord" value="${h(UI.shelfQ)}" aria-label="Search your shelf"></label>
+     <button class="iconbtn" id="viewTog" aria-label="Switch to ${UI.view==="grid"?"list":"grid"} view">${UI.view==="grid"?ICON.list:ICON.grid}</button></div>
+   <div class="bar" style="margin-top:0"><div class="chips scroll" style="flex:1;margin-right:0">${["",...SEASONS].map(s=>`<button class="chip" data-season="${s}" aria-pressed="${UI.season===s}">${s?s[0].toUpperCase()+s.slice(1):"All"}</button>`).join("")}</div>
+     <select id="sortSel" aria-label="Sort" style="width:auto;border-radius:999px;padding:7px 12px;font-size:13.5px">${[["name","A–Z"],["recent","Newest"],["worn","Most worn"],["rating","My rating"],["blind","Blind buy"]].map(([k,l])=>`<option value="${k}" ${UI.sort===k?"selected":""}>${l}</option>`).join("")}</select></div>
+   <div id="shelfList">${shelfListHTML(shown)}</div>`;
+  $("#shelfQ").oninput=e=>{UI.shelfQ=e.target.value;let sh=items;if(UI.shelfQ){const t=norm(UI.shelfQ).split(" ");sh=sh.filter(([,r])=>t.every(w=>norm(r.house+" "+r.name+" "+Object.keys(r.accords||{}).join(" ")).includes(w)))}
+    if(UI.season)sh=sh.filter(([,r])=>(r.seasons||[]).includes(UI.season));$("#shelfList").innerHTML=shelfListHTML(sortItems(sh))};
+  $$("[data-season]").forEach(b=>b.onclick=()=>{UI.season=b.dataset.season;subMine()});
+  $("#sortSel").onchange=e=>{UI.sort=e.target.value;store.set("aa.sort",UI.sort);subMine()};
+  $("#viewTog").onclick=()=>{UI.view=UI.view==="grid"?"list":"grid";store.set("aa.view",UI.view);subMine()};
+  if($("#lookAll"))$("#lookAll").onclick=lookupPending;
+}
+function shelfListHTML(shown){
+  if(!shown.length)return `<p class="empty">${STATE.shelf.length?"Nothing matches. Clear the search or pick another season.":"Your shelf is empty. Tap + to add your first bottle."}</p>`;
+  if(UI.view==="grid")return `<div class="grid">${shown.map(([i,r])=>cardHTML(r,`${i.rating?`<span class="tag">${"★".repeat(i.rating)}</span>`:""}${friendTag(r)}`,"",{uid:i.uid})).join("")}</div>`;
+  return `<div class="list" style="margin-top:8px">${shown.map(([i,r])=>rowHTML(r,i,`${i.rating?`<span class="tag">${"★".repeat(i.rating)}</span>`:""}${wearCount(r.id)?`<span class="tag">Worn ${wearCount(r.id)}×</span>`:""}${friendTag(r)}`)).join("")}</div>`;
+}
+function gapLine(rs){
+  if(rs.length<3)return "Add a few bottles to see what your wardrobe is missing.";
+  const cnt={};SEASONS.forEach(s=>cnt[s]=rs.filter(r=>(r.seasons||[]).includes(s)).length);
+  const fam={};rs.forEach(r=>{const f=family(r);fam[f]=(fam[f]||0)+1});const topF=Object.entries(fam).sort((a,b)=>b[1]-a[1])[0];
+  const low=SEASONS.slice().sort((a,b)=>cnt[a]-cnt[b])[0];
+  let s=`Mostly ${FAMILY_WORD[topF[0]]}.`;if(cnt[low]<=Math.max(2,rs.length*.25))s+=` Thinnest for ${low}.`;return s;
+}
+function subWish(){
+  const items=STATE.wishlist.map(i=>[i,rec(i)]).filter(x=>x[1]);
+  $("#sub").innerHTML=`<p class="lede">Bottles you want next — with cheaper ways in, who can lend you a spray, and where to buy.</p>
+   <div class="bar"><button class="btn small" id="addWish">Add to wishlist</button></div>
+   ${items.length?`<div class="list">${items.map(([i,r])=>{const cl=clonesOf(originalOf(r)||r);const own=cl.find(c=>ownedIds().has(c.id));const fo=friendsOwning(r);
+     const extra=`${r.price?`<span class="tag">${h(r.price)}</span>`:""}${fo.length?`<span class="tag own">${h(fo.join(" & "))} ${fo.length>1?"have":"has"} it</span>`:""}${own?`<span class="tag clone">You own ${h(own.name)}</span>`:cl.length?`<span class="tag clone">${cl.length} clone${cl.length>1?"s":""}</span>`:""}`;
+     return rowHTML(r,null,extra)}).join("")}</div>`:`<p class="empty">Nothing here yet. Open any fragrance and tap “Wishlist”.</p>`}`;
+  $("#addWish").onclick=()=>openAdd("wishlist");
+}
+function subFriends(){
+  if(!UI.friend||!GROUP.find(p=>p.key===UI.friend))UI.friend=GROUP[0]?.key;
+  const f=GROUP.find(p=>p.key===UI.friend);
+  const items=f.shelf.map((i,n)=>{const x={...i,uid:"f"+n,custom:i.rec||i.ref?null:{name:i.name,house:i.house},pending:!i.rec&&!i.ref};return [x,rec(x)]}).filter(x=>x[1]);
+  const mine=ownedIds();const both=items.filter(([,r])=>mine.has(r.id)).length;
+  $("#sub").innerHTML=`<div class="chips scroll" style="margin-top:6px">${GROUP.map(p=>`<button class="chip" data-who="${h(p.key)}" aria-pressed="${p.key===UI.friend}">${h(p.name)}</button>`).join("")}</div>
+   <p class="lede" style="margin-top:12px">${h(f.name)} has ${items.length} bottle${items.length===1?"":"s"}${both?` — you share ${both}`:""}. Tap one to see it, then ask before you borrow a spray.</p>
+   <div class="grid">${items.map(([,r])=>cardHTML(r,mine.has(r.id)?`<span class="tag own">You have it</span>`:"")).join("")}</div>`;
+  $$("[data-who]").forEach(b=>b.onclick=()=>{UI.friend=b.dataset.who;subFriends()});
+}
+
+/* =================================================================== WEAR */
+function vWear(){
+  $("#view").innerHTML=`<h2>Wear</h2>${segHTML("wearSeg",[["today","Today"],["layer","Layering"],["log","Log"]],UI.wearSeg)}<div id="sub"></div>`;
+  bindSeg("wearSeg",k=>{UI.wearSeg=k;wearSub(true)});wearSub();
+}
+function wearSub(anim){({today:subToday,layer:subLayer,log:subLog})[UI.wearSeg]();
+  if(anim&&!REDUCED){const s=$("#sub");s.classList.remove("v-enter");void s.offsetWidth;s.classList.add("v-enter")}}
+async function subToday(){
+  $("#sub").innerHTML=`<div class="empty">Checking the weather…</div>`;
+  const w=await getWeather();if(TAB!=="wear"||UI.wearSeg!=="today")return;const ctx=wearCtx(w);
+  const ranked=shelfRecs().map(r=>({r,...wearScore(r,ctx)})).sort((a,b)=>b.s-a.s);const top=ranked[0];
+  $("#sub").innerHTML=`
+   <div class="wx-row">${w.t!=null?`<span class="deg">${w.t}°</span><span class="cond">${h(WMO[w.code]||"")}${w.hum!=null?` · ${w.hum}% humidity`:""}<br>${h(STATE.settings.place||"")} · <button class="link" id="chgPlace">change</button></span>`:`<span class="cond">No weather right now, so this goes by the season. <button class="link" id="chgPlace">Set your city</button></span>`}</div>
+   <div class="chips scroll" style="margin-top:10px" role="group" aria-label="Occasion">${Object.entries(OCCASIONS).map(([k,v])=>`<button class="chip" data-occ="${k}" aria-pressed="${UI.occ===k}">${v}</button>`).join("")}</div>
+   ${segHTML("timeSeg",[["day","Daytime"],["night","Evening"]],UI.time)}
+   ${top?`<div class="toppick">${bottle(top.r,96)}<div><div class="tiny muted">Best pick</div><button class="link" style="text-decoration:none;color:inherit" data-open="${h(top.r.id)}" data-kind="rec"><span class="nm">${h(top.r.name)}</span></button><div class="fhouse">${h(top.r.house)}</div>
+     <ul class="why">${top.why.map(t=>`<li>${h(t)}</li>`).join("")}${top.minus.map(t=>`<li class="minus">${h(t)}</li>`).join("")}</ul>
+     <div style="margin-top:10px"><button class="btn small" data-wear="${h(top.r.id)}">${STATE.wears.some(x=>x.id===top.r.id&&x.date===today())?ICON.check+"Logged":"Wearing this"}</button></div></div></div>
+     <div class="sec"><h3>Also good</h3><div class="list">${ranked.slice(1,5).map(x=>rowHTML(x.r,shelfItemFor(x.r.id),`<span class="tag">${h(x.why[0]||x.minus[0]||"")}</span>`,{noAcc:true,noBB:true})).join("")}</div></div>`
+   :`<p class="empty">Add bottles to your shelf and your daily picks appear here.</p>`}`;
+  $$("[data-occ]").forEach(b=>b.onclick=()=>{UI.occ=b.dataset.occ;store.set("aa.occ",UI.occ);vib(6);subToday()});
+  bindSeg("timeSeg",k=>{UI.time=k;setTimeout(subToday,180)});
+  $$("[data-wear]").forEach(b=>b.onclick=()=>{logWear(b.dataset.wear);b.innerHTML=ICON.check+"Logged";b.classList.add("done-pop")});
   $("#chgPlace").onclick=openSettings;
 }
-function logWear(id){const r=DB[id];STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===today()));
-  STATE.wears.push({id,name:r?.name,date:today(),occ:UI.today.occ});STATE.wears=STATE.wears.slice(-400);save();toast(`Logged ${r?.name||"it"} for today.`)}
-
-/* ---------- dupes */
-function vDupes(){
-  $("#view").innerHTML=`<h2>Find a dupe</h2><p class="lede">Type a fragrance you want. You'll see known clones, cheaper scents with the same profile, and anything on your shelf that already covers it.</p>
-   <div class="bar"><label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-   <input id="dupeQ" type="text" placeholder="e.g. Tom Ford Tobacco Vanille" value="${h(UI.dupeQ)}" aria-label="Fragrance to find dupes for" autocomplete="off"></label></div>
-   <div id="dupeSugg"></div><div id="dupeOut"></div>`;
-  const inp=$("#dupeQ");
-  const sug=(remote=[])=>{UI.dupeQ=inp.value;const res=mergeRes(search(inp.value,6),remote,8);
-    $("#dupeSugg").innerHTML=inp.value.trim().length<2?"":`<div class="sugg">${res.map(r=>`<button data-pick="${h(r.id)}"><span class="blotter" style="${blotterStyle(r)}"></span><span><b>${h(r.name)}</b> <span class="muted small">${h(r.house)}${r.source==="parfumo"&&r.year?` · ${r.year}`:""}</span></span></button>`).join("")}
-      <button data-ai="1"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(inp.value.trim())}”${INFO.fragella?"":" with AI"}</span></button></div>`;
-    document.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>{UI.dupeId=b.dataset.pick;UI.dupeQ=DB[UI.dupeId].name;vDupes()});
-    const a=$("[data-ai]");if(a)a.onclick=()=>aiDupes(inp.value.trim())};
-  inp.oninput=()=>{sug();remoteSearch(inp.value,rr=>{if($("#dupeQ")===inp)sug(rr)})};inp.onkeydown=e=>{if(e.key==="Enter"){const r=search(inp.value,1)[0];if(r){UI.dupeId=r.id;UI.dupeQ=r.name;vDupes()}else aiDupes(inp.value.trim())}};
-  if(UI.dupeId&&DB[UI.dupeId])renderDupes(DB[UI.dupeId]);
-  else if(!UI.dupeQ)$("#dupeOut").innerHTML=`<h3>Try one of these</h3><div class="list">${["tom-ford-tobacco-vanille","creed-aventus","maison-francis-kurkdjian-baccarat-rouge-540","kilian-angels-share","xerjoff-erba-pura","dior-sauvage-elixir"].filter(id=>DB[id]).map(id=>rowHTML(DB[id])).join("")}</div>`;
-}
-async function aiDupes(q){
-  if(q.length<3)return toast("Type the full name first.");
-  $("#dupeSugg").innerHTML="";$("#dupeOut").innerHTML=`<p class="empty">Looking up ${h(q)}…</p>`;
-  try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();UI.dupeId=r.id;UI.dupeQ=r.name;vDupes();refreshInfo()}
-  catch(e){$("#dupeOut").innerHTML=`<p class="empty">${h(e.message)}</p>`}
-}
-function renderDupes(t){
-  const owned=ownedIds();const orig=originalOf(t);const target=orig||t;
-  const known=clonesOf(target).filter(c=>c.id!==t.id);
-  const tierN=p=>({"$":1,"$$":2,"$$$":3,"$$$$":4}[p]||2);
-  const similar=LIST.filter(x=>x.id!==t.id&&x.id!==target.id&&!known.includes(x)&&!owned.has(x.id)&&x.price&&norm(x.house)!==norm(target.house)&&tierN(x.price)<tierN(target.price))
-    .map(x=>[x,similarity(target,x)]).filter(x=>x[1]>=.62).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  const shelfMatch=STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending&&r.id!==target.id).map(r=>[r,similarity(target,r)]).filter(x=>x[1]>=.72).sort((a,b)=>b[1]-a[1]).slice(0,3);
-  const aiD=(target.dupes||t.dupes||[]);
-  const own=x=>owned.has(x.id)?`<span class="tag own">On your shelf</span>`:friendTag(x);
-  $("#dupeOut").innerHTML=`
-   <div style="margin-top:6px">${rowHTML(t,null,`<span class="tag">${h(t.price||"")} ${h(PRICE_WORD[t.price]||"")}</span>${own(t)}`)}</div>
-   ${orig?`<p class="small">This is a clone of <button class="link" data-open="${h(orig.id)}" data-kind="rec">${h(orig.name)}</button> by ${h(orig.house)}. Other alternatives below are for the original.</p>`:""}
-   ${shelfMatch.length?`<h3>Already on your shelf</h3><div class="list">${shelfMatch.map(([r,s])=>rowHTML(r,null,`<span class="tag own">${Math.round(s*100)}% match</span>`)).join("")}</div>`:""}
-   <h3>Known clones</h3>
-   ${known.length?`<div class="list">${known.map(c=>rowHTML(c,null,`<span class="tag">${h(c.price)} ${h(PRICE_WORD[c.price])}</span>${own(c)}`)).join("")}</div>`:`<p class="small muted">None in the database yet.</p>`}
-   ${aiD.length?`<h3>AI-suggested dupes</h3><p class="small muted">From an AI lookup — check reviews before buying.</p><div class="list">${aiD.map(d=>{const m=search(d.house+" "+d.name,1)[0];
-      return `<div class="row" style="cursor:default"><span class="blotter ${m?"":"pending"}" style="${m?blotterStyle(m):""}"></span><span class="main"><span class="fname">${h(d.name)}</span><br><span class="fhouse">${h(d.house)}</span>
-      <span class="meta"><span class="tag">${h(d.closeness)}</span><span class="tag">${h(d.price)} ${h(PRICE_WORD[d.price]||"")}</span>${m&&owned.has(m.id)?`<span class="tag own">On your shelf</span>`:""}</span>
-      <span class="shops" style="margin-top:8px">${shopLinks(d).slice(0,3).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</span></span></div>`}).join("")}</div>`
-     :(t.source!=="ai"&&INFO.ai?`<p><button class="btn small ghost" id="moreAI">Ask AI for more dupes</button></p>`:"")}
-   ${similar.length?`<h3>Same profile, cheaper</h3><div class="list">${similar.map(([r,s])=>rowHTML(r,null,`<span class="tag">${Math.round(s*100)}% match</span><span class="tag">${h(r.price)} ${h(PRICE_WORD[r.price])}</span>${own(r)}`)).join("")}</div>`:""}
-   <h3>Smells similar</h3><p class="small muted">Ranked by how many of its signature notes they share${INFO.fragella?", plus Fragella's current matches":""}. Cheaper houses get a small boost.</p><div id="simOut" class="list"><p class="empty">Finding matches…</p></div>
-   <h3>Shop the original</h3><div class="shops">${shopLinks(target).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div>`;
-  if($("#moreAI"))$("#moreAI").onclick=()=>aiDupes(`${target.house} ${target.name}`);
-  const shown=new Set([t.id,target.id,...known.map(x=>x.id),...similar.map(x=>x[0].id),...shelfMatch.map(x=>x[0].id)]);
-  api("/api/similar",{method:"POST",body:JSON.stringify({rec:target,limit:16})}).then(j=>{
-    if(UI.dupeId!==t.id||!$("#simOut"))return;
-    const res=j.results.filter(r=>!shown.has(r.id));res.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
-    $("#simOut").innerHTML=(j.note?`<p class="small muted">${h(j.note)}</p>`:"")+res.slice(0,12).map(r=>rowHTML(r,null,`<span class="tag">${Math.round(r.match*100)}% match</span>${r.budget?`<span class="tag clone">Budget</span>`:""}${(r.shared||[]).length?`<span class="tag">Shares ${h(r.shared.slice(0,3).join(", "))}</span>`:""}${owned.has(r.id)?`<span class="tag own">On your shelf</span>`:friendTag(r)}`)).join("")||`<p class="small muted">No close matches found.</p>`;
-  }).catch(()=>{if($("#simOut"))$("#simOut").innerHTML=`<p class="small muted">Couldn't load matches right now.</p>`});
-}
-
-/* ---------- layering */
-const PAIR={"fresh|sweet":.9,"fresh|woody":.85,"fresh|amber":.85,"fresh|dark":.6,"fresh|spicy":.65,"fresh|floral":.7,"fresh|fresh":.45,"fresh|fruity":.7,"fresh|aquatic":.55,"fresh|musky":.75,
- "aquatic|sweet":.6,"aquatic|woody":.75,"aquatic|amber":.7,"aquatic|dark":.25,"aquatic|spicy":.5,"aquatic|floral":.55,"aquatic|aquatic":.35,"aquatic|fruity":.65,"aquatic|musky":.75,
- "fruity|sweet":.7,"fruity|woody":.8,"fruity|amber":.75,"fruity|dark":.65,"fruity|spicy":.6,"fruity|floral":.75,"fruity|fruity":.4,"fruity|musky":.8,
- "sweet|woody":.85,"sweet|amber":.6,"sweet|dark":.85,"sweet|spicy":.9,"sweet|floral":.65,"sweet|sweet":.3,"sweet|musky":.7,
- "spicy|woody":.8,"spicy|amber":.8,"spicy|dark":.8,"spicy|floral":.6,"spicy|spicy":.4,"spicy|musky":.65,
+const PAIR={"fresh|sweet":.9,"fresh|woody":.85,"amber|fresh":.85,"dark|fresh":.6,"fresh|spicy":.65,"floral|fresh":.7,"fresh|fresh":.45,"fresh|fruity":.7,"aquatic|fresh":.55,"fresh|musky":.75,
+ "aquatic|sweet":.6,"aquatic|woody":.75,"amber|aquatic":.7,"aquatic|dark":.25,"aquatic|spicy":.5,"aquatic|floral":.55,"aquatic|aquatic":.35,"aquatic|fruity":.65,"aquatic|musky":.75,
+ "fruity|sweet":.7,"fruity|woody":.8,"amber|fruity":.75,"dark|fruity":.65,"fruity|spicy":.6,"floral|fruity":.75,"fruity|fruity":.4,"fruity|musky":.8,
+ "sweet|woody":.85,"amber|sweet":.6,"dark|sweet":.85,"spicy|sweet":.9,"floral|sweet":.65,"sweet|sweet":.3,"musky|sweet":.7,
+ "spicy|woody":.8,"amber|spicy":.8,"dark|spicy":.8,"floral|spicy":.6,"spicy|spicy":.4,"musky|spicy":.65,
  "amber|woody":.8,"amber|dark":.7,"amber|floral":.7,"amber|amber":.35,"amber|musky":.75,
- "woody|dark":.6,"woody|floral":.8,"woody|woody":.5,"woody|musky":.75,"dark|floral":.85,"dark|dark":.35,"dark|musky":.6,
- "floral|floral":.45,"floral|musky":.8,"musky|musky":.4};
-const WHY={"fresh|sweet":"Bright top over a sweet, creamy base — adds lift without losing warmth","fresh|woody":"Citrus or herbs freshen up the woods","fresh|amber":"Fresh notes cut through amber's heaviness",
- "sweet|dark":"Sweetness rounds off smoke, tobacco or oud","sweet|spicy":"Spice keeps the sweetness from going sugary","sweet|woody":"Woods give the sweet notes structure",
- "dark|floral":"Rose-and-oud style contrast","fruity|woody":"Juicy fruit over dry woods","spicy|amber":"Classic warm spice and resin","woody|floral":"Florals soften the woods",
- "amber|woody":"Warm, rich and cohesive","fruity|musky":"Musk makes the fruit last longer","floral|musky":"Musk makes the florals skin-close and smooth","sweet|sweet":"Two sweet scents usually turn cloying",
- "aquatic|dark":"Marine notes tend to clash with smoke and leather"};
+ "dark|woody":.6,"floral|woody":.8,"woody|woody":.5,"musky|woody":.75,"dark|floral":.85,"dark|dark":.35,"dark|musky":.6,"floral|floral":.45,"floral|musky":.8,"musky|musky":.4};
+const WHY={"fresh|sweet":"A bright top over a sweet, creamy base","fresh|woody":"Citrus or herbs freshen up the woods","amber|fresh":"Fresh notes cut through amber's weight",
+ "dark|sweet":"Sweetness rounds off smoke, tobacco or oud","spicy|sweet":"Spice keeps the sweetness from going sugary","sweet|woody":"Woods give the sweet notes structure",
+ "dark|floral":"A rose-and-oud style contrast","fruity|woody":"Juicy fruit over dry woods","amber|spicy":"Classic warm spice and resin","floral|woody":"Florals soften the woods",
+ "amber|woody":"Warm, rich and cohesive","fruity|musky":"Musk makes the fruit last longer","floral|musky":"Musk makes florals smooth and close","sweet|sweet":"Two sweet scents usually turn cloying","aquatic|dark":"Marine notes tend to clash with smoke and leather"};
 function pairScore(a,b){
-  const fa=family(a),fb=family(b);const k=[fa,fb].sort().join("|");let s=PAIR[k]??PAIR[[fb,fa].join("|")]??.55;
-  const sec=(r)=>topAccords(r,3).map(x=>FAMILY[x[0]]);const sa=sec(a),sb=sec(b);
-  s*=.82;
-  const sharedSecondary=sa.filter(x=>sb.includes(x)).length;s+=sharedSecondary*.025;   // a shared thread ties them together
+  const fa=family(a),fb=family(b);const k=[fa,fb].sort().join("|");let s=(PAIR[k]??.55)*.82;
+  const sec=r=>topAccords(r,3).map(x=>FAMILY[x[0]]);s+=sec(a).filter(x=>sec(b).includes(x)).length*.025;
   if((a.accords?.rose||b.accords?.rose)&&(a.accords?.oud||b.accords?.oud))s+=.07;
   if((a.accords?.citrus>=60&&(b.accords?.vanilla>=50||b.accords?.amber>=60))||(b.accords?.citrus>=60&&(a.accords?.vanilla>=50||a.accords?.amber>=60)))s+=.04;
-  const pa=a.projection||3,pb=b.projection||3;
-  if(pa>=5&&pb>=5)s-=.15;else if(Math.abs(pa-pb)<=1)s+=.03;                          // balanced strength blends better
-  const sim=similarity(a,b);if(sim>.85)s-=.15;else s+=(.5-Math.abs(sim-.45))*.08;        // related but not the same
-  s=Math.max(.05,Math.min(.97,s));
-  const heavy=(r)=>["amber","vanilla","oud","tobacco","leather","woody","sweet","balsamic"].reduce((t,x)=>t+(r.accords?.[x]||0),0);
+  const pa=a.projection||3,pb=b.projection||3;if(pa>=5&&pb>=5)s-=.15;else if(Math.abs(pa-pb)<=1)s+=.03;
+  const sim=similarity(a,b);if(sim>.85)s-=.15;else s+=(.5-Math.abs(sim-.45))*.08;s=clamp(s,.05,.97);
+  const heavy=r=>["amber","vanilla","oud","tobacco","leather","woody","sweet","balsamic"].reduce((t,x)=>t+(r.accords?.[x]||0),0);
   const [base,top]=heavy(a)>=heavy(b)?[a,b]:[b,a];
-  const sprays=(top.projection>=base.projection+1)?"1 spray":"2 sprays";
-  const acc2=r=>topAccords(r,2).map(x=>x[0]).join(" and ");
-  const why=(WHY[k]||WHY[[fb,fa].join("|")]||(sim>.85?"Very similar — layering adds little":"Different enough to build something new"))
-    +`. ${top.name} brings ${acc2(top)}; ${base.name} brings ${acc2(base)}.`;
-  const warn=a.projection>=5&&b.projection>=5?"Both are loud — go light, 1 spray each.":sim>.85?"These smell alike, so layering mostly just makes it stronger.":"";
-  return {s,why,warn,how:`${base.name} first (${base.projection>=4?"1–2 sprays":"2 sprays"}) on chest and neck, then ${top.name} on top (${sprays}).`};
+  const why=(WHY[k]||(sim>.85?"Very similar, so layering adds little":"Different enough to build something new"));
+  const warn=pa>=5&&pb>=5?"Both are loud — 1 spray each.":sim>.85?"These smell alike — layering mostly makes it stronger.":"";
+  return {s,why,warn,base,top,how:`${base.name} first (${base.projection>=4?"1–2":"2"} sprays), then ${top.name} on top (${top.projection>=base.projection+1?"1 spray":"2 sprays"}).`};
 }
-function vLayer(){
-  const shelf=STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending);
-  if(shelf.length<2){$("#view").innerHTML=`<h2>Layering</h2><p class="empty">Add at least two bottles with notes to get pairings.</p>`;return}
+function subLayer(){
+  const shelf=shelfRecs();
+  if(shelf.length<2){$("#sub").innerHTML=`<p class="empty">Add at least two bottles with notes to get pairings.</p>`;return}
   if(UI.layerBase&&!shelf.find(r=>r.id===UI.layerBase))UI.layerBase=null;
-  const base=UI.layerBase?DB[UI.layerBase]:null;
-  let pairs=[];
+  const base=UI.layerBase?DB[UI.layerBase]:null;let pairs=[];
   if(base)pairs=shelf.filter(r=>r.id!==base.id).map(r=>({a:base,b:r,...pairScore(base,r)}));
   else for(let i=0;i<shelf.length;i++)for(let j=i+1;j<shelf.length;j++)pairs.push({a:shelf[i],b:shelf[j],...pairScore(shelf[i],shelf[j])});
   pairs.sort((x,y)=>y.s-x.s);
   if(!base){const used={};pairs=pairs.filter(p=>{const ok=(used[p.a.id]||0)<2&&(used[p.b.id]||0)<2;if(ok){used[p.a.id]=(used[p.a.id]||0)+1;used[p.b.id]=(used[p.b.id]||0)+1}return ok})}
-  $("#view").innerHTML=`<h2>Layering</h2><p class="lede">Combinations from your shelf, scored on how the scent families work together. Pick a bottle to build around it.</p>
-   <label class="f" for="lbase">Build around</label><select id="lbase"><option value="">Best combos on my whole shelf</option>${shelf.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(r=>`<option value="${h(r.id)}" ${UI.layerBase===r.id?"selected":""}>${h(r.name)} — ${h(r.house)}</option>`).join("")}</select>
-   <h3>${base?`Best with ${h(base.name)}`:"Top combos"}</h3>
-   <div>${pairs.slice(0,8).map(p=>`<div class="pair"><span class="blotter" style="${blotterStyle(p.a)}"></span><span class="blotter" style="${blotterStyle(p.b)}"></span>
-     <div class="main"><span class="fname" style="font-size:18px">${h(p.a.name)} + ${h(p.b.name)}</span>
-     <div class="small muted">${h(p.why)}</div><div class="how">${h(p.how)}</div>${p.warn?`<div class="small" style="color:var(--warn);margin-top:4px">${h(p.warn)}</div>`:""}</div>
-     <span class="score" aria-label="Score ${Math.round(p.s*100)} out of 100">${Math.round(p.s*100)}</span></div>`).join("")}</div>
-   ${base?`<h3>Avoid with ${h(base.name)}</h3><div class="small muted">${pairs.slice(-3).reverse().map(p=>`${h(p.b.name)} — ${h(p.warn||p.why)}`).join("<br>")}</div>`:""}
-   <p class="small muted" style="margin-top:18px">Scores are a starting point from note families, not a guarantee. Test on skin before a night out.</p>`;
-  $("#lbase").onchange=e=>{UI.layerBase=e.target.value||null;vLayer()};
+  $("#sub").innerHTML=`<p class="lede">Pick a bottle to build around, or browse the best combos on your shelf.</p>
+   <div class="rail pickrail"><button class="pcard" data-base="" aria-pressed="${!base}"><span class="plate" style="font:600 18px var(--serif)">Whole shelf</span><span class="nm">Best combos</span><span class="hs">All your bottles</span></button>
+   ${shelf.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(r=>`<button class="pcard" data-base="${h(r.id)}" aria-pressed="${UI.layerBase===r.id}"><span class="plate">${bottle(r,74)}</span><span class="nm">${h(r.name)}</span><span class="hs">${h(r.house)}</span></button>`).join("")}</div>
+   <div class="sec"><h3>${base?`Best with ${h(base.name)}`:"Top combos"}</h3>
+   ${pairs.slice(0,8).map(p=>`<div class="pair"><div class="duo">${bottle(p.base,50)}${bottle(p.top,44)}</div><div><span class="fname" style="font-size:18px">${h(p.a.name)} + ${h(p.b.name)}</span>
+     <div class="small muted">${h(p.why)}</div><div class="small" style="margin-top:3px">${h(p.how)}</div>${p.warn?`<div class="small" style="color:var(--warn);margin-top:3px">${h(p.warn)}</div>`:""}</div>
+     <div class="ringscore">${ring(p.s*100)}<span>${Math.round(p.s*100)}</span></div></div>`).join("")}</div>
+   ${base?`<div class="sec"><h3>Skip with ${h(base.name)}</h3><p class="small muted">${pairs.slice(-3).reverse().map(p=>`${h(p.b.name)} — ${h(p.warn||p.why)}`).join("<br>")}</p></div>`:""}
+   <p class="tiny muted" style="margin-top:16px">Scores come from scent families, not chemistry — test on skin before a night out.</p>`;
+  $$("[data-base]").forEach(b=>b.onclick=()=>{UI.layerBase=b.dataset.base||null;vib(6);subLayer()});
+}
+function subLog(){
+  const ws=STATE.wears.slice().sort((a,b)=>b.date.localeCompare(a.date));
+  const month=today().slice(0,7);const thisMonth=ws.filter(w=>w.date.startsWith(month)).length;
+  const cnt={};ws.forEach(w=>cnt[w.id]=(cnt[w.id]||0)+1);const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,5);const mx=top[0]?.[1]||1;
+  const never=shelfRecs().filter(r=>!cnt[r.id]);
+  const byDay={};ws.slice(0,60).forEach(w=>{(byDay[w.date]=byDay[w.date]||[]).push(w)});
+  $("#sub").innerHTML=`
+   <div class="facts"><div class="fact"><span class="k">Worn this month</span><b style="font:600 28px var(--serif)">${thisMonth}</b></div><div class="fact"><span class="k">Never logged</span><b style="font:600 28px var(--serif)">${never.length}</b> <span class="small muted">of ${shelfRecs().length}</span></div></div>
+   ${top.length?`<div class="sec"><h3>Most worn</h3><div class="statbars">${top.map(([id,n])=>{const r=DB[id];return `<button class="tbar" style="grid-template-columns:130px 1fr 28px" data-open="${h(id)}" data-kind="rec"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h(r?.name||id)}</span><span class="tr"><i style="width:${n/mx*100}%;background:var(--gold-ink)"></i></span><span class="n">${n}</span></button>`}).join("")}</div></div>`:""}
+   <div class="sec"><h3>History</h3>${Object.keys(byDay).length?Object.entries(byDay).map(([d,arr])=>`<div class="logday">${new Date(d+"T12:00").toLocaleDateString(undefined,{weekday:"long",month:"short",day:"numeric"})}</div>
+     ${arr.map(w=>{const r=DB[w.id]||{name:w.name||"?",house:"",id:w.id};return `<div class="row" style="cursor:default">${bottle(r,36)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(OCCASIONS[w.occ]||"")}</span></span><button class="iconbtn" style="width:34px;height:34px" data-unwear="${h(w.id)}|${h(w.date)}" aria-label="Remove">${ICON.x}</button></div>`}).join("")}`).join(""):`<p class="empty">Tap “Wearing this” on any bottle and it shows up here.</p>`}</div>`;
+  $$("[data-unwear]").forEach(b=>b.onclick=()=>{const [id,d]=b.dataset.unwear.split("|");STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===d));save();subLog()});
 }
 
-/* ---------- wishlist */
-function vWish(){
-  const items=STATE.wishlist.map(i=>[i,rec(i)]).filter(x=>x[1]);
-  $("#view").innerHTML=`<h2>Wishlist</h2><p class="lede">Bottles you want next, with the cheapest alternatives and where to buy.</p>
-   <div class="bar"><button class="btn" id="addWish">Add to wishlist</button></div>
-   ${items.length?items.map(([i,r])=>{const cl=clonesOf(originalOf(r)||r);const ownedClone=cl.find(c=>ownedIds().has(c.id));
-     return `<div style="border-bottom:1px solid var(--line);padding-bottom:12px">${rowHTML(r,null,`<span class="tag">${h(r.price||"")} ${h(PRICE_WORD[r.price]||"")}</span>`)}
-     ${friendsOwning(r).length?`<p class="small" style="margin:6px 0"><b>${h(friendsOwning(r).join(" & "))}</b> ${friendsOwning(r).length>1?"have":"has"} it — try a spray before you buy.</p>`:""}
-     ${ownedClone?`<p class="small" style="margin:6px 0">You already own <b>${h(ownedClone.name)}</b>, a clone of this.</p>`:cl.length?`<p class="small" style="margin:6px 0">Cheaper: ${cl.slice(0,3).map(c=>`<button class="link" data-open="${h(c.id)}" data-kind="rec">${h(c.name)}</button>`).join(", ")}</p>`:""}
-     <div class="split"><span class="shops">${shopLinks(r).slice(0,3).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</span>
-     <button class="link" data-rmwish="${h(i.uid)}">Remove</button></div></div>`}).join("")
-   :`<p class="empty">Nothing here yet. Add something from Dupes or any fragrance page.</p>`}`;
-  $("#addWish").onclick=()=>openAdd("wishlist");
-  document.querySelectorAll("[data-rmwish]").forEach(b=>b.onclick=()=>{STATE.wishlist=STATE.wishlist.filter(i=>i.uid!==b.dataset.rmwish);save();vWish()});
+/* =================================================================== DISCOVER */
+function vDiscover(){
+  $("#view").innerHTML=`<h2>Discover</h2><p class="lede">Search ${INFO.extended?`${INFO.extended.toLocaleString()}+ `:""}fragrances, find dupes, or browse by accord.</p>
+   <label class="search big">${ICON.search}<input id="dq" type="text" placeholder="Search a fragrance or house" value="${h(UI.dq)}" autocomplete="off" aria-label="Search fragrances"></label>
+   <div id="dres"></div><div id="dhome"></div>`;
+  const inp=$("#dq");
+  const show=(remote=[])=>{const q=inp.value.trim();UI.dq=inp.value;
+    if(q.length<2){$("#dres").innerHTML="";$("#dhome").style.display="";return}
+    $("#dhome").style.display="none";const res=mergeRes(search(q,8),remote,12);
+    $("#dres").innerHTML=`<div class="list" style="margin-top:8px">${res.map(r=>rowHTML(r,null,srcTag(r)+friendTag(r)+(ownedIds().has(r.id)?`<span class="tag own">On your shelf</span>`:""),{noAcc:true})).join("")}
+      <button class="row" id="dlook"><span style="width:31px;display:grid;place-items:center;color:var(--gold-ink)">${ICON.search}</span><span class="main"><span class="fname" style="font-size:17px">${res.length?"Not it? ":""}Look up “${h(q)}”</span><span class="fhouse">${INFO.fragella?"Checks current data, then AI":"Checks the database, then AI"}</span></span></button></div>`;
+    $("#dlook").onclick=()=>lookupAndOpen(q)};
+  inp.oninput=()=>{show();remoteSearch(inp.value,rr=>{if($("#dq")===inp)show(rr)})};
+  inp.onkeydown=e=>{if(e.key==="Enter"){const r=search(inp.value,1)[0];if(r)openDetail(r);else lookupAndOpen(inp.value.trim())}};
+  discoverHome();if(UI.dq.trim().length>=2)inp.oninput();
+}
+async function lookupAndOpen(q){if(q.length<3)return toast("Type the full name first.");toast(`Looking up ${q}…`);
+  try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();openDetail(r);refreshInfo()}catch(e){toast(e.message)}}
+function discoverHome(){
+  $("#dhome").innerHTML=`
+   <div class="sec"><div class="sec-h"><h3>Find a dupe for…</h3></div><p class="sub">Open any of these to see clones and cheaper lookalikes.</p>
+     <div class="rail">${POPULAR.filter(id=>DB[id]).map(id=>cardHTML(DB[id],`<span class="tag clone">${clonesOf(DB[id]).length} clone${clonesOf(DB[id]).length===1?"":"s"}</span>`,"",{noBB:true})).join("")}</div></div>
+   <div class="sec"><div class="sec-h"><h3>Browse by accord</h3></div><p class="sub">Top rated fragrances where it's the main accord.</p>
+     <div class="chips">${BROWSE_ACCORDS.map(a=>`<button class="chip" data-acc="${h(a)}" aria-pressed="${UI.browse===a}"><span class="dot" style="background:${ACCORD_COLORS[a]}"></span>${h(a)}</button>`).join("")}</div>
+     <div id="browseOut"></div></div>`;
+  $$("[data-acc]").forEach(b=>b.onclick=()=>{UI.browse=UI.browse===b.dataset.acc?null:b.dataset.acc;$$("[data-acc]").forEach(x=>x.setAttribute("aria-pressed",x.dataset.acc===UI.browse));vib(6);runBrowse()});
+  if(UI.browse)runBrowse();
+}
+async function runBrowse(){
+  const out=$("#browseOut");if(!out)return;if(!UI.browse){out.innerHTML="";return}
+  out.innerHTML=`<div class="bar" style="margin-top:14px"><div class="chips scroll" style="flex:1;margin-right:0">${["",...SEASONS].map(s=>`<button class="chip" data-bs="${s}" aria-pressed="${UI.browseSeason===s}">${s?s[0].toUpperCase()+s.slice(1):"Any season"}</button>`).join("")}
+     <button class="chip" id="bBudget" aria-pressed="${UI.browseBudget}">Budget</button></div></div><div id="bl">${skeletonRail(3)}</div>`;
+  $$("[data-bs]").forEach(b=>b.onclick=()=>{UI.browseSeason=b.dataset.bs;runBrowse()});
+  $("#bBudget").onclick=()=>{UI.browseBudget=!UI.browseBudget;runBrowse()};
+  try{const j=await api(`/api/browse?accord=${encodeURIComponent(UI.browse)}&season=${UI.browseSeason}&budget=${UI.browseBudget?1:0}&limit=30`);
+    j.results.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
+    $("#bl").innerHTML=j.results.length?`<div class="list">${j.results.map(r=>rowHTML(DB[r.id]||r,srcTag(r)+(r.budget?`<span class="tag clone">Budget</span>`:"")+friendTag(r)+(ownedIds().has(r.id)?`<span class="tag own">On your shelf</span>`:""),{noAcc:true})).join("")}</div>`:`<p class="empty">Nothing matches those filters.</p>`}
+  catch(e){$("#bl").innerHTML=`<p class="empty">${h(e.message)}</p>`}
 }
 
-/* ------------------------------------------------------------ sheet */
-function openSheet(html){$("#sheetBody").innerHTML=`<div class="grab"></div><button class="link sheet-close" id="closeSheet">Close</button>`+html;
-  $("#sheet").classList.add("open");$("#scrim").classList.add("open");$("#closeSheet").onclick=closeSheet;$("#sheet").scrollTop=0;$("#closeSheet").focus()}
-function closeSheet(){$("#sheet").classList.remove("open");$("#scrim").classList.remove("open")}
-$("#scrim").onclick=closeSheet;document.addEventListener("keydown",e=>{if(e.key==="Escape")closeSheet()});
+/* =================================================================== sheet */
+let sheetOnClose=null;
+function openSheet(html,{onClose}={}){
+  sheetOnClose=onClose||null;
+  $("#sheetBody").innerHTML=`<button class="sheet-x" id="closeSheet" aria-label="Close">${ICON.x}</button>`+html;
+  const w=$("#app .wrap");if(w)w.style.transformOrigin=`50% ${Math.round(window.scrollY+window.innerHeight*.4)}px`;
+  const sh=$("#sheet");sh.scrollTop=0;sh.classList.add("open");$("#scrim").classList.add("open");document.body.classList.add("sheet-open");
+  $("#closeSheet").onclick=closeSheet;
+}
+function closeSheet(){$("#sheet").classList.remove("open");$("#scrim").classList.remove("open");document.body.classList.remove("sheet-open");$("#sheet").style.transform="";
+  const f=sheetOnClose;sheetOnClose=null;if(f)f()}
+$("#scrim").onclick=closeSheet;document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("#sheet").classList.contains("open"))closeSheet()});
+(function dragSheet(){const sh=$("#sheet");let y0=null,dy=0;
+  const start=e=>{if(sh.scrollTop>0&&!e.target.closest("#grab"))return;y0=(e.touches?e.touches[0]:e).clientY;dy=0;sh.classList.add("dragging")};
+  const move=e=>{if(y0==null)return;dy=Math.max(0,(e.touches?e.touches[0]:e).clientY-y0);if(dy>0&&sh.scrollTop<=0){sh.style.transform=`translateY(${dy}px)`;if(e.cancelable&&e.touches)e.preventDefault()}};
+  const end=()=>{if(y0==null)return;sh.classList.remove("dragging");if(dy>110)closeSheet();else sh.style.transform="";y0=null};
+  $("#grab").addEventListener("pointerdown",start);window.addEventListener("pointermove",e=>{if(e.pointerType!=="touch")move(e)});window.addEventListener("pointerup",end);
+  sh.addEventListener("touchstart",start,{passive:true});sh.addEventListener("touchmove",move,{passive:false});sh.addEventListener("touchend",end);
+})();
 
+/* =================================================================== fragrance page */
 function openDetail(r,item){
   item=item||shelfItemFor(r.id);
-  const orig=originalOf(r);const clones=clonesOf(r);const owned=ownedIds();
-  const inWish=STATE.wishlist.some(i=>i.ref===r.id||(i.rec&&i.rec.id===r.id));
-  const dots=n=>"●".repeat(n)+"○".repeat(5-n);
-  if(r.pending){openSheet(`<h2>${h(r.name)}</h2><p class="fhouse">${h(r.house)}</p><div class="blotter big pending"></div>
-    <p>Notes for this bottle haven't been loaded yet.</p><div class="actions"><button class="btn brass" id="lookOne">Look up notes</button><button class="btn ghost" id="rmShelf">Remove from shelf</button></div>
-    <p class="small muted">Checks the Parfumo data first (free), then AI${INFO.ai?"":" — AI needs HF_TOKEN in the Space settings"}.</p>`);
-    if($("#lookOne"))$("#lookOne").onclick=async()=>{$("#lookOne").disabled=true;$("#lookOne").textContent="Looking up…";
-      try{const x=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${item.custom.house} ${item.custom.name}`})});addRec(x);rebuildList();item.rec=x;item.pending=false;delete item.custom;save();render();openDetail(x,item)}
-      catch(e){toast(e.message);$("#lookOne").disabled=false;$("#lookOne").textContent="Look up notes"}};
-    $("#rmShelf").onclick=()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();render()};return}
+  if(r.pending)return openPending(r,item);
+  const orig=originalOf(r),clones=clonesOf(r),owned=ownedIds(),fo=friendsOwning(r),bb=blindBuy(r);
+  const accent=ACCORD_COLORS[topAccords(r,1)[0]?.[0]]||"#BFAE78";
+  const wc=wearCount(r.id),lw=lastWorn(r.id);
+  const srcNote=r.source==="fragella"?`Current data from Fragella${r.concentration?` · ${h(r.concentration)}`:""}.`
+    :r.source==="parfumo"?`Notes from Parfumo${r.rating?` · rated ${r.rating}/10 by ${(r.votes||0).toLocaleString()}`:""}. Seasons and performance are estimated.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Parfumo page</a>`:""}`
+    :r.source==="ai"?`Notes from an AI lookup (${h(r.confidence||"medium")} confidence) — double-check before buying.`:r.source==="manual"?"Added by hand.":"";
   openSheet(`
-    ${r.image?`<div style="display:flex;gap:14px;align-items:center"><img src="${h(r.image)}" alt="" style="width:88px;height:88px;object-fit:contain;border-radius:var(--r-md);background:var(--raise)" onerror="this.remove()"><div class="blotter big" style="${blotterBig(r)};flex:1"></div></div>`
-      :`<div class="blotter big" style="${blotterBig(r)}"></div>`}
-    <h2 style="margin-top:14px">${h(r.name)}</h2><div class="split"><span class="fhouse" style="font-size:15px">${h(r.house)}</span><span class="price">${h(r.price||"")} <span class="small muted" style="font-family:var(--sans);font-weight:400">${h(PRICE_WORD[r.price]||"")}</span></span></div>
-    ${r.blurb?`<p>${h(r.blurb)}</p>`:""}
-    ${r.source==="fragella"?`<p class="small muted">Current data from Fragella${r.year?` (released ${h(r.year)})`:""}${r.concentration?`, ${h(r.concentration)}`:""}.</p>`:""}
-    ${r.source==="parfumo"?`<p class="small muted">Notes and accords from Parfumo${r.rating?` (rated ${r.rating}/10 by ${(r.votes||0).toLocaleString()} people)`:""}. Seasons, occasions and performance are estimated from the accords.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Open on Parfumo</a>`:""}</p>`:""}
-    ${r.source==="ai"?`<p class="small muted">Notes from an AI lookup (${h(r.confidence)} confidence). Double-check on Fragrantica before buying.</p>`:""}
-    <div class="meta">${item?`<span class="tag own">On your shelf</span>`:""}${friendTag(r)}${orig?`<button class="tag clone" data-open="${h(orig.id)}" data-kind="rec">Inspired by ${h(orig.name)}</button>`:""}${r.inspired_by_name&&!orig?`<span class="tag clone">Inspired by ${h(r.inspired_by_name.name)}</span>`:""}</div>
-    <h3>Main accords</h3>${topAccords(r,7).map(([k,v])=>`<div class="acc"><span>${h(k)}</span><span class="bar2" style="width:${v}%;background:${ACCORD_COLORS[k]||"#999"}"></span></div>`).join("")}
-    <h3>Notes</h3><div class="pyr">${[["Top","top"],["Heart","heart"],["Base","base"]].map(([l,k])=>(r.notes?.[k]||[]).length?`<div><b>${l}</b><span>${h(r.notes[k].join(", "))}</span></div>`:"").join("")}</div>
-    <div class="facts">
-      <div class="fact"><span>Seasons</span>${h((r.seasons||[]).map(s=>s[0].toUpperCase()+s.slice(1)).join(", ")||"—")}</div>
-      <div class="fact"><span>Best time</span>${h((r.time||[]).map(t=>t==="day"?"Daytime":"Evening").join(" & ")||"—")}</div>
-      <div class="fact"><span>Lasts</span><span class="dots" aria-label="${r.longevity} of 5">${dots(r.longevity||3)}</span></div>
-      <div class="fact"><span>Projection</span><span class="dots" aria-label="${r.projection} of 5">${dots(r.projection||3)}</span></div>
-    </div>
-    <div class="fact"><span>Good for</span>${h((r.occasions||[]).map(o=>OCCASIONS[o]||o).join(", "))}</div>
-    ${clones.length?`<h3>Clones of this</h3><div class="list">${clones.map(c=>rowHTML(c,null,owned.has(c.id)?`<span class="tag own">On your shelf</span>`:`<span class="tag">${h(c.price)}</span>`)).join("")}</div>`:""}
-    ${item?`<h3>Your bottle</h3><div class="kv"><div><label class="f" for="ml">Bottle size (ml)</label><input id="ml" type="number" min="0" value="${h(item.size_ml??"")}"></div>
-      <div><label class="f" for="fill">About how full</label><select id="fill">${["","Full","¾","½","¼","Almost empty"].map(v=>`<option ${item.fill===v?"selected":""}>${v}</option>`).join("")}</select></div></div>
-      <label class="f" for="pnote">Your notes</label><textarea id="pnote" rows="2" placeholder="Compliments, where you got it…">${h(item.note||"")}</textarea>`:""}
-    <h3>Buy it</h3><div class="shops">${r.purchase_url?`<a href="${h(r.purchase_url)}" target="_blank" rel="noopener">Buy (Fragella)</a>`:""}${shopLinks(r).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div>
-    <div class="actions">
-      ${item?`<button class="btn" id="wearIt">Wearing this today</button><button class="btn ghost" id="layerIt">Layer with…</button><button class="btn ghost" id="rmShelf">Remove from shelf</button>`
-            :`<button class="btn" id="toShelf">Add to my shelf</button>${inWish?"":`<button class="btn ghost" id="toWish">Add to wishlist</button>`}`}
-      <button class="btn ghost" id="dupeIt">Find dupes</button>
-      ${r.source!=="fragella"&&r.source!=="manual"?`<button class="btn ghost" id="refreshIt">${INFO.fragella?"Get current data":"Look up again"}</button>`:""}
-    </div>
-    ${r.source!=="fragella"&&r.source!=="manual"?`<p class="small muted">Wrong version or old notes? “${INFO.fragella?"Get current data":"Look up again"}” checks ${INFO.fragella?"Fragella (current through 2026), then AI":"the AI"} and replaces this entry${item?" on your shelf":""}.</p>`:""}`);
+   <div class="dhero" style="--accent:${accent}"><div class="glow"></div>${r.image?`<img src="${h(r.image)}" alt="" onerror="this.nextElementSibling.hidden=false;this.remove()"><span hidden style="position:relative">${bottle(r,150)}</span>`:bottle(r,150)}</div>
+   <div class="dtitle"><h1>${h(r.name)}</h1><div class="sub"><span>${h(r.house)}${r.year?` · ${h(r.year)}`:""}</span>${r.price?`<span class="price">${h(r.price)} <span class="tiny muted" style="font-family:var(--sans);font-weight:400">${h(PRICE_WORD[r.price]||"")}</span></span>`:""}</div>
+     ${r.blurb?`<p style="margin:10px 0 0">${h(r.blurb)}</p>`:""}
+     <div class="meta">${item?`<span class="tag own">On your shelf</span>`:""}${inWish(r.id)?`<span class="tag">On your wishlist</span>`:""}${orig?`<button class="tag clone" data-open="${h(orig.id)}" data-kind="rec">Inspired by ${h(orig.name)}</button>`:""}${r.inspired_by_name&&!orig?`<span class="tag clone">Inspired by ${h(r.inspired_by_name.name)}</span>`:""}${fo.length?`<span class="tag own">${h(fo.join(" & "))} ${fo.length>1?"own":"owns"} it</span>`:""}</div></div>
+   ${bb?`<div class="bbcard"><div class="bbnum">${ring(bb.score*10,100,84,6,`var(--${{safe:"sage",likely:"gold-ink",sample:"amber",test:"warn"}[bb.tone]})`)}<div><b>${bb.score.toFixed(1)}</b><small>blind buy</small></div></div>
+     <div><div class="lbl">${h(bb.label)}</div>${bb.forYou!=null?`<div class="foryou" style="margin-top:6px"><span class="bb ${bb.fyTone}"><b>${bb.forYou.toFixed(1)}</b>for you</span> based on your shelf and ratings</div>`:`<div class="foryou">Add 3+ bottles for a personal score</div>`}</div>
+     <div class="reasons">${[...(bb.fyWhy||[]),...bb.why].map(([t,x])=>`<span class="${t}">${t==="p"?"+ ":t==="m"?"− ":""}${h(x)}</span>`).join("")}</div></div>`:""}
+   ${item?myBottleHTML(r,item,wc,lw):""}
+   <div class="facts"><div class="fact" style="grid-column:1/-1"><span class="k">Seasons</span>${seasonSet(r)}</div>
+     <div class="fact"><span class="k">Lasts</span>${meter(r.longevity)}</div><div class="fact"><span class="k">Projection</span>${meter(r.projection)}</div>
+     <div class="fact"><span class="k">Best time</span>${h((r.time||[]).map(t=>t==="day"?"Daytime":"Evening").join(" & ")||"—")}</div>
+     <div class="fact"><span class="k">Good for</span>${h((r.occasions||[]).map(o=>OCCASIONS[o]||o).join(", ")||"—")}</div></div>
+   <div class="sec"><h3>Main accords</h3>${topAccords(r,7).map(([k,v],i)=>`<div class="acc"><span>${h(k)}</span><span class="tr"><i style="width:${v}%;background:${ACCORD_COLORS[k]||"#B8AC90"};animation-delay:${i*50}ms"></i></span></div>`).join("")}</div>
+   ${(r.notes?.top||[]).length+(r.notes?.heart||[]).length+(r.notes?.base||[]).length?`<div class="sec"><h3>Notes</h3><div class="pyr">${[["Top","top"],["Heart","heart"],["Base","base"]].map(([l,k])=>(r.notes?.[k]||[]).length?`<div class="lvl"><b>${l}</b><div class="chips">${r.notes[k].map(n=>`<span class="tag" style="font-size:13px;padding:4px 10px">${h(n)}</span>`).join("")}</div></div>`:"").join("")}</div></div>`:""}
+   ${srcNote?`<p class="tiny muted" style="margin-top:14px">${srcNote}</p>`:""}
+   <div class="sec"><h3>Dupes & alternatives</h3>
+     ${clones.length?`<p class="sub">Known clones</p><div class="list">${clones.map(c=>rowHTML(c,null,(owned.has(c.id)?`<span class="tag own">On your shelf</span>`:friendTag(c))+(c.price?`<span class="tag">${h(c.price)}</span>`:""),{noAcc:true})).join("")}</div>`:""}
+     ${(r.dupes||[]).length?`<p class="sub" style="margin-top:12px">AI-suggested — check reviews first</p><div class="list">${r.dupes.map(d=>{const m=search(d.house+" "+d.name,1)[0];return m?rowHTML(m,null,`<span class="tag">${h(d.closeness)}</span>`,{noAcc:true}):`<div class="row" style="cursor:default">${bottle({house:d.house,pending:true},46)}<span class="main"><span class="fname">${h(d.name)}</span><span class="fhouse">${h(d.house)} · ${h(d.closeness)}</span></span></div>`}).join("")}</div>`:""}
+     <div id="simOut">${skeletonRail(3)}</div></div>
+   ${item&&shelfRecs().length>2?`<div class="sec"><h3>Layer it with</h3><div class="list">${shelfRecs().filter(x=>x.id!==r.id).map(x=>({x,...pairScore(r,x)})).sort((a,b)=>b.s-a.s).slice(0,3).map(p=>`<div class="pair"><div class="duo">${bottle(p.base,50)}${bottle(p.top,44)}</div><div><span class="fname" style="font-size:18px">${h(p.x.name)}</span><div class="small muted">${h(p.why)}</div></div><div class="ringscore">${ring(p.s*100)}<span>${Math.round(p.s*100)}</span></div></div>`).join("")}</div></div>`:""}
+   <div class="sec"><h3>Buy it</h3><div class="shops">${r.purchase_url?`<a href="${h(r.purchase_url)}" target="_blank" rel="noopener">Buy (Fragella)</a>`:""}${shopLinks(r).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div></div>
+   ${r.source!=="fragella"&&r.source!=="manual"?`<p class="tiny muted" style="margin-top:16px">Wrong version or old notes? <button class="link" id="refreshIt">${INFO.fragella?"Get current data":"Look it up again"}</button></p>`:""}
+   ${item?`<p class="tiny" style="margin-top:6px"><button class="link" id="rmShelf" style="color:var(--warn)">Remove from shelf</button></p>`:""}
+   <div class="sticky-acts">${item?`<button class="btn" id="wearIt">${STATE.wears.some(x=>x.id===r.id&&x.date===today())?ICON.check+"Logged today":"Wearing it today"}</button><button class="btn ghost" id="layerIt">Layering</button>`
+     :`<button class="btn" id="toShelf">Add to shelf</button><button class="btn ghost" id="toWish">${inWish(r.id)?ICON.check+"On wishlist":"Wishlist"}</button>`}</div>`);
+  loadSimilar(r,orig);
   const on=(id,fn)=>{const e=$("#"+id);if(e)e.onclick=fn};
-  on("toShelf",()=>{STATE.shelf.push({uid:uid(),...keepRef(r),added:today()});STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));save();toast(`Added ${r.name} to your shelf.`);openDetail(r);render()});
-  on("toWish",()=>{STATE.wishlist.push({uid:uid(),...keepRef(r)});save();toast(`Added ${r.name} to your wishlist.`);openDetail(r);if(TAB==="wish")render()});
+  on("toShelf",()=>{STATE.shelf.push({uid:uid(),...keepRef(r),added:today()});STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));save();vib(12);toast(`Added ${r.name} to your shelf.`);openDetail(r);render()});
+  on("toWish",()=>{if(inWish(r.id)){STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));toast("Removed from wishlist.")}else{STATE.wishlist.push({uid:uid(),...keepRef(r)});toast(`Added ${r.name} to your wishlist.`)}save();vib(8);openDetail(r);if(TAB==="shelf")render()});
   on("rmShelf",()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();toast(`Removed ${r.name}.`);render()});
-  on("wearIt",()=>{logWear(r.id);if(TAB==="today")render()});
-  on("layerIt",()=>{UI.layerBase=r.id;closeSheet();setTab("layer")});
-  on("refreshIt",async()=>{const b=$("#refreshIt");b.disabled=true;b.textContent="Looking up…";
-    try{const x=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${r.house} ${r.name}`.replace(/\(.*?\)/g,"").trim(),force:true})});
-      addRec(x);rebuildList();
-      if(item){delete item.ref;delete item.custom;item.pending=false;item.rec=x;save()}
-      STATE.wishlist.forEach(i=>{if(i.ref===r.id||(i.rec&&i.rec.id===r.id)){delete i.ref;i.rec=x}});save();
-      toast(`Updated ${x.name}${x.year?` (${x.year})`:""}.`);render();openDetail(x,item)}
-    catch(e){toast(e.message);b.disabled=false;b.textContent="Try again"}});
-  on("dupeIt",()=>{UI.dupeId=r.id;UI.dupeQ=r.name;closeSheet();setTab("dupes")});
-  if(item){const upd=()=>{item.size_ml=$("#ml").value?Number($("#ml").value):null;item.fill=$("#fill").value;item.note=$("#pnote").value;save()};
-    ["ml","fill","pnote"].forEach(id=>$("#"+id).addEventListener("change",upd))}
+  on("wearIt",e=>{logWear(r.id);e.currentTarget.innerHTML=ICON.check+"Logged today";e.currentTarget.classList.add("done-pop");if(TAB!=="discover")render()});
+  on("layerIt",()=>{UI.layerBase=r.id;UI.wearSeg="layer";closeSheet();setTab("wear")});
+  on("refreshIt",async e=>{const b=e.currentTarget;b.disabled=true;b.textContent="Looking up…";
+    try{const x=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${r.house} ${r.name}`.replace(/\(.*?\)/g,"").trim(),force:true})});addRec(x);rebuildList();
+      if(item){delete item.ref;delete item.custom;item.pending=false;item.rec=x}
+      STATE.wishlist.forEach(i=>{if(i.ref===r.id||(i.rec&&i.rec.id===r.id)){delete i.ref;i.rec=x}});save();toast(`Updated ${x.name}${x.year?` (${x.year})`:""}.`);render();openDetail(x,item)}
+    catch(err){toast(err.message);b.disabled=false;b.textContent="Try again"}});
+  if(item)bindMyBottle(r,item);
+}
+function myBottleHTML(r,item,wc,lw){
+  return `<div class="mybottle"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><div class="tiny muted">Your rating</div>
+    <div class="stars" id="stars">${[1,2,3,4,5].map(n=>`<button data-star="${n}" class="${(item.rating||0)>=n?"on":""}" aria-label="${n} star${n>1?"s":""}">${ICON.star}</button>`).join("")}</div></div>
+    <div class="tiny muted" style="text-align:right">${wc?`Worn ${wc}×${lw?` · last ${new Date(lw+"T12:00").toLocaleDateString(undefined,{month:"short",day:"numeric"})}`:""}`:"Not worn yet"}</div></div>
+    <div class="counters"><div class="counter"><div><b id="cmpN">${item.compliments||0}</b><div class="k">Compliments</div></div><button class="btn small soft" id="cmpPlus">+1</button></div>
+      <div class="counter"><div><b>${item.size_ml?h(item.size_ml)+"ml":"—"}</b><div class="k">${h(item.fill||"Bottle")}</div></div><button class="btn small soft" id="editBtl">Edit</button></div></div>
+    <div id="btlEdit" hidden><div class="kv"><div><label class="f" for="ml">Size (ml)</label><input id="ml" type="number" min="0" value="${h(item.size_ml??"")}"></div>
+      <div><label class="f" for="fill">How full</label><select id="fill">${["","Full","¾","½","¼","Almost empty"].map(v=>`<option ${item.fill===v?"selected":""}>${v}</option>`).join("")}</select></div></div>
+      <label class="f" for="pnote">Your notes</label><textarea id="pnote" rows="2" placeholder="Where you got it, how it wears on you…">${h(item.note||"")}</textarea></div>
+    ${item.note?`<p class="small" style="margin:10px 0 0;color:var(--ink2)">“${h(item.note)}”</p>`:""}</div>`;
+}
+function bindMyBottle(r,item){
+  $$("[data-star]").forEach(b=>b.onclick=()=>{const n=+b.dataset.star;item.rating=item.rating===n?0:n;save();vib(8);
+    $$("[data-star]").forEach(x=>x.classList.toggle("on",(item.rating||0)>=+x.dataset.star));b.classList.add("done-pop");setTimeout(()=>b.classList.remove("done-pop"),450)});
+  $("#cmpPlus").onclick=e=>{item.compliments=(item.compliments||0)+1;save();vib(10);const n=$("#cmpN");n.textContent=item.compliments;n.classList.remove("done-pop");void n.offsetWidth;n.classList.add("done-pop")};
+  $("#editBtl").onclick=()=>{const e=$("#btlEdit");e.hidden=!e.hidden};
+  const upd=()=>{item.size_ml=$("#ml").value?Number($("#ml").value):null;item.fill=$("#fill").value;item.note=$("#pnote").value;save()};
+  ["ml","fill","pnote"].forEach(id=>$("#"+id).addEventListener("change",upd));
+}
+async function loadSimilar(t,orig){
+  const target=orig||t;const owned=ownedIds();const shown=new Set([t.id,target.id,...clonesOf(target).map(x=>x.id)]);
+  try{const j=await api("/api/similar",{method:"POST",body:JSON.stringify({rec:target,limit:14})});const out=$("#simOut");if(!out)return;
+    const res=j.results.filter(r=>!shown.has(r.id));res.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
+    out.innerHTML=(res.length?`<p class="sub" style="margin-top:12px">Smells similar${orig?` to ${h(orig.name)}`:""} — ranked by shared signature notes</p>
+      <div class="rail">${res.slice(0,12).map(r=>cardHTML(DB[r.id]||r,`<span class="tag">${Math.round(r.match*100)}%</span>${r.budget?`<span class="tag clone">Budget</span>`:""}${owned.has(r.id)?`<span class="tag own">Yours</span>`:""}`,r.shared?.length?`Shares ${r.shared.slice(0,3).join(", ")}`:"",{noBB:true})).join("")}</div>`
+      :`<p class="small muted">No close matches found.</p>`)+(j.note?`<p class="tiny muted">${h(j.note)}</p>`:"")}
+  catch{const out=$("#simOut");if(out)out.innerHTML=`<p class="small muted">Couldn't load similar scents right now.</p>`}
+}
+function openPending(r,item){
+  openSheet(`<div class="dhero">${bottle(r,150)}</div><div class="dtitle"><h1>${h(r.name)}</h1><div class="sub"><span>${h(r.house)}</span></div></div>
+   <p>This bottle's notes haven't been loaded yet, so it can't be rated or recommended.</p>
+   <div class="sticky-acts"><button class="btn" id="lookOne">Look up notes</button><button class="btn ghost" id="rmShelf">Remove</button></div>
+   <p class="tiny muted">Checks the database first (free), then ${INFO.fragella?"Fragella, then ":""}AI.</p>`);
+  $("#lookOne").onclick=async e=>{const b=e.currentTarget;b.disabled=true;b.textContent="Looking up…";
+    try{const x=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${item.custom.house} ${item.custom.name}`})});addRec(x);rebuildList();item.rec=x;item.pending=false;delete item.custom;save();render();openDetail(x,item)}
+    catch(err){toast(err.message);b.disabled=false;b.textContent="Look up notes"}};
+  $("#rmShelf").onclick=()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();render()};
 }
 
-function openAdd(where){
-  openSheet(`<h2>${where==="shelf"?"Add a bottle":"Add to wishlist"}</h2><p class="lede">Search the database. If it's not there, look it up with AI or add it by hand.</p>
-   <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-   <input id="addQ" type="text" placeholder="Name or house" autocomplete="off" aria-label="Fragrance name"></label><div id="addRes"></div>
-   <hr><details><summary class="link" style="list-style:none">Add by hand instead</summary>
+/* =================================================================== add */
+function openAdd(where="shelf"){
+  openSheet(`<h2 style="margin-top:6px">${where==="shelf"?"Add a bottle":"Add to wishlist"}</h2><p class="lede">Search ${INFO.extended?`${INFO.extended.toLocaleString()}+ fragrances`:"the database"}. Not there? Look it up, or add it by hand.</p>
+   <label class="search big">${ICON.search}<input id="addQ" type="text" placeholder="Name or house" autocomplete="off" aria-label="Fragrance name"></label><div id="addRes"></div>
+   <hr><details><summary class="link" style="list-style:none;cursor:pointer">Add by hand instead</summary>
    <div class="kv"><div><label class="f" for="mName">Name</label><input id="mName" type="text"></div><div><label class="f" for="mHouse">House</label><input id="mHouse" type="text"></div></div>
-   <label class="f">Main accords (pick up to 4)</label><div class="chips" id="mAcc">${Object.keys(ACCORD_COLORS).map(a=>`<button class="chip" data-acc="${h(a)}" aria-pressed="false">${h(a)}</button>`).join("")}</div>
-   <label class="f">Seasons</label><div class="chips" id="mSea">${SEASONS.map(s=>`<button class="chip" data-sea="${s}" aria-pressed="false">${s}</button>`).join("")}</div>
-   <label class="f">Time</label><div class="chips" id="mTime"><button class="chip" data-tm="day" aria-pressed="false">Daytime</button><button class="chip" data-tm="night" aria-pressed="false">Evening</button></div>
-   <div class="actions"><button class="btn" id="mSave">Save</button></div></details>`);
+   <label class="f">Main accords (up to 4)</label><div class="chips">${Object.keys(ACCORD_COLORS).map(a=>`<button class="chip" data-macc="${h(a)}" aria-pressed="false"><span class="dot" style="background:${ACCORD_COLORS[a]}"></span>${h(a)}</button>`).join("")}</div>
+   <label class="f">Seasons</label><div class="chips">${SEASONS.map(s=>`<button class="chip" data-msea="${s}" aria-pressed="false">${s}</button>`).join("")}</div>
+   <label class="f">Time</label><div class="chips"><button class="chip" data-mtm="day" aria-pressed="false">Daytime</button><button class="chip" data-mtm="night" aria-pressed="false">Evening</button></div>
+   <div style="margin-top:16px"><button class="btn" id="mSave">Save</button></div></details>`);
   const list=where==="shelf"?STATE.shelf:STATE.wishlist;
   const add=r=>{if(where==="shelf"&&shelfItemFor(r.id))return toast(`${r.name} is already on your shelf.`);
-    list.push({uid:uid(),...keepRef(r),added:today()});save();toast(`Added ${r.name}.`);closeSheet();render()};
-  const inp=$("#addQ");inp.focus();
-  inp.oninput=(e,remote=[])=>{const q=inp.value.trim();const res=mergeRes(search(q,7),remote,9);if(e)remoteSearch(q,rr=>{if($("#addQ")===inp)inp.oninput(null,rr)});
-    $("#addRes").innerHTML=q.length<2?"":`<div class="sugg">${res.map(r=>`<button data-add="${h(r.id)}"><span class="blotter" style="${blotterStyle(r)}"></span><span><b>${h(r.name)}</b> <span class="muted small">${h(r.house)}${r.year?` · ${r.year}`:""}</span></span></button>`).join("")}
-      <button id="addAI"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(q)}”${INFO.fragella?"":" with AI"}</span></button></div>`;
-    document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>add(DB[b.dataset.add]));
-    $("#addAI").onclick=async()=>{$("#addAI").textContent="Looking up…";
-      try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();refreshInfo();add(r)}catch(e){toast(e.message);inp.oninput()}}};
-  const tog=sel=>document.querySelectorAll(sel).forEach(b=>b.onclick=()=>{const on=b.getAttribute("aria-pressed")!=="true";
-    if(on&&sel==="[data-acc]"&&document.querySelectorAll('[data-acc][aria-pressed="true"]').length>=4)return;b.setAttribute("aria-pressed",on)});
-  tog("[data-acc]");tog("[data-sea]");tog("[data-tm]");
+    list.push({uid:uid(),...keepRef(r),added:today()});save();vib(12);toast(`Added ${r.name}.`);closeSheet();
+    if(where==="shelf"){UI.shelfSeg="mine";if(TAB!=="shelf")setTab("shelf");else render()}else render()};
+  const inp=$("#addQ");setTimeout(()=>inp.focus(),350);
+  const show=(remote=[])=>{const q=inp.value.trim();const res=mergeRes(search(q,8),remote,12);
+    $("#addRes").innerHTML=q.length<2?"":`<div class="sugg">${res.map(r=>`<button class="row" data-add="${h(r.id)}">${bottle(r,38)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(r.house)}${r.year?` · ${h(r.year)}`:""}</span></span>${ownedIds().has(r.id)?`<span class="tag own">Yours</span>`:""}</button>`).join("")}
+      <button class="row" id="addAI"><span style="width:25px;display:grid;place-items:center;color:var(--gold-ink)">${ICON.search}</span><span class="main"><span class="fname" style="font-size:17px">${res.length?"Not it? ":""}Look up “${h(q)}”</span></span></button></div>`;
+    $$("[data-add]").forEach(b=>b.onclick=()=>add(DB[b.dataset.add]));
+    $("#addAI").onclick=async e=>{e.currentTarget.querySelector(".fname").textContent="Looking up…";
+      try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();refreshInfo();add(r)}catch(err){toast(err.message);show()}}};
+  inp.oninput=()=>{show();remoteSearch(inp.value,rr=>{if($("#addQ")===inp)show(rr)})};
+  const tog=sel=>$$(sel).forEach(b=>b.onclick=()=>{const on=b.getAttribute("aria-pressed")!=="true";if(on&&sel==="[data-macc]"&&$$('[data-macc][aria-pressed="true"]').length>=4)return;b.setAttribute("aria-pressed",on)});
+  tog("[data-macc]");tog("[data-msea]");tog("[data-mtm]");
   $("#mSave").onclick=()=>{const name=$("#mName").value.trim();if(!name)return toast("Give it a name.");
-    const acc={};[...document.querySelectorAll('[data-acc][aria-pressed="true"]')].forEach((b,i)=>acc[b.dataset.acc]=90-i*15);
-    const pressed=s=>[...document.querySelectorAll(s+'[aria-pressed="true"]')];
-    const r={id:"m-"+uid(),name,house:$("#mHouse").value.trim(),accords:acc,notes:{top:[],heart:[],base:[]},
-      seasons:pressed("[data-sea]").map(b=>b.dataset.sea),time:pressed("[data-tm]").map(b=>b.dataset.tm),occasions:["casual"],longevity:3,projection:3,price:"",source:"manual"};
+    const acc={};$$('[data-macc][aria-pressed="true"]').forEach((b,i)=>acc[b.dataset.macc]=90-i*15);const pr=s=>$$(s+'[aria-pressed="true"]');
+    const r={id:"m-"+uid(),name,house:$("#mHouse").value.trim(),accords:acc,notes:{top:[],heart:[],base:[]},seasons:pr("[data-msea]").map(b=>b.dataset.msea),
+      time:pr("[data-mtm]").map(b=>b.dataset.mtm),occasions:["casual"],longevity:3,projection:3,price:"",source:"manual"};
     list.push({uid:uid(),rec:r,added:today()});addRec(r);rebuildList();save();toast(`Added ${name}.`);closeSheet();render()};
 }
 
+/* =================================================================== settings */
 function openSettings(){
-  if(!STATE||!PROFILE)return toast("Sign in first.");
-  const s=STATE.settings||{};
-  openSheet(`<h2>Settings</h2>
-   <div class="notice"><span>Signed in as <b>${h(PROFILE?.name||"")}</b></span><button class="btn small ghost" id="switchP">Switch profile</button></div>
-   <label class="split" style="margin:8px 0"><span>Let friends see my shelf and wishlist</span><input type="checkbox" id="shareMe" ${PROFILE?.share!==false?"checked":""} style="width:auto"></label>
-   <label class="f" for="city">Weather location</label><div class="bar" style="margin:0"><input id="city" type="text" value="${h(s.place||"")}" style="flex:1"><button class="btn small" id="setCity">Set</button><button class="btn small ghost" id="geo">Use my location</button></div>
-   <label class="f">Theme</label><div class="chips">${["auto","light","dark"].map(t=>`<button class="chip" data-theme="${t}" aria-pressed="${(store.get("aa.theme","auto"))===t}">${t[0].toUpperCase()+t.slice(1)}</button>`).join("")}</div>
-   ${INFO.needs_passcode?`<label class="f" for="pass">Passcode</label><input id="pass" type="password" value="${h(PASS)}">`:""}
-   <h3>Your data</h3>
-   <p class="small">${INFO.backup?`Backed up to your private Hugging Face dataset${INFO.last_backup?` (last ${h(INFO.last_backup)})`:""}.`:"Not backed up yet — add HF_TOKEN and AROMA_DATASET to the Space so your shelf survives restarts. It's also saved on this phone."}
-   ${INFO.backup_error?`<br><span style="color:var(--warn)">Last backup failed: ${h(INFO.backup_error)}</span>`:""}</p>
-   <p class="small">${INFO.ai?`AI lookups left today: ${INFO.ai_left_today} of ${INFO.ai_limit}. Repeats are free.`:"AI lookups are off (needs HF_TOKEN)."}
-   ${INFO.fragella?`<br>Fragella this month: ${INFO.fragella_used} of ${INFO.fragella_limit} calls (each fragrance only costs once).`:`<br>Fragella is off — add FRAGELLA_KEY for current (2026) data and photos.`}</p>
-   <div class="actions"><button class="btn ghost small" id="exp">Download my shelf</button><label class="btn ghost small" style="display:inline-block">Restore from file<input id="imp" type="file" accept="application/json" hidden></label></div>
-   <p class="small muted">Aroma Atlas ${h(INFO.version||"")} · ${LIST.filter(r=>r.source==="curated").length} curated fragrances${INFO.extended?`, ${INFO.extended.toLocaleString()} from Parfumo`:""}, ${LIST.filter(r=>r.source==="ai").length} looked up by AI</p>`);
-  $("#switchP").onclick=async()=>{try{await api("/api/logout",{method:"POST"})}catch{}SESS="";store.set("aa.sess","");closeSheet();signIn()};
+  if(!STATE||!PROFILE)return;const s=STATE.settings||{};const th=store.get("aa.theme","auto");
+  openSheet(`<h2 style="margin-top:6px">Settings</h2>
+   <div class="settings-group"><div class="srow"><div style="display:flex;gap:12px;align-items:center"><span class="av" style="width:44px;height:44px;font-size:20px">${h((PROFILE.name||"?")[0].toUpperCase())}</span><div><b>${h(PROFILE.name)}</b><div class="tiny muted">${STATE.shelf.length} bottles · ${STATE.wears.length} wears logged</div></div></div><button class="btn small ghost" id="switchP">Switch</button></div>
+     <div class="srow"><span>Friends can see my shelf</span><label class="switch"><input type="checkbox" id="shareMe" ${PROFILE.share!==false?"checked":""}><span></span></label></div>
+     <div class="srow"><span>Recommend scents for</span><select id="recFor2" style="width:auto">${[["auto","Auto"],["masculine","Him"],["feminine","Her"],["all","Everyone"]].map(([k,l])=>`<option value="${k}" ${(s.rec_for||"auto")===k?"selected":""}>${l}</option>`).join("")}</select></div></div>
+   <div class="settings-group"><div class="srow" style="display:block"><span>Weather location</span><div class="bar" style="margin:8px 0 2px"><input id="city" type="text" value="${h(s.place||"")}" style="flex:1"><button class="btn small" id="setCity">Set</button></div><button class="link tiny" id="geo">Use my current location</button></div></div>
+   <div class="settings-group"><div class="srow"><span>Theme</span><div class="chips">${[["auto","Auto"],["light","Cream"],["dark","Olive"]].map(([k,l])=>`<button class="chip" data-theme="${k}" aria-pressed="${th===k}">${l}</button>`).join("")}</div></div>
+     <div class="srow"><span>Opening animation</span><label class="switch"><input type="checkbox" id="splashOn" ${store.get("aa.splash",true)?"checked":""}><span></span></label></div>
+     <div class="srow"><span>Replay it now</span><button class="btn small ghost" id="replay">Replay</button></div></div>
+   <div class="settings-group"><div class="srow" style="display:block"><b>Data</b><p class="small" style="margin:6px 0 0">${INFO.backup?`Backed up to your private Hugging Face dataset${INFO.last_backup?` · last ${h(INFO.last_backup)}`:""}.`:"Not backed up — add HF_TOKEN and AROMA_DATASET to the Space."}
+     ${INFO.backup_error?`<br><span style="color:var(--warn)">Last backup failed: ${h(INFO.backup_error)}</span>`:""}<br>${INFO.ai?`AI lookups left today: ${INFO.ai_left_today} of ${INFO.ai_limit}.`:"AI lookups are off (needs HF_TOKEN)."}
+     ${INFO.fragella?`<br>Fragella this month: ${INFO.fragella_used} of ${INFO.fragella_limit} calls.`:`<br>Fragella is off — add FRAGELLA_KEY for current releases.`}</p></div>
+     <div class="srow"><button class="btn small ghost" id="exp">Download my shelf</button><label class="btn small ghost">Restore<input id="imp" type="file" accept="application/json" hidden></label></div></div>
+   <p class="tiny muted" style="text-align:center;margin-top:16px">Aroma Atlas ${h(INFO.version||"")} · ${LIST.filter(r=>r.source==="curated").length} curated${INFO.extended?` · ${INFO.extended.toLocaleString()} from Parfumo`:""}</p>`);
+  $("#switchP").onclick=async()=>{try{await api("/api/logout",{method:"POST"})}catch{}SESS="";store.set("aa.sess","");closeSheet();showGate()};
   $("#shareMe").onchange=e=>{PROFILE.share=e.target.checked;STATE.profile={share:PROFILE.share};save();setTimeout(()=>{delete STATE.profile},1500);toast(e.target.checked?"Friends can see your shelf.":"Your shelf is hidden from friends.")};
+  $("#recFor2").onchange=e=>{STATE.settings.rec_for=e.target.value;save();if(TAB==="home")render()};
   const setPlace=(lat,lon,place)=>{STATE.settings={...STATE.settings,lat,lon,place};WEATHER=null;save();toast(`Weather set to ${place}.`);closeSheet();render()};
   $("#setCity").onclick=async()=>{const q=$("#city").value.trim();if(!q)return;try{const j=await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(q.split(",")[0])}`)).json();
     const g=j.results&&j.results[0];if(!g)return toast("Couldn't find that city.");setPlace(g.latitude,g.longitude,`${g.name}, ${g.admin1||g.country}`)}catch{toast("Couldn't reach the weather service.")}};
   $("#geo").onclick=()=>navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>setPlace(+p.coords.latitude.toFixed(2),+p.coords.longitude.toFixed(2),"Current location"),()=>toast("Location permission was denied.")):toast("This browser can't share location.");
-  document.querySelectorAll("[data-theme]").forEach(b=>b.onclick=()=>{store.set("aa.theme",b.dataset.theme);applyTheme();openSettings()});
-  if($("#pass"))$("#pass").onchange=e=>{PASS=e.target.value;store.set("aa.pass",PASS);boot()};
+  $$("[data-theme]").forEach(b=>b.onclick=()=>{store.set("aa.theme",b.dataset.theme);applyTheme();$$("[data-theme]").forEach(x=>x.setAttribute("aria-pressed",x===b))});
+  $("#splashOn").onchange=e=>store.set("aa.splash",e.target.checked);
+  $("#replay").onclick=()=>{try{sessionStorage.removeItem("aa.seen")}catch{}location.reload()};
   $("#exp").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(STATE,null,1)],{type:"application/json"}));a.download="aroma-atlas-shelf.json";a.click()};
-  $("#imp").onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text());if(!Array.isArray(j.shelf))throw 0;STATE=j;(STATE.shelf.concat(STATE.wishlist)).forEach(i=>i.rec&&addRec(i.rec));rebuildList();save();toast("Shelf restored.");closeSheet();render()}catch{toast("That file isn't an Aroma Atlas backup.")}};
+  $("#imp").onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text());if(!Array.isArray(j.shelf))throw 0;STATE=j;STATE.shelf.concat(STATE.wishlist||[]).forEach(i=>i.rec&&addRec(i.rec));rebuildList();save();toast("Shelf restored.");closeSheet();render()}catch{toast("That file isn't an Aroma Atlas backup.")}};
 }
-function applyTheme(){const t=store.get("aa.theme","auto");if(t==="auto")document.documentElement.removeAttribute("data-theme");else document.documentElement.setAttribute("data-theme",t)}
-function askPass(){openSheet(`<h2>Group passcode</h2><p class="lede">Ask whoever runs this Aroma Atlas for the group passcode.</p>
-  <input id="pass1" type="password" autocomplete="current-password"><div class="actions"><button class="btn" id="passGo">Continue</button></div>`);
-  $("#passGo").onclick=()=>{PASS=$("#pass1").value;store.set("aa.pass",PASS);closeSheet();boot()}}
-async function signIn(msg=""){
-  let list=[];try{list=(await api("/api/profiles")).profiles}catch(e){if(e.status===403)return askPass()}
-  document.querySelector("nav.tabs").style.display="none";$("#subtitle").textContent="Your fragrance wardrobe";
-  $("#view").innerHTML=`<h2>Who's here?</h2><p class="lede">Each person gets their own shelf, wishlist and wear log. Friends can see each other's shelves.</p>
-   ${msg?`<div class="notice brass">${h(msg)}</div>`:""}
-   <div class="chips" role="group" aria-label="Profiles">${list.map(p=>`<button class="chip" data-prof="${h(p.name)}" data-new="${p.has_pin?0:1}">${h(p.name)}</button>`).join("")}</div>
-   <div id="pinBox" style="display:none;margin-top:16px"><label class="f" for="pin" id="pinLbl">PIN</label>
-     <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password" style="max-width:220px">
-     <div class="actions"><button class="btn" id="pinGo">Open my shelf</button></div></div>
-   <hr><h3>New here?</h3><div class="kv"><div><label class="f" for="nName">Your name</label><input id="nName" type="text" maxlength="24"></div>
-   <div><label class="f" for="nPin">Pick a PIN (4–8 digits)</label><input id="nPin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></div></div>
-   <div class="actions"><button class="btn brass" id="nGo">Create my profile</button></div>`;
-  let who=null;
-  document.querySelectorAll("[data-prof]").forEach(b=>b.onclick=()=>{who=b.dataset.prof;document.querySelectorAll("[data-prof]").forEach(x=>x.setAttribute("aria-pressed",x===b));
-    $("#pinBox").style.display="block";$("#pinLbl").textContent=b.dataset.new==="1"?`Set a PIN for ${who} (4–8 digits) — you'll use it from now on`:`${who}'s PIN`;$("#pin").value="";$("#pin").focus()});
-  const done=j=>{SESS=j.session;store.set("aa.sess",SESS);document.querySelector("nav.tabs").style.display="";boot()};
-  const go=async()=>{try{done(await api("/api/login",{method:"POST",body:JSON.stringify({name:who,pin:$("#pin").value})}))}catch(e){toast(e.message)}};
-  $("#pinGo").onclick=go;$("#pin").onkeydown=e=>{if(e.key==="Enter")go()};
-  $("#nGo").onclick=async()=>{try{done(await api("/api/profiles",{method:"POST",body:JSON.stringify({name:$("#nName").value,pin:$("#nPin").value})}))}catch(e){toast(e.message)}};
+function applyTheme(){const t=store.get("aa.theme","auto");if(t==="auto")document.documentElement.removeAttribute("data-theme");else document.documentElement.setAttribute("data-theme",t);
+  const dark=t==="dark"||(t==="auto"&&matchMedia("(prefers-color-scheme: dark)").matches);document.querySelector('meta[name=theme-color]').content=dark?"#2C2820":"#F2EBDC"}
+
+/* =================================================================== gate: passcode, profiles, PIN pad */
+function showGate(mode){
+  $("#app").hidden=true;const g=$("#gate");g.classList.add("show");
+  g.innerHTML=`<div class="g-hero">${fullLogoSVG()}</div><div class="g-body" id="gbody"><p class="empty">One moment…</p></div>`;
+  if(mode==="pass")return gatePass();
+  gateProfiles();
 }
+function hideGate(){const g=$("#gate");g.classList.remove("show");g.innerHTML=""}
+function gatePass(msg=""){
+  $("#gbody").innerHTML=`<h2>Welcome</h2><p class="lede">Enter the group passcode to open Aroma Atlas.</p>${msg?`<div class="notice">${h(msg)}</div>`:""}
+    <input id="gp" type="password" autocomplete="current-password" placeholder="Group passcode" style="text-align:center;font-size:17px;padding:14px">
+    <button class="btn block" id="gpGo" style="margin-top:12px">Continue</button>`;
+  const go=()=>{PASS=$("#gp").value;store.set("aa.pass",PASS);boot()};$("#gpGo").onclick=go;$("#gp").onkeydown=e=>{if(e.key==="Enter")go()};setTimeout(()=>$("#gp")?.focus(),400);
+}
+async function gateProfiles(msg=""){
+  let list=[];try{list=(await api("/api/profiles")).profiles}catch(e){if(e.status===403)return gatePass(PASS?"That passcode didn't work.":"");$("#gbody").innerHTML=`<p class="empty">Couldn't reach Aroma Atlas. Check your connection.</p><button class="btn block" onclick="boot()">Try again</button>`;return}
+  $("#gbody").innerHTML=`<h2>Who's here?</h2><p class="lede">Everyone gets their own shelf, wishlist and wear log.</p>${msg?`<div class="notice">${h(msg)}</div>`:""}
+    <div class="who-grid">${list.map(p=>`<button class="who" data-prof="${h(p.name)}" data-new="${p.has_pin?0:1}"><span class="av">${h(p.name[0].toUpperCase())}</span>${h(p.name)}</button>`).join("")}
+    <button class="who new" id="newProf"><span class="av">+</span>New</button></div>`;
+  $$("[data-prof]").forEach(b=>b.onclick=()=>{vib(6);const name=b.dataset.prof;
+    if(b.dataset.new==="1")pinPad({title:`Hi ${name}`,sub:"Choose a PIN (4–8 digits). You'll use it from now on.",confirm:true,onDone:pin=>doLogin(name,pin)});
+    else pinPad({title:`Hi ${name}`,sub:"Enter your PIN",onDone:pin=>doLogin(name,pin)})});
+  $("#newProf").onclick=()=>{vib(6);$("#gbody").innerHTML=`<div class="pinwrap"><button class="link" id="back">${"Back"}</button><h2>New profile</h2><p class="lede">What should we call you?</p>
+    <input id="nName" type="text" maxlength="24" placeholder="Your name" style="text-align:center;font-size:18px;padding:14px"><button class="btn block" id="nNext" style="margin-top:12px">Next</button></div>`;
+    $("#back").onclick=()=>gateProfiles();setTimeout(()=>$("#nName")?.focus(),300);
+    const next=()=>{const name=$("#nName").value.trim();if(name.length<2)return toast("Use at least 2 letters.");
+      pinPad({title:`Hi ${name}`,sub:"Choose a PIN (4–8 digits).",confirm:true,onDone:async pin=>{try{doneLogin(await api("/api/profiles",{method:"POST",body:JSON.stringify({name,pin})}))}catch(e){toast(e.message);gateProfiles()}}})};
+    $("#nNext").onclick=next;$("#nName").onkeydown=e=>{if(e.key==="Enter")next()}};
+}
+function pinPad({title,sub,confirm=false,onDone}){
+  let pin="",first=null;
+  $("#gbody").innerHTML=`<div class="pinwrap"><button class="link" id="back">Back</button><div class="pinhead"><h2 style="margin:6px 0 0" id="ptitle">${h(title)}</h2><p class="lede" style="margin:0" id="psub">${h(sub)}</p></div>
+    <div class="pins" id="pins"></div>
+    <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button class="key" data-key="${n}">${n}</button>`).join("")}<button class="key fn" data-key="del" aria-label="Delete">Delete</button><button class="key" data-key="0">0</button><button class="key go" data-key="ok" aria-label="Enter">${ICON.check}</button></div></div>`;
+  const dots=()=>{$("#pins").innerHTML=Array.from({length:Math.max(4,pin.length)},(_,i)=>`<span class="pin ${i<pin.length?"on":""}"></span>`).join("")};dots();
+  const shake=msg=>{const p=$("#pins");p.classList.remove("shake");void p.offsetWidth;p.classList.add("shake");vib([20,40,20]);if(msg)$("#psub").textContent=msg};
+  const press=k=>{if(k==="del"){pin=pin.slice(0,-1);dots();return}
+    if(k==="ok"){if(pin.length<4)return shake("At least 4 digits.");
+      if(confirm&&first==null){first=pin;pin="";dots();$("#psub").textContent="Enter it once more to confirm.";return}
+      if(confirm&&first!==pin){first=null;pin="";dots();return shake("Those didn't match — choose your PIN again.")}
+      const p=pin;pin="";dots();onDone(p,shake);return}
+    if(pin.length<8){pin+=k;vib(5);dots()}};
+  $$("[data-key]").forEach(b=>b.onclick=()=>press(b.dataset.key));
+  $("#back").onclick=()=>{document.removeEventListener("keydown",kb);gateProfiles()};
+  const kb=e=>{if(!$("#pins"))return document.removeEventListener("keydown",kb);if(/^\d$/.test(e.key))press(e.key);else if(e.key==="Backspace")press("del");else if(e.key==="Enter")press("ok")};
+  document.addEventListener("keydown",kb);
+  PINSHAKE=shake;
+}
+let PINSHAKE=null;
+async function doLogin(name,pin){try{doneLogin(await api("/api/login",{method:"POST",body:JSON.stringify({name,pin})}))}catch(e){if(PINSHAKE&&$("#pins"))PINSHAKE(e.message);else toast(e.message)}}
+function doneLogin(j){SESS=j.session;store.set("aa.sess",SESS);vib(15);boot()}
 async function refreshInfo(){try{INFO=await api("/api/info")}catch{}}
 
-document.addEventListener("click",e=>{const b=e.target.closest("[data-open]");if(!b)return;
-  const id=b.dataset.open;if(b.dataset.kind==="item"){const it=STATE.shelf.find(i=>i.uid===id);if(it)openDetail(rec(it),it)}else if(DB[id])openDetail(DB[id])});
-document.querySelectorAll("nav.tabs button").forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
-$("#openSettings").onclick=openSettings;
+/* =================================================================== global wiring */
+document.addEventListener("click",e=>{
+  const go=e.target.closest("[data-tab-go]");if(go){setTab(go.dataset.tabGo);return}
+  const b=e.target.closest("[data-open]");if(!b||b.closest(".pickrail"))return;
+  const id=b.dataset.open;
+  if(b.dataset.kind==="item"){const it=STATE.shelf.find(i=>i.uid===id);if(it)openDetail(rec(it),it)}
+  else if(DB[id])openDetail(DB[id]);
+});
+$$("nav.tabs button[data-tab]").forEach(b=>b.onclick=()=>{vib(5);if(TAB===b.dataset.tab){window.scrollTo({top:0,behavior:REDUCED?"auto":"smooth"});return}setTab(b.dataset.tab)});
+$("#fab").onclick=()=>{vib(8);openAdd("shelf")};
+$("#meBtn").onclick=openSettings;
+$("#brandBtn").onclick=()=>setTab("home");
 
-/* ------------------------------------------------------------ boot */
+/* =================================================================== boot */
 async function boot(){
   applyTheme();
   try{INFO=await api("/api/info")}catch{INFO={}}
   try{const d=await api("/api/db");DB={};d.fragrances.forEach(addRec);(d.ai||[]).forEach(addRec)}catch{const c=store.get("aa.db",null);if(c)c.forEach(addRec)}
-  store.set("aa.db",Object.values(DB));
+  store.set("aa.db",Object.values(DB).filter(r=>r.source==="curated"||r.source==="ai"));
   let remote;
-  try{remote=await api("/api/state")}catch(e){if(e.status===403)return askPass();if(e.status===401)return signIn();
-    const any=SESS&&store.get("aa.lastkey","");STATE=any?store.get("aa.state."+any,null):null;
-    if(!STATE)return signIn("Couldn't reach the app. Check your connection and try again.");remote=null}
+  try{remote=await api("/api/state")}
+  catch(e){splashReady();if(e.status===403)return showGate("pass");if(e.status===401)return showGate();
+    const k=SESS&&store.get("aa.lastkey","");STATE=k?store.get("aa.state."+k,null):null;if(!STATE)return showGate();remote=null}
   if(remote){PROFILE=remote.profile;delete remote.profile;store.set("aa.lastkey",PROFILE.key);
-    const local=store.get("aa.state."+PROFILE.key,null);
-    STATE=(local&&store.get("aa.unsynced",false)&&(local.updated||0)>(remote.updated||0))?local:remote;if(STATE===local)save()}
-  $("#subtitle").textContent=PROFILE?`${PROFILE.name}'s fragrance wardrobe`:"Your fragrance wardrobe";
-  document.querySelector("nav.tabs").style.display="";
+    const local=store.get("aa.state."+PROFILE.key,null);STATE=(local&&store.get("aa.unsynced",false)&&(local.updated||0)>(remote.updated||0))?local:remote;if(STATE===local)save()}
   STATE.wishlist=STATE.wishlist||[];STATE.wears=STATE.wears||[];STATE.settings=STATE.settings||{place:"Birmingham, AL",lat:33.52,lon:-86.80};
-  STATE.shelf.concat(STATE.wishlist).forEach(i=>{if(i.rec)addRec(i.rec)});
-  rebuildList();if(PROFILE)store.set("aa.state."+PROFILE.key,STATE);
+  STATE.shelf.concat(STATE.wishlist).forEach(i=>{if(i.rec)addRec(i.rec)});rebuildList();
+  if(PROFILE)store.set("aa.state."+PROFILE.key,STATE);
+  REC=null;RECKEY="";
   await loadGroup();
-  setTab(TAB);
+  hideGate();$("#app").hidden=false;$("#meBtn").textContent=(PROFILE?.name||"?")[0].toUpperCase();
+  if(!["home","shelf","wear","discover"].includes(TAB))TAB="home";
+  setTab(TAB);splashReady();
 }
 boot();
 </script>
