@@ -18,7 +18,9 @@ Your shelf lives in a private Hugging Face dataset, never in this repo.
 - **Parfumo data (`extended.json.gz`)** — ~40,600 fragrances from the TidyTuesday 2024-12-10 dataset
   (scraped from parfumo.com by a third party). Seasons, occasions and performance are estimated
   from the accords; the data stops around 2024. For personal and friends-only use.
-- **AI lookups** — anything missing, cached in your private dataset.
+- **Fragella (optional, `FRAGELLA_KEY`)** — current releases through 2026 with seasons, occasions,
+  longevity, prices, photos and its own "similar" matches. Each fragrance is cached, so it costs one call once.
+- **AI lookups** — anything still missing, cached in your private dataset.
 
 ## Friends
 Everyone signs in with their name and a PIN and gets their own shelf, wishlist and wear log.

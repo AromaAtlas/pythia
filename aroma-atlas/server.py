@@ -12,6 +12,11 @@ Environment (Hugging Face Space → Settings → Variables and secrets):
   AI_MODEL        optional — chat model for lookups (default below)
   AI_DAILY_LIMIT  optional — max NEW AI lookups per day (default 40; repeats are cached and free)
   EXTENDED_DATA   "off" hides the Parfumo data (data/extended.json.gz)
+  FRAGELLA_KEY    optional — Fragella API key (api.fragella.com). Adds current releases (through 2026), seasons,
+                  occasions, longevity, prices, bottle photos and better "smells similar" matches.
+  FRAGELLA_MONTHLY_LIMIT  optional, default 1000 — most Fragella calls per month (each result is cached, so a
+                  fragrance only costs once). On pay-as-you-go 1000 calls is about $5.
+  AI_MODELS       optional — comma-separated chat models to try in order
 """
 import gzip
 import datetime as dt
@@ -24,7 +29,7 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-VERSION = "2026.12.08.3"
+VERSION = "2026.12.08.4"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AROMA_DATA_DIR", os.path.join(HERE, "userdata"))
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -33,7 +38,14 @@ AI_FILE = os.path.join(DATA_DIR, "ai_cache.json")
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
 DATASET = os.environ.get("AROMA_DATASET", "").strip()
 PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
-AI_MODEL = os.environ.get("AI_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
+AI_MODELS = [m.strip() for m in (os.environ.get("AI_MODELS") or os.environ.get("AI_MODEL") or
+              "deepseek-ai/DeepSeek-V3.1,Qwen/Qwen3-235B-A22B-Instruct-2507,moonshotai/Kimi-K2-Instruct,"
+              "meta-llama/Llama-3.3-70B-Instruct").split(",") if m.strip()]
+FRAGELLA_KEY = os.environ.get("FRAGELLA_KEY", "").strip()
+FRAGELLA_LIMIT = int(os.environ.get("FRAGELLA_MONTHLY_LIMIT", "1000") or 1000)
+FRAGELLA_BASE = "https://api.fragella.com/api/v1"
+FG_FILE = os.path.join(DATA_DIR, "fragella_cache.json")
+FG_USE = os.path.join(DATA_DIR, "fragella_usage.json")
 AI_DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT", "40") or 40)
 OWNER = os.environ.get("OWNER_NAME", "Anthony").strip() or "Anthony"
 USERS_FILE = os.path.join(DATA_DIR, "users.json")
@@ -48,8 +60,18 @@ BUDGET_HOUSES = {"armaf", "lattafa", "lattafa perfumes", "afnan", "maison alhamb
                  "paris corner", "zimaya", "french avenue", "khadlaj", "ard al zaafaran", "dossier", "alexandria fragrances",
                  "al wataniah", "emper", "ajmal", "swiss arabian", "nabeel", "milestone perfumes", "orientica", "riiffs",
                  "fragrance du bois", "zara", "dua fragrances", "oakcha", "montagne parfums", "pendora scents", "gulf orchid",
-                 "le chameau", "camara", "my perfumes", "ahmed al maghribi", "arabiyat", "khadlaj perfumes", "lattafa pride"}
-_EXT = {"recs": [], "by_id": {}, "keys": [], "loaded": False}
+                 "le chameau", "camara", "my perfumes", "ahmed al maghribi", "arabiyat", "khadlaj perfumes", "lattafa pride",
+                 "spirit of kings", "pocket scents", "scentiment", "sawalef", "al fakhr", "niche 4 all", "emir", "mango",
+                 "ard al khaleej", "fa paris", "maison asrar", "rayhaan", "gulf orchid", "al rehab", "kayali dupe",
+                 "alhambra", "paris corner perfumes", "afnan perfumes", "lattafa perfumes", "rasasi perfumes"}
+_EXT = {"recs": [], "by_id": {}, "keys": [], "loaded": False, "idf": {}, "nsets": {}}
+NOTE_ADJ = {"madagascar", "madagascan", "sicilian", "calabrian", "italian", "indian", "haitian", "virginia", "virginian",
+            "australian", "turkish", "bulgarian", "moroccan", "egyptian", "chinese", "bourbon", "black", "white", "red",
+            "pink", "green", "sweet", "dry", "wild", "fresh", "mysore", "tahitian", "mexican", "absolute", "accord",
+            "notes", "note", "essence", "oil", "extract", "of", "the", "and", "leaf", "leaves", "berries", "berry",
+            "tree", "wood", "woods", "resin", "flower", "flowers", "blossom", "bean", "beans", "seed", "seeds", "pod",
+            "brazilian", "french", "english", "russian", "japanese", "guatemalan", "ceylon", "java", "laotian",
+            "cambodian", "indonesian", "somalian", "omani", "jamaican", "peruvian", "spanish", "tunisian", "florentine"}
 
 
 # ---------------------------------------------------------------- storage
@@ -174,11 +196,41 @@ def load_extended():
         print(f"Couldn't load the extended data: {err}")
         return
     for r in recs:
-        r["budget"] = _norm(r["house"]) in BUDGET_HOUSES
+        r["budget"] = is_budget(r["house"])
+    _build_idf(recs + _curated())
     _EXT["recs"] = recs
     _EXT["by_id"] = {r["id"]: r for r in recs}
     _EXT["keys"] = [_norm(r["house"] + " " + r["name"]) for r in recs]
     print(f"Extended data: {len(recs)} fragrances.")
+
+
+def is_budget(house):
+    h_ = _norm(house)
+    return any(h_ == b or h_.startswith(b + " ") for b in BUDGET_HOUSES)
+
+
+def canon_note(n):
+    w = [x for x in _norm(n).split() if x not in NOTE_ADJ]
+    return " ".join(w) or _norm(n)
+
+
+def note_set(r):
+    return {canon_note(n) for v in (r.get("notes") or {}).values() for n in (v or []) if n}
+
+
+def _build_idf(recs):
+    import math
+    df = {}
+    for r in recs:
+        for n in note_set(r):
+            df[n] = df.get(n, 0) + 1
+    N = max(1, len(recs))
+    _EXT["idf"] = {n: math.log(N / (1 + c)) + 0.5 for n, c in df.items()}
+    _EXT["idf_default"] = math.log(N) + 0.5      # a note nobody else has is as distinctive as it gets
+
+
+def _idf(n):
+    return _EXT["idf"].get(n, _EXT.get("idf_default", 8.0))
 
 
 def _curated():
@@ -245,26 +297,44 @@ def find_extended(query):
 
 
 def similar_to(target, limit=12):
+    """Ranks every fragrance by how well it covers the target's DISTINCTIVE notes (oud, tobacco, saffron count far
+    more than bergamot or musk) plus how close the accords are. Fragrances from the target's own house (flankers)
+    and ones without a note list are skipped, so results are real alternatives, not lookalike names."""
     load_extended()
+    if not _EXT["idf"]:
+        _build_idf(_curated())
     ta = target.get("accords") or {}
-    tn = {_norm(n) for v in (target.get("notes") or {}).values() for n in v}
-    tname = _norm(target.get("name", "")).split(" (")[0]
+    tn = note_set(target)
+    t_house = _norm(target.get("house"))
     na = sum(v * v for v in ta.values()) ** 0.5 or 1
+    t_w = sum(_idf(n) for n in tn) or 1
+    use_notes = len(tn) >= 3
     scored = []
     for r in _curated() + _EXT["recs"]:
-        if r.get("id") == target.get("id") or _norm(r["name"]).startswith(tname) and _norm(r["house"]) == _norm(target.get("house")):
+        if r.get("id") == target.get("id") or _norm(r["house"]) == t_house:
+            continue
+        rn = note_set(r)
+        if use_notes and len(rn) < 3:
+            continue
+        shared = tn & rn
+        if use_notes and len(shared) < 2:
             continue
         ra = r.get("accords") or {}
         dot = sum(v * ra.get(k, 0) for k, v in ta.items())
-        if not dot:
+        cos = dot / (na * (sum(v * v for v in ra.values()) ** 0.5 or 1)) if dot else 0
+        if use_notes:
+            sw = sum(_idf(n) for n in shared)
+            cover = sw / t_w                                     # how much of the target's character it has
+            prec = sw / (sum(_idf(n) for n in rn) or 1)          # how little else it adds on top
+            score = 0.45 * cover + 0.2 * prec + 0.35 * cos
+        else:
+            score = cos
+        if score < 0.3:
             continue
-        cos = dot / (na * (sum(v * v for v in ra.values()) ** 0.5 or 1))
-        if cos < 0.66:
-            continue
-        rn = {_norm(n) for v in (r.get("notes") or {}).values() for n in v}
-        inter = len(tn & rn)
-        jac = inter / (len(tn | rn) or 1)
-        scored.append((0.72 * cos + 0.28 * min(1, jac * 1.6), r))
+        votes = r.get("votes") or 0
+        if votes:
+            score += 0.03 * min(1, (len(str(votes)) - 1) / 3)    # a little credit for well-known scents
+        scored.append((score, r))
     scored.sort(key=lambda x: -x[0])
     out, seen = [], set()
     for sc, r in scored:
@@ -272,9 +342,191 @@ def similar_to(target, limit=12):
         if key in seen:
             continue
         seen.add(key)
-        out.append({**r, "match": round(sc, 3), "budget": r.get("budget") or r.get("price") == "$"})
+        out.append({**r, "match": round(min(sc, 0.99), 3), "budget": bool(r.get("budget") or r.get("price") == "$"),
+                    "shared": sorted(tn & note_set(r), key=lambda n: -_idf(n))[:4]})
         if len(out) >= limit:
             break
+    return out
+
+
+# ---------------------------------------------------------------- Fragella (current data, optional)
+FG_ACCORD = {"white floral": "floral", "yellow floral": "floral", "tuberose": "floral", "violet": "floral",
+             "marine": "aquatic", "salty": "aquatic", "ozonic": "ozonic", "herbal": "aromatic", "coffee": "gourmand",
+             "cacao": "gourmand", "chocolate": "gourmand", "lactonic": "vanilla", "soapy": "musky", "mossy": "earthy",
+             "patchouli": "earthy", "cinnamon": "warm spicy", "rum": "boozy", "whiskey": "boozy", "beeswax": "honey",
+             "oriental": "amber", "spicy": "warm spicy", "nutty": "almond", "tropical": "tropical", "anis": "aromatic",
+             "fresh": "fresh", "citrus": "citrus"}
+FG_LEVEL = {"dominant": 100, "prominent": 80, "moderate": 62, "subtle": 45, "light": 45}
+
+
+def _fg_usage():
+    u = _read(FG_USE, {})
+    month = dt.date.today().strftime("%Y-%m")
+    if u.get("month") != month:
+        u = {"month": month, "n": 0}
+    return u
+
+
+def fg_get(path, params):
+    if not FRAGELLA_KEY:
+        raise HTTPException(503, "Fragella isn't set up (add FRAGELLA_KEY to the Space).")
+    u = _fg_usage()
+    if u["n"] >= FRAGELLA_LIMIT:
+        raise HTTPException(429, f"Fragella monthly limit reached ({FRAGELLA_LIMIT}). Raise FRAGELLA_MONTHLY_LIMIT to allow more.")
+    import requests
+    r = requests.get(FRAGELLA_BASE + path, params=params, headers={"x-api-key": FRAGELLA_KEY}, timeout=25)
+    u["n"] += 1
+    with _lock:
+        _write(FG_USE, u)
+    if r.status_code in (401, 403):
+        raise HTTPException(502, "Fragella rejected the key — check FRAGELLA_KEY.")
+    if r.status_code == 404:
+        return None
+    if not r.ok:
+        raise HTTPException(502, f"Fragella didn't answer ({r.status_code}).")
+    return r.json()
+
+
+def _num(v):
+    try:
+        return float(re.sub(r"[^0-9.]", "", str(v)))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rank(lst):
+    """[{'name': 'winter', 'score': 0.9}, {'name': 'fall', 'x': 0.7}] -> {'winter': 0.9, 'fall': 0.7}"""
+    out = {}
+    for e in lst or []:
+        if isinstance(e, dict) and e.get("name"):
+            v = e.get("score")
+            if v is None:
+                v = next((x for k, x in e.items() if k != "name" and isinstance(x, (int, float))), 1)
+            out[_norm(e["name"])] = float(v or 0)
+    return out
+
+
+def _level(text, table, default=3):
+    t = _norm(text)
+    if not t:
+        return default
+    n = _num(t)
+    if n is not None and not re.search(r"[a-z]", t):
+        return max(1, min(5, 1 + round(n / 25)))
+    for k, v in table:
+        if k in t:
+            return v
+    return default
+
+
+def fg_to_rec(d):
+    if not isinstance(d, dict) or not (d.get("Name") or d.get("name")):
+        return None
+    name = str(d.get("Name") or d.get("name")).strip()
+    house = str(d.get("Brand") or d.get("brand") or "").strip()
+    pct = {_norm(k): v for k, v in (d.get("Main Accords Percentage") or {}).items()} if isinstance(d.get("Main Accords Percentage"), dict) else {}
+    acc = {}
+    for i, a in enumerate(d.get("Main Accords") or []):
+        a = _norm(a)
+        k = FG_ACCORD.get(a, a)
+        w = FG_LEVEL.get(_norm(pct.get(a, "")), max(40, 95 - i * 10))
+        acc[k] = max(acc.get(k, 0), w)
+    notes = {"top": [], "heart": [], "base": []}
+    nd = d.get("Notes") or {}
+    for src, dst in (("Top", "top"), ("Middle", "heart"), ("Heart", "heart"), ("Base", "base")):
+        for n in nd.get(src) or nd.get(src.lower()) or []:
+            nm = n.get("name") if isinstance(n, dict) else n
+            if nm:
+                notes[dst].append(str(nm))
+    if not any(notes.values()):
+        notes["heart"] = [str(n.get("name") if isinstance(n, dict) else n) for n in (d.get("General Notes") or []) if n]
+    sr = _rank(d.get("Season Ranking"))
+    seasons = [x for x in ("spring", "summer", "fall", "winter") if sr.get(x, 0) >= 0.6 * max([sr.get(y, 0) for y in ("spring", "summer", "fall", "winter")] or [0]) and sr.get(x, 0) > 0]
+    if "autumn" in sr and "fall" not in seasons and sr["autumn"] >= 0.6 * max(sr.values()):
+        seasons.append("fall")
+    tm = [x for x in ("day", "night") if sr.get(x, 0) > 0 and sr.get(x, 0) >= 0.6 * max(sr.get("day", 0), sr.get("night", 0))]
+    orank = _rank(d.get("Occasion Ranking"))
+    omap = {"professional": "office", "business": "office", "work": "office", "office": "office", "night out": "club",
+            "party": "club", "club": "club", "evening": "date", "date": "date", "romantic": "date", "casual": "casual",
+            "leisure": "casual", "daily": "casual", "sport": "gym", "gym": "gym", "formal": "formal", "outdoor": "outdoor"}
+    top = max(orank.values() or [0])
+    occ = []
+    for k, v in orank.items():
+        if top and v >= 0.5 * top and omap.get(k) and omap[k] not in occ:
+            occ.append(omap[k])
+            if omap[k] == "club" and "date" not in occ:
+                occ.append("date")
+    price_n = _num(d.get("Price"))
+    price = "" if price_n is None else "$" if price_n < 40 else "$$" if price_n < 100 else "$$$" if price_n < 250 else "$$$$"
+    g = _norm(d.get("Gender"))
+    rec = {"id": "fg-" + re.sub(r"[^a-z0-9]+", "-", _norm(f"{house} {name}")).strip("-"), "name": name, "house": house,
+           "price": price, "accords": acc, "notes": notes, "seasons": seasons or ["spring", "fall"],
+           "time": tm or ["day", "night"], "occasions": occ or ["casual"],
+           "longevity": _level(d.get("Longevity"), [("eternal", 5), ("very long", 5), ("long", 4), ("moderate", 3), ("very weak", 1), ("weak", 2), ("short", 2)]),
+           "projection": _level(d.get("Sillage"), [("enormous", 5), ("heavy", 5), ("strong", 4), ("moderate", 3), ("intimate", 2), ("soft", 2), ("weak", 1)]),
+           "gender": "feminine" if g.startswith(("women", "female", "feminine")) else "masculine" if g.startswith(("men", "male", "masculine")) else "unisex",
+           "source": "fragella", "looked_up": dt.date.today().isoformat()}
+    for k_src, k_dst in (("Year", "year"), ("rating", "rating"), ("Image URL", "image"), ("Purchase URL", "purchase_url"),
+                         ("OilType", "concentration")):
+        if d.get(k_src):
+            rec[k_dst] = d[k_src]
+    if price_n:
+        rec["price_usd"] = price_n
+    return rec
+
+
+def _fg_list(j):
+    if isinstance(j, list):
+        return j
+    if isinstance(j, dict):
+        for k in ("data", "results", "fragrances", "similar_fragrances"):
+            if isinstance(j.get(k), list):
+                return j[k]
+    return []
+
+
+def fragella_lookup(query):
+    cache = _read(FG_FILE, {})
+    k = "q:" + _key(query)
+    if k in cache:
+        return cache[k]
+    items = [x for x in (fg_to_rec(d) for d in _fg_list(fg_get("/fragrances", {"search": query, "limit": 5}))) if x]
+    if not items:
+        cache[k] = None
+        with _lock:
+            _write(FG_FILE, cache)
+        return None
+    qs = set(_norm(query).split())
+    best = max(items, key=lambda r: (len(set(_norm(r["name"]).split()) & qs) + 0.5 * len(set(_norm(r["house"]).split()) & qs)
+                                     - 0.3 * len(set(_norm(r["name"]).split()) - qs)))
+    cache[k] = best
+    with _lock:
+        _write(FG_FILE, cache)
+    push_soon()
+    return best
+
+
+def fragella_similar(rec, limit=12):
+    cache = _read(FG_FILE, {})
+    k = "s:" + _key(f"{rec.get('house')} {rec.get('name')}")
+    hit = cache.get(k)
+    if hit and time.time() - hit.get("t", 0) < 30 * 86400:
+        return hit["items"]
+    j = fg_get("/fragrances/similar", {"name": rec.get("name"), "limit": limit})
+    out = []
+    for d in _fg_list(j):
+        r = fg_to_rec(d)
+        if not r or _norm(r["house"]) == _norm(rec.get("house")):
+            continue
+        sc = _num(d.get("SimilarityScore")) or 0
+        r["match"] = round(min(0.99, sc / 100 if sc > 1 else sc), 3)
+        r["budget"] = is_budget(r["house"]) or r.get("price") == "$"
+        r["via"] = "fragella"
+        out.append(r)
+    cache[k] = {"t": time.time(), "items": out}
+    with _lock:
+        _write(FG_FILE, cache)
+    push_soon()
     return out
 
 
@@ -302,14 +554,24 @@ def _key(name):
     return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
 
 
-def ai_lookup(query):
+def ai_lookup(query, force=False):
+    """Order: things already looked up (free) → Fragella (current data, if set up) → Parfumo data (free) → AI.
+    force=True skips the saved copy and the Parfumo data, to refresh a bottle with current data."""
     cache = _read(AI_FILE, {})
     k = _key(query)
-    if k in cache:
+    if k in cache and not force:
         return {**cache[k], "cached": True}
-    ext = find_extended(query)            # free: the big dataset already has it
-    if ext and (ext["notes"]["top"] or ext["notes"]["heart"] or ext["notes"]["base"] or len(ext["accords"]) >= 3):
-        return {**ext, "cached": True}
+    if FRAGELLA_KEY:
+        try:
+            fg = fragella_lookup(query)
+            if fg and (any(fg["notes"].values()) or len(fg["accords"]) >= 3):
+                return fg
+        except HTTPException:
+            pass                          # over the limit or down — fall through to the free sources
+    if not force:
+        ext = find_extended(query)        # free: the big dataset already has it
+        if ext and (ext["notes"]["top"] or ext["notes"]["heart"] or ext["notes"]["base"] or len(ext["accords"]) >= 3):
+            return {**ext, "cached": True}
     today = dt.date.today().isoformat()
     if _ai_count["day"] != today:
         _ai_count.update(day=today, n=0)
@@ -323,11 +585,17 @@ def ai_lookup(query):
     msgs = [{"role": "system", "content": "You are a fragrance expert with encyclopedic knowledge of Fragrantica-style "
                                           "note pyramids, designer, niche and Middle Eastern clone houses. " + SCHEMA_HINT},
             {"role": "user", "content": f"Fragrance: {query}"}]
-    try:
-        out = client.chat_completion(messages=msgs, model=AI_MODEL, max_tokens=1100, temperature=0.2)
-        txt = out.choices[0].message.content or ""
-    except Exception as err:  # noqa: BLE001
-        raise HTTPException(502, f"The AI lookup didn't answer ({str(err)[:160]}). Try again in a minute.")
+    txt, last = "", ""
+    for model in AI_MODELS:                      # newest models first; fall back if one isn't available
+        try:
+            out = client.chat_completion(messages=msgs, model=model, max_tokens=1100, temperature=0.2)
+            txt = out.choices[0].message.content or ""
+            if txt:
+                break
+        except Exception as err:  # noqa: BLE001
+            last = str(err)[:160]
+    if not txt:
+        raise HTTPException(502, f"The AI lookup didn't answer ({last}). Try again in a minute.")
     _ai_count["n"] += 1
     m = re.search(r"\{.*\}", txt, re.S)
     if not m:
@@ -501,7 +769,8 @@ def info():
     return {"version": VERSION, "needs_passcode": bool(PASSWORD), "backup": bool(HF_TOKEN and DATASET),
             "ai": bool(HF_TOKEN), "last_backup": _sync["last"], "backup_error": _sync["error"],
             "ai_left_today": max(0, AI_DAILY_LIMIT - (_ai_count["n"] if _ai_count["day"] == dt.date.today().isoformat() else 0)),
-            "ai_limit": AI_DAILY_LIMIT, "extended": len(_EXT["recs"]) if _EXT["loaded"] else None}
+            "ai_limit": AI_DAILY_LIMIT, "extended": len(_EXT["recs"]) if _EXT["loaded"] else None,
+            "fragella": bool(FRAGELLA_KEY), "fragella_used": _fg_usage()["n"], "fragella_limit": FRAGELLA_LIMIT}
 
 
 @app.get("/api/db")
@@ -522,7 +791,18 @@ async def api_similar(request: Request):
     rec = body.get("rec") if isinstance(body, dict) else None
     if not isinstance(rec, dict) or not rec.get("accords"):
         return {"results": []}
-    return {"results": similar_to(rec, max(1, min(24, int(body.get("limit") or 12))))}
+    limit = max(1, min(24, int(body.get("limit") or 12)))
+    fg, note = [], ""
+    if FRAGELLA_KEY:
+        try:
+            fg = fragella_similar(rec, limit)
+        except HTTPException as err:
+            note = err.detail
+    local = similar_to(rec, limit)
+    seen = {_norm(r["house"] + " " + r["name"]) for r in fg}
+    merged = fg + [r for r in local if _norm(r["house"] + " " + r["name"]) not in seen]
+    merged.sort(key=lambda r: -(r["match"] + (0.04 if r.get("budget") else 0)))
+    return {"results": merged[:limit + 4], "note": note}
 
 
 @app.get("/api/state")
@@ -557,10 +837,11 @@ async def put_state(request: Request):
 async def lookup(request: Request):
     _auth(request)
     session_user(request)
-    q = str((await request.json()).get("name") or "").strip()
+    b = await request.json()
+    q = str(b.get("name") or "").strip()
     if len(q) < 3:
         raise HTTPException(400, "Type at least the fragrance name.")
-    return ai_lookup(q[:120])
+    return ai_lookup(q[:120], force=bool(b.get("force")))
 
 
 if __name__ == "__main__":

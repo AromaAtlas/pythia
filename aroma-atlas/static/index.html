@@ -262,7 +262,8 @@ function remoteSearch(q,cb){clearTimeout(_rsTimer);const seq=++_rsSeq;
   _rsTimer=setTimeout(async()=>{if(norm(q).length<2)return;try{const j=await api(`/api/search?limit=10&q=${encodeURIComponent(q)}`);
     if(seq!==_rsSeq)return;j.results.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();cb(j.results)}catch{}},220)}
 function mergeRes(local,remote,limit=9){const seen=new Set(),out=[];for(const r of [...local,...remote]){if(seen.has(r.id))continue;seen.add(r.id);out.push(r)}return out.slice(0,limit)}
-function srcTag(r){return r.source==="parfumo"?`<span class="tag ai">${r.rating?`★ ${r.rating} · `:""}Parfumo data</span>`:""}
+function srcTag(r){return r.source==="parfumo"?`<span class="tag ai">${r.rating?`★ ${r.rating} · `:""}Parfumo data</span>`
+  :r.source==="fragella"?`<span class="tag ai">${r.year?h(r.year)+" · ":""}Fragella</span>`:""}
 const keepRef=r=>r.source==="curated"?{ref:r.id}:{rec:r};
 function friendKey(x){return x.ref||norm((x.house||"")+" "+(x.name||"").replace(/\(.*?\)/g,""))}
 function friendsOwning(r){if(!r)return [];const k1=r.id,k2=norm((r.house||"")+" "+(r.name||"").replace(/\(.*?\)/g,""));
@@ -286,7 +287,7 @@ function rowHTML(r,item,extra=""){
   const tags=[];
   if(orig)tags.push(`<span class="tag clone">Inspired by ${h(orig.name)}</span>`);
   if(r.source==="ai")tags.push(`<span class="tag ai">AI notes${r.confidence==="low"?" — unsure":""}</span>`);
-  if(r.source==="parfumo")tags.push(srcTag(r));
+  if(r.source==="parfumo"||r.source==="fragella")tags.push(srcTag(r));
   if(pend)tags.push(`<span class="tag">Notes not loaded</span>`);
   else topAccords(r,3).forEach(([k])=>tags.push(`<span class="tag">${h(k)}</span>`));
   return `<button class="row" data-open="${h(item?item.uid:r.id)}" data-kind="${item?"item":"rec"}">
@@ -411,7 +412,7 @@ function vDupes(){
   const inp=$("#dupeQ");
   const sug=(remote=[])=>{UI.dupeQ=inp.value;const res=mergeRes(search(inp.value,6),remote,8);
     $("#dupeSugg").innerHTML=inp.value.trim().length<2?"":`<div class="sugg">${res.map(r=>`<button data-pick="${h(r.id)}"><span class="blotter" style="${blotterStyle(r)}"></span><span><b>${h(r.name)}</b> <span class="muted small">${h(r.house)}${r.source==="parfumo"&&r.year?` · ${r.year}`:""}</span></span></button>`).join("")}
-      <button data-ai="1"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(inp.value.trim())}” with AI</span></button></div>`;
+      <button data-ai="1"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(inp.value.trim())}”${INFO.fragella?"":" with AI"}</span></button></div>`;
     document.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>{UI.dupeId=b.dataset.pick;UI.dupeQ=DB[UI.dupeId].name;vDupes()});
     const a=$("[data-ai]");if(a)a.onclick=()=>aiDupes(inp.value.trim())};
   inp.oninput=()=>{sug();remoteSearch(inp.value,rr=>{if($("#dupeQ")===inp)sug(rr)})};inp.onkeydown=e=>{if(e.key==="Enter"){const r=search(inp.value,1)[0];if(r){UI.dupeId=r.id;UI.dupeQ=r.name;vDupes()}else aiDupes(inp.value.trim())}};
@@ -428,9 +429,9 @@ function renderDupes(t){
   const owned=ownedIds();const orig=originalOf(t);const target=orig||t;
   const known=clonesOf(target).filter(c=>c.id!==t.id);
   const tierN=p=>({"$":1,"$$":2,"$$$":3,"$$$$":4}[p]||2);
-  const similar=LIST.filter(x=>x.id!==t.id&&x.id!==target.id&&!known.includes(x)&&!owned.has(x.id)&&tierN(x.price)<tierN(target.price))
+  const similar=LIST.filter(x=>x.id!==t.id&&x.id!==target.id&&!known.includes(x)&&!owned.has(x.id)&&x.price&&norm(x.house)!==norm(target.house)&&tierN(x.price)<tierN(target.price))
     .map(x=>[x,similarity(target,x)]).filter(x=>x[1]>=.62).sort((a,b)=>b[1]-a[1]).slice(0,5);
-  const shelfMatch=STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending&&r.id!==target.id).map(r=>[r,similarity(target,r)]).filter(x=>x[1]>=.6).sort((a,b)=>b[1]-a[1]).slice(0,3);
+  const shelfMatch=STATE.shelf.map(i=>rec(i)).filter(r=>r&&!r.pending&&r.id!==target.id).map(r=>[r,similarity(target,r)]).filter(x=>x[1]>=.72).sort((a,b)=>b[1]-a[1]).slice(0,3);
   const aiD=(target.dupes||t.dupes||[]);
   const own=x=>owned.has(x.id)?`<span class="tag own">On your shelf</span>`:friendTag(x);
   $("#dupeOut").innerHTML=`
@@ -445,15 +446,14 @@ function renderDupes(t){
       <span class="shops" style="margin-top:8px">${shopLinks(d).slice(0,3).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</span></span></div>`}).join("")}</div>`
      :(t.source!=="ai"&&INFO.ai?`<p><button class="btn small ghost" id="moreAI">Ask AI for more dupes</button></p>`:"")}
    ${similar.length?`<h3>Same profile, cheaper</h3><div class="list">${similar.map(([r,s])=>rowHTML(r,null,`<span class="tag">${Math.round(s*100)}% match</span><span class="tag">${h(r.price)} ${h(PRICE_WORD[r.price])}</span>${own(r)}`)).join("")}</div>`:""}
-   <h3>Smells similar</h3><p class="small muted">Matched by accords and notes across ${INFO.extended?INFO.extended.toLocaleString()+" ":""}fragrances. Budget houses first.</p><div id="simOut" class="list"><p class="empty">Finding matches…</p></div>
+   <h3>Smells similar</h3><p class="small muted">Ranked by how many of its signature notes they share${INFO.fragella?", plus Fragella's current matches":""}. Cheaper houses get a small boost.</p><div id="simOut" class="list"><p class="empty">Finding matches…</p></div>
    <h3>Shop the original</h3><div class="shops">${shopLinks(target).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div>`;
   if($("#moreAI"))$("#moreAI").onclick=()=>aiDupes(`${target.house} ${target.name}`);
   const shown=new Set([t.id,target.id,...known.map(x=>x.id),...similar.map(x=>x[0].id),...shelfMatch.map(x=>x[0].id)]);
   api("/api/similar",{method:"POST",body:JSON.stringify({rec:target,limit:16})}).then(j=>{
     if(UI.dupeId!==t.id||!$("#simOut"))return;
     const res=j.results.filter(r=>!shown.has(r.id));res.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
-    res.sort((a,b)=>(b.budget-a.budget)||(b.match-a.match));
-    $("#simOut").innerHTML=res.slice(0,10).map(r=>rowHTML(r,null,`<span class="tag">${Math.round(r.match*100)}% match</span>${r.budget?`<span class="tag clone">Budget house</span>`:""}${owned.has(r.id)?`<span class="tag own">On your shelf</span>`:friendTag(r)}`)).join("")||`<p class="small muted">No close matches found.</p>`;
+    $("#simOut").innerHTML=(j.note?`<p class="small muted">${h(j.note)}</p>`:"")+res.slice(0,12).map(r=>rowHTML(r,null,`<span class="tag">${Math.round(r.match*100)}% match</span>${r.budget?`<span class="tag clone">Budget</span>`:""}${(r.shared||[]).length?`<span class="tag">Shares ${h(r.shared.slice(0,3).join(", "))}</span>`:""}${owned.has(r.id)?`<span class="tag own">On your shelf</span>`:friendTag(r)}`)).join("")||`<p class="small muted">No close matches found.</p>`;
   }).catch(()=>{if($("#simOut"))$("#simOut").innerHTML=`<p class="small muted">Couldn't load matches right now.</p>`});
 }
 
@@ -548,9 +548,11 @@ function openDetail(r,item){
       catch(e){toast(e.message);$("#lookOne").disabled=false;$("#lookOne").textContent="Look up notes"}};
     $("#rmShelf").onclick=()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();render()};return}
   openSheet(`
-    <div class="blotter big" style="${blotterBig(r)}"></div>
+    ${r.image?`<div style="display:flex;gap:14px;align-items:center"><img src="${h(r.image)}" alt="" style="width:88px;height:88px;object-fit:contain;border-radius:var(--r-md);background:var(--raise)" onerror="this.remove()"><div class="blotter big" style="${blotterBig(r)};flex:1"></div></div>`
+      :`<div class="blotter big" style="${blotterBig(r)}"></div>`}
     <h2 style="margin-top:14px">${h(r.name)}</h2><div class="split"><span class="fhouse" style="font-size:15px">${h(r.house)}</span><span class="price">${h(r.price||"")} <span class="small muted" style="font-family:var(--sans);font-weight:400">${h(PRICE_WORD[r.price]||"")}</span></span></div>
     ${r.blurb?`<p>${h(r.blurb)}</p>`:""}
+    ${r.source==="fragella"?`<p class="small muted">Current data from Fragella${r.year?` (released ${h(r.year)})`:""}${r.concentration?`, ${h(r.concentration)}`:""}.</p>`:""}
     ${r.source==="parfumo"?`<p class="small muted">Notes and accords from Parfumo${r.rating?` (rated ${r.rating}/10 by ${(r.votes||0).toLocaleString()} people)`:""}. Seasons, occasions and performance are estimated from the accords.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Open on Parfumo</a>`:""}</p>`:""}
     ${r.source==="ai"?`<p class="small muted">Notes from an AI lookup (${h(r.confidence)} confidence). Double-check on Fragrantica before buying.</p>`:""}
     <div class="meta">${item?`<span class="tag own">On your shelf</span>`:""}${friendTag(r)}${orig?`<button class="tag clone" data-open="${h(orig.id)}" data-kind="rec">Inspired by ${h(orig.name)}</button>`:""}${r.inspired_by_name&&!orig?`<span class="tag clone">Inspired by ${h(r.inspired_by_name.name)}</span>`:""}</div>
@@ -567,18 +569,27 @@ function openDetail(r,item){
     ${item?`<h3>Your bottle</h3><div class="kv"><div><label class="f" for="ml">Bottle size (ml)</label><input id="ml" type="number" min="0" value="${h(item.size_ml??"")}"></div>
       <div><label class="f" for="fill">About how full</label><select id="fill">${["","Full","¾","½","¼","Almost empty"].map(v=>`<option ${item.fill===v?"selected":""}>${v}</option>`).join("")}</select></div></div>
       <label class="f" for="pnote">Your notes</label><textarea id="pnote" rows="2" placeholder="Compliments, where you got it…">${h(item.note||"")}</textarea>`:""}
-    <h3>Buy it</h3><div class="shops">${shopLinks(r).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div>
+    <h3>Buy it</h3><div class="shops">${r.purchase_url?`<a href="${h(r.purchase_url)}" target="_blank" rel="noopener">Buy (Fragella)</a>`:""}${shopLinks(r).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div>
     <div class="actions">
       ${item?`<button class="btn" id="wearIt">Wearing this today</button><button class="btn ghost" id="layerIt">Layer with…</button><button class="btn ghost" id="rmShelf">Remove from shelf</button>`
             :`<button class="btn" id="toShelf">Add to my shelf</button>${inWish?"":`<button class="btn ghost" id="toWish">Add to wishlist</button>`}`}
       <button class="btn ghost" id="dupeIt">Find dupes</button>
-    </div>`);
+      ${r.source!=="fragella"&&r.source!=="manual"?`<button class="btn ghost" id="refreshIt">${INFO.fragella?"Get current data":"Look up again"}</button>`:""}
+    </div>
+    ${r.source!=="fragella"&&r.source!=="manual"?`<p class="small muted">Wrong version or old notes? “${INFO.fragella?"Get current data":"Look up again"}” checks ${INFO.fragella?"Fragella (current through 2026), then AI":"the AI"} and replaces this entry${item?" on your shelf":""}.</p>`:""}`);
   const on=(id,fn)=>{const e=$("#"+id);if(e)e.onclick=fn};
   on("toShelf",()=>{STATE.shelf.push({uid:uid(),...keepRef(r),added:today()});STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));save();toast(`Added ${r.name} to your shelf.`);openDetail(r);render()});
   on("toWish",()=>{STATE.wishlist.push({uid:uid(),...keepRef(r)});save();toast(`Added ${r.name} to your wishlist.`);openDetail(r);if(TAB==="wish")render()});
   on("rmShelf",()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();toast(`Removed ${r.name}.`);render()});
   on("wearIt",()=>{logWear(r.id);if(TAB==="today")render()});
   on("layerIt",()=>{UI.layerBase=r.id;closeSheet();setTab("layer")});
+  on("refreshIt",async()=>{const b=$("#refreshIt");b.disabled=true;b.textContent="Looking up…";
+    try{const x=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${r.house} ${r.name}`.replace(/\(.*?\)/g,"").trim(),force:true})});
+      addRec(x);rebuildList();
+      if(item){delete item.ref;delete item.custom;item.pending=false;item.rec=x;save()}
+      STATE.wishlist.forEach(i=>{if(i.ref===r.id||(i.rec&&i.rec.id===r.id)){delete i.ref;i.rec=x}});save();
+      toast(`Updated ${x.name}${x.year?` (${x.year})`:""}.`);render();openDetail(x,item)}
+    catch(e){toast(e.message);b.disabled=false;b.textContent="Try again"}});
   on("dupeIt",()=>{UI.dupeId=r.id;UI.dupeQ=r.name;closeSheet();setTab("dupes")});
   if(item){const upd=()=>{item.size_ml=$("#ml").value?Number($("#ml").value):null;item.fill=$("#fill").value;item.note=$("#pnote").value;save()};
     ["ml","fill","pnote"].forEach(id=>$("#"+id).addEventListener("change",upd))}
@@ -600,7 +611,7 @@ function openAdd(where){
   const inp=$("#addQ");inp.focus();
   inp.oninput=(e,remote=[])=>{const q=inp.value.trim();const res=mergeRes(search(q,7),remote,9);if(e)remoteSearch(q,rr=>{if($("#addQ")===inp)inp.oninput(null,rr)});
     $("#addRes").innerHTML=q.length<2?"":`<div class="sugg">${res.map(r=>`<button data-add="${h(r.id)}"><span class="blotter" style="${blotterStyle(r)}"></span><span><b>${h(r.name)}</b> <span class="muted small">${h(r.house)}${r.year?` · ${r.year}`:""}</span></span></button>`).join("")}
-      <button id="addAI"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(q)}” with AI</span></button></div>`;
+      <button id="addAI"><span class="blotter pending"></span><span>${res.length?"Not it? ":""}Look up “${h(q)}”${INFO.fragella?"":" with AI"}</span></button></div>`;
     document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>add(DB[b.dataset.add]));
     $("#addAI").onclick=async()=>{$("#addAI").textContent="Looking up…";
       try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();refreshInfo();add(r)}catch(e){toast(e.message);inp.oninput()}}};
@@ -627,7 +638,8 @@ function openSettings(){
    <h3>Your data</h3>
    <p class="small">${INFO.backup?`Backed up to your private Hugging Face dataset${INFO.last_backup?` (last ${h(INFO.last_backup)})`:""}.`:"Not backed up yet — add HF_TOKEN and AROMA_DATASET to the Space so your shelf survives restarts. It's also saved on this phone."}
    ${INFO.backup_error?`<br><span style="color:var(--warn)">Last backup failed: ${h(INFO.backup_error)}</span>`:""}</p>
-   <p class="small">${INFO.ai?`AI lookups left today: ${INFO.ai_left_today} of ${INFO.ai_limit}. Repeats are free.`:"AI lookups are off (needs HF_TOKEN)."}</p>
+   <p class="small">${INFO.ai?`AI lookups left today: ${INFO.ai_left_today} of ${INFO.ai_limit}. Repeats are free.`:"AI lookups are off (needs HF_TOKEN)."}
+   ${INFO.fragella?`<br>Fragella this month: ${INFO.fragella_used} of ${INFO.fragella_limit} calls (each fragrance only costs once).`:`<br>Fragella is off — add FRAGELLA_KEY for current (2026) data and photos.`}</p>
    <div class="actions"><button class="btn ghost small" id="exp">Download my shelf</button><label class="btn ghost small" style="display:inline-block">Restore from file<input id="imp" type="file" accept="application/json" hidden></label></div>
    <p class="small muted">Aroma Atlas ${h(INFO.version||"")} · ${LIST.filter(r=>r.source==="curated").length} curated fragrances${INFO.extended?`, ${INFO.extended.toLocaleString()} from Parfumo`:""}, ${LIST.filter(r=>r.source==="ai").length} looked up by AI</p>`);
   $("#switchP").onclick=async()=>{try{await api("/api/logout",{method:"POST"})}catch{}SESS="";store.set("aa.sess","");closeSheet();signIn()};

@@ -9,6 +9,8 @@ Secrets (Settings → Variables and secrets):
   APP_PASSWORD    group passcode you share with friends (keeps strangers out)
   OWNER_NAME      optional, default Anthony — the profile that starts with the pre-loaded shelf
   AI_DAILY_LIMIT  optional, default 40 new AI lookups a day
+  FRAGELLA_KEY    optional — api.fragella.com key for current (2026) data, photos and better matches
+  FRAGELLA_MONTHLY_LIMIT  optional, default 1000 calls a month
 """
 import os
 import runpy
