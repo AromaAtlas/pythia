@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.08.1"     # bumped with every update
+VERSION = "2026.12.12.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -11717,7 +11717,9 @@ def launch_app(share=True):
                             "Press <b>Find best bets</b> — the first run of the day is the slow one.",
                             "Tick the bets you're actually playing and press <b>Save</b>."],
                            "New here? The ❓ Help tab explains every word on this screen."))
-            with gr.Group():
+            # A plain Column, not gr.Group: Safari (Mac and iPhone) collapses gr.Group's nested
+            # flex box to zero height, which hid Sports, Date, How picky and the props slider.
+            with gr.Column():
                 with gr.Row():
                     bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports",
                                                info="Each extra sport adds time on its first run of the day")
