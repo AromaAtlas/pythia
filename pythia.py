@@ -138,7 +138,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.12.1"     # bumped with every update
+VERSION = "2026.12.12.2"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -12135,6 +12135,11 @@ def launch_app(share=True):
     if pw:
         launch_kw["auth"] = (os.environ.get("APP_USER", "me"), pw)
     if os.environ.get("SPACE_ID"):                      # hosted on Hugging Face
+        # Server-side rendering (on by default on Spaces) leaves parts of the page blank in
+        # Safari and on iPhone/iPad (the Best bets Sports/Date/How picky/slider row vanished).
+        # The browser building the page itself fixes it and costs nothing noticeable.
+        if "ssr_mode" in inspect.signature(gr.Blocks.launch).parameters:
+            launch_kw["ssr_mode"] = False
         demo.queue().launch(server_name="0.0.0.0", server_port=7860, **launch_kw)
     else:
         demo.queue().launch(share=share, **launch_kw)
