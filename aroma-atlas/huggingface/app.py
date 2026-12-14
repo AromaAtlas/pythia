@@ -11,6 +11,7 @@ Secrets (Settings → Variables and secrets):
   AI_DAILY_LIMIT  optional, default 40 new AI lookups a day
   FRAGELLA_KEY    optional — api.fragella.com key for current (2026) data, photos and better matches
   FRAGELLA_MONTHLY_LIMIT  optional, default 1000 calls a month
+  KAGGLE_USERNAME + KAGGLE_KEY  optional, free — adds crowd "reminds me of" dupe votes from the Fragrantica catalog
 """
 import os
 import runpy

@@ -17,6 +17,13 @@ Environment (Hugging Face Space → Settings → Variables and secrets):
   FRAGELLA_MONTHLY_LIMIT  optional, default 1000 — most Fragella calls per month (each result is cached, so a
                   fragrance only costs once). On pay-as-you-go 1000 calls is about $5.
   AI_MODELS       optional — comma-separated chat models to try in order
+  KAGGLE_USERNAME + KAGGLE_KEY   optional (free kaggle.com account → Settings → API → Create New Token).
+                  Downloads the Fragrantica catalog (ledecanteur/fragrantica-perfumes, ~140k perfumes, CC BY-NC-SA 4.0)
+                  with real community votes for seasons, day/night, longevity and projection, plus "reminds me of"
+                  votes used for crowd-sourced dupes. A new-style token (starts with KGAT_) works in KAGGLE_KEY alone.
+                  Without it, the same votes (but not the dupe votes) come from a public copy on GitHub.
+  FRAGRANTICA_DATA  "off" skips the Fragrantica catalog and keeps the older Parfumo data
+  UPCITEMDB       "off" stops barcode lookups from asking upcitemdb.com (free trial API, about 100 lookups a day)
 """
 import gzip
 import datetime as dt
@@ -29,7 +36,7 @@ import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-VERSION = "2026.12.09.1"
+VERSION = "2026.12.14.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AROMA_DATA_DIR", os.path.join(HERE, "userdata"))
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -196,6 +203,12 @@ def load_extended():
 
 
 def _load_extended_now():
+    if FR_ON and os.path.exists(FR_FILE):            # the Fragrantica catalog (real votes) beats the Parfumo estimates
+        try:
+            fr_activate(*fr_read(FR_FILE), lock=False)
+            return
+        except Exception as err:  # noqa: BLE001
+            print(f"Couldn't load the Fragrantica data ({err}); using Parfumo.")
     path = os.path.join(HERE, "data", "extended.json.gz")
     if not (EXTENDED_ON and os.path.exists(path)):
         _build_idf(_curated())
@@ -206,13 +219,22 @@ def _load_extended_now():
     except Exception as err:  # noqa: BLE001
         print(f"Couldn't load the extended data: {err}")
         return
+    _set_ext(recs, "parfumo")
+    print(f"Extended data: {len(recs)} fragrances.")
+
+
+def _set_ext(recs, source):
     for r in recs:
         r["budget"] = is_budget(r["house"])
+    _NS_CACHE.clear()
     _build_idf(recs + _curated())
     _EXT["recs"] = recs
     _EXT["by_id"] = {r["id"]: r for r in recs}
     _EXT["keys"] = [_norm(r["house"] + " " + r["name"]) for r in recs]
-    print(f"Extended data: {len(recs)} fragrances.")
+    _EXT["source"] = source
+    _EXT.pop("pool", None)
+    _EXT.pop("layer", None)
+    _REC_CACHE.clear()
 
 
 def is_budget(house):
@@ -233,7 +255,7 @@ def note_set(r):
     if rid and rid in _NS_CACHE:
         return _NS_CACHE[rid]
     ns = frozenset(canon_note(n) for v in (r.get("notes") or {}).values() for n in (v or []) if n)
-    if rid and r.get("source") in ("parfumo", "curated"):
+    if rid and r.get("source") in ("parfumo", "curated", "fragrantica"):
         _NS_CACHE[rid] = ns
     return ns
 
@@ -276,14 +298,17 @@ def search_all(q, limit=12):
         k = _norm(r["house"] + " " + r["name"])
         if all(t in k for t in toks):
             hits.append((0 if _norm(r["name"]).startswith(toks[0]) else 1, -1e9, r))
+    cur = _FR.get("cur") or {}
     for k, r in zip(_EXT["keys"], _EXT["recs"]):
+        if r["id"] in cur:
+            continue                                   # the hand-checked version is already listed
         if all(t in k for t in toks):
             hits.append((2 if _norm(r["name"]).startswith(toks[0]) else 3, -(r.get("votes") or 0), r))
     hits.sort(key=lambda x: (x[0], x[1]))
     out, seen = [], set()
     for _, _, r in hits:
         key = _norm(r["house"] + " " + re.sub(r"\(.*?\)", "", r["name"]))
-        if r.get("source") == "parfumo" and key in seen:
+        if r.get("source") in ("parfumo", "fragrantica") and key in seen:
             continue
         seen.add(key)
         out.append(r)
@@ -308,6 +333,8 @@ def find_extended(query):
         if not bt or not set(bt) <= qs:
             continue
         ht = _norm(r["house"]).split()
+        if ht and ht[0] == "by" and len(ht) > 1:      # "By Kilian" is typed as "Kilian"
+            ht = ht[1:]
         if ht and ht[0] not in qs:
             continue
         rest = qs - set(bt) - set(ht) - skip
@@ -318,7 +345,7 @@ def find_extended(query):
         score = (len(bt), has_notes, "parfum" in conc and "extrait" not in conc, r.get("votes") or 0)
         if best is None or score > best[0]:
             best = (score, r)
-    return best[1] if best else None
+    return ((_FR.get("cur") or {}).get(best[1]["id"]) or best[1]) if best else None
 
 
 def similar_to(target, limit=12):
@@ -328,7 +355,8 @@ def similar_to(target, limit=12):
     load_extended()
     if not _EXT["idf"]:
         _build_idf(_curated())
-    return _similar(target, _curated() + _EXT["recs"], limit)
+    cur = _FR.get("cur") or {}
+    return _similar(target, _curated() + [r for r in _EXT["recs"] if r["id"] not in cur], limit)
 
 
 def _similar(target, pool, limit=12, exclude=()):
@@ -378,8 +406,630 @@ def _similar(target, pool, limit=12, exclude=()):
     return out
 
 
+# ---------------------------------------------------------------- Fragrantica catalog (real community votes)
+FR_ON = os.environ.get("FRAGRANTICA_DATA", "on").strip().lower() not in ("off", "0", "false", "no")
+FR_FILE = os.path.join(DATA_DIR, "fragrantica.json.gz")
+FR_KAGGLE = "ledecanteur/fragrantica-perfumes"
+FR_MIRROR = os.environ.get("FRAGRANTICA_MIRROR",
+                           "https://raw.githubusercontent.com/darrific/perf-content-studio/main/data/stats/").strip()
+FR_REFRESH_DAYS = 60
+_FR = {"status": "", "meta": {}, "sim": {}, "rev": {}, "busy": False, "match": {}}
+FR_ACCORD = {"white floral": "floral", "yellow floral": "floral", "tuberose": "floral", "violet": "floral",
+             "marine": "aquatic", "salty": "aquatic", "mineral": "aquatic", "herbal": "aromatic", "anis": "aromatic",
+             "camphor": "aromatic", "conifer": "green", "terpenic": "green", "cannabis": "green",
+             "coffee": "gourmand", "cacao": "gourmand", "chocolate": "gourmand", "milky": "vanilla", "lactonic": "vanilla",
+             "soapy": "musky", "aldehydic": "fresh", "mossy": "earthy", "patchouli": "earthy", "clay": "earthy",
+             "soft spicy": "warm spicy", "cinnamon": "warm spicy", "spice": "warm spicy", "rum": "boozy", "whiskey": "boozy",
+             "wine": "boozy", "champagne": "boozy", "vodka": "boozy", "sake": "boozy", "alcohol": "boozy",
+             "beeswax": "honey", "oriental": "amber", "nutty": "almond", "sour": "citrus", "bitter": "green",
+             "savory": "earthy", "sand": "earthy", "coca cola": "sweet", "plastic": "metallic", "vinyl": "metallic",
+             "rubber": "smoky", "gasoline": "smoky", "asphault": "smoky", "hot iron": "metallic", "oily": "earthy"}
+_BODY_RX = re.compile(r"hair mist|body (?:spray|mist|lotion|wash|cream|oil)|deodorant|shower gel|after ?shave|\bsoap\b|candle|"
+                      r"hand cream|home fragrance|room spray|diffuser", re.I)
+
+
+def _names(v):
+    out = []
+    for n in v or []:
+        nm = n.get("name") if isinstance(n, dict) else n
+        if isinstance(nm, str) and nm.strip():
+            out.append(nm.strip())
+    return out
+
+
+def _estimate_wear(acc, strong=False):
+    """Same estimates the Parfumo data uses, for perfumes nobody has voted on yet."""
+    light = sum(v for k, v in acc.items() if k in LIGHT_ACC)
+    heavy = sum(v for k, v in acc.items() if k in HEAVY_ACC)
+    ratio = light / (light + heavy) if light + heavy else 0.5
+    seasons = (["spring", "summer"] if ratio > 0.65 else ["spring", "summer", "fall"] if ratio > 0.48
+               else ["spring", "fall", "winter"] if ratio > 0.3 else ["fall", "winter"])
+    time_ = ["day"] if ratio > 0.55 else ["night"] if ratio < 0.3 else ["day", "night"]
+    occ = ["casual"]
+    if ratio > 0.35 and acc.get("oud", 0) < 60 and acc.get("animalic", 0) < 50:
+        occ.append("office")
+    if heavy >= light * 0.8 or acc.get("floral", 0) >= 60:
+        occ.append("date")
+    if ratio < 0.5 and (acc.get("sweet", 0) + acc.get("gourmand", 0) + acc.get("vanilla", 0)) >= 90:
+        occ.append("club")
+    if any(acc.get(k, 0) >= 55 for k in ("woody", "amber", "leather", "powdery", "iris", "incense")):
+        occ.append("formal")
+    if ratio > 0.7:
+        occ += ["gym", "outdoor"]
+    lon = max(2, min(5, 3 + (ratio < 0.35) + strong - (ratio > 0.7)))
+    proj = max(2, min(5, 3 + (heavy > 250) + strong - (ratio > 0.75)))
+    return seasons, time_, occ, lon, proj
+
+
+def _avg(x):
+    """Raw dataset: {'average': 3.4, 'histogram': [...]}; the GitHub copy: 3.4."""
+    if isinstance(x, dict):
+        x = x.get("average", x.get("avg"))
+    try:
+        x = float(x)
+    except Exception:  # noqa: BLE001
+        return None
+    return x if x > 0 else None
+
+
+def _hist_votes(x):
+    if isinstance(x, dict):
+        for k in ("count", "votes", "total"):
+            if isinstance(x.get(k), (int, float)):
+                return int(x[k])
+        return sum(int(b.get("count") or 0) for b in x.get("histogram") or [] if isinstance(b, dict))
+    return 0
+
+
+def _counts(d, keys):
+    if not isinstance(d, dict):
+        return {}
+    out = {}
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, dict):
+            v = v.get("count", v.get("votes"))
+        try:
+            out[k] = max(0.0, float(v or 0))
+        except Exception:  # noqa: BLE001
+            out[k] = 0.0
+    return out
+
+
+def fr_compact(r):
+    """One perfume from the Kaggle file (or the GitHub copy of it) -> an Aroma Atlas record. None = skip."""
+    try:
+        fid = int(r.get("id"))
+    except Exception:  # noqa: BLE001
+        return None
+    name, house = str(r.get("name") or "").strip(), str(r.get("brand") or r.get("house") or "").strip()
+    if not name or not house or _BODY_RX.search(name):
+        return None
+    acc = {}
+    for i, a in enumerate(r.get("accords") or []):
+        if isinstance(a, dict):
+            nm, st = a.get("name"), a.get("strength", a.get("value", a.get("weight")))
+        elif isinstance(a, (list, tuple)) and a:
+            nm, st = a[0], (a[1] if len(a) > 1 else None)
+        elif isinstance(a, str):
+            nm, _, st = a.rpartition(":") if ":" in a else (a, "", None)
+        else:
+            continue
+        k = _norm(nm)
+        if not k:
+            continue
+        k = FR_ACCORD.get(k, k)
+        try:
+            w = int(round(float(st)))
+        except Exception:  # noqa: BLE001
+            w = max(40, 95 - i * 10)
+        acc[k] = max(acc.get(k, 0), max(1, min(100, w)))
+    n = r.get("notes") or {}
+    if isinstance(n, dict) and ("tiered" in n or "flat" in n or "untiered" in n):
+        t = n.get("tiered") or {}
+        top, heart, base = _names(t.get("top")), _names(t.get("middle") or t.get("heart")), _names(t.get("base"))
+        flat = _names(n.get("flat") or n.get("untiered"))
+    else:
+        n = n if isinstance(n, dict) else {}
+        top, heart, base, flat = _names(n.get("top")), _names(n.get("heart") or n.get("middle")), _names(n.get("base")), _names(n.get("all"))
+    if not (top or heart or base) and flat:
+        heart = flat
+    notes = {"top": top, "heart": heart, "base": base}
+    has_notes = bool(top or heart or base)
+    if not has_notes and len(acc) < 3:
+        return None
+    rating = _avg(r.get("rating"))
+    votes = int(r.get("ratingVotes") or 0) or _hist_votes(r.get("rating"))
+    year = r.get("year")
+    try:
+        year = int(year) if year else None
+    except Exception:  # noqa: BLE001
+        year = None
+    if votes < 2 and not (year and year >= 2023):
+        return None
+    conc = str(r.get("concentration") or "")
+    strong = bool(re.search(r"extrait|elixir|intense|absolu|parfum$|^parfum", (conc + " " + name).lower()))
+    e_seas, e_time, occ, e_lon, e_proj = _estimate_wear(acc, strong)
+    estimated = ["occasions"]
+    sv = _counts(r.get("seasons"), ("spring", "summer", "autumn", "winter"))
+    tot = sum(sv.values())
+    if tot >= 3:
+        mx = max(sv.values())
+        seasons = [("fall" if s == "autumn" else s) for s in ("spring", "summer", "autumn", "winter") if sv[s] >= 0.6 * mx]
+        season_votes = {("fall" if s == "autumn" else s): round(100 * sv[s] / tot) for s in sv}
+    else:
+        seasons, season_votes = e_seas, None
+        estimated.append("seasons")
+    dp = _counts(r.get("daypart"), ("day", "night"))
+    if sum(dp.values()) >= 3:
+        mx = max(dp.values())
+        time_ = [k for k in ("day", "night") if dp[k] >= 0.6 * mx]
+        daynight = {k: round(100 * dp[k] / sum(dp.values())) for k in dp}
+    else:
+        time_, daynight = e_time, None
+        estimated.append("time")
+    lon_avg, sil_avg = _avg(r.get("longevity")), _avg(r.get("sillage"))
+    lon = max(1, min(5, round(lon_avg))) if lon_avg else e_lon
+    proj = max(1, min(5, round(1 + (sil_avg - 1) * 1.6))) if sil_avg else e_proj
+    if not lon_avg:
+        estimated.append("longevity")
+    if not sil_avg:
+        estimated.append("projection")
+    g = _norm(r.get("gender"))
+    rec = {"id": f"fr-{fid}", "name": name, "house": house, "accords": acc, "notes": notes, "seasons": seasons or e_seas,
+           "time": time_ or e_time, "occasions": occ, "longevity": lon, "projection": proj, "price": "",
+           "source": "fragrantica", "estimated": estimated,
+           "gender": "feminine" if g.startswith(("female", "women")) else "masculine" if g.startswith(("male", "men")) else "unisex"}
+    if season_votes:
+        rec["season_votes"] = season_votes
+    if daynight:
+        rec["daynight"] = daynight
+    if lon_avg:
+        rec["longevity_avg"] = round(lon_avg, 2)
+    if sil_avg:
+        rec["sillage_avg"] = round(sil_avg, 2)
+    if rating:
+        rec["rating"] = round(rating * 2, 2)          # 1–5 stars -> the 0–10 scale the app uses
+        rec["votes"] = votes
+    if year:
+        rec["year"] = year
+    if conc:
+        rec["concentration"] = conc
+    perf = _names(r.get("perfumers"))
+    if perf:
+        rec["perfumers"] = perf[:3]
+    url = r.get("url") if isinstance(r.get("url"), str) and r["url"].startswith("http") else None
+    rec["url"] = url or ("https://www.fragrantica.com/perfume/" + re.sub(r"[^A-Za-z0-9]+", "-", house).strip("-") + "/"
+                         + re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") + f"-{fid}.html")
+    for k in ("image", "image_url", "img", "photo"):
+        v = r.get(k)
+        if isinstance(v, dict):
+            v = v.get("url")
+        if isinstance(v, str) and v.startswith("http"):
+            rec["image"] = v
+            break
+    return rec
+
+
+def fr_sim_of(r):
+    """'This perfume reminds me of' votes -> [[fr id, agree, disagree], ...] (best first)."""
+    sim = (r.get("similar") or {}).get("reminds_me_of") if isinstance(r.get("similar"), dict) else None
+    out = []
+    for t in sim or []:
+        if not isinstance(t, dict):
+            continue
+        try:
+            tid, up, down = int(t.get("id")), int(t.get("up_votes") or 0), int(t.get("down_votes") or 0)
+        except Exception:  # noqa: BLE001
+            continue
+        if up >= 2 and up > down:
+            out.append([tid, up, down])
+    out.sort(key=lambda x: -(x[1] - x[2]))
+    return out[:10]
+
+
+def fr_build(records, source):
+    recs, sim = [], {}
+    for raw in records:
+        rec = fr_compact(raw)
+        if rec:
+            recs.append(rec)
+        s = fr_sim_of(raw)
+        if s:
+            sim[str(raw.get("id"))] = s
+    keep = {r["id"][3:] for r in recs}
+    sim = {k: [x for x in v if str(x[0]) in keep] for k, v in sim.items() if k in keep}
+    sim = {k: v for k, v in sim.items() if v}
+    meta = {"source": source, "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "count": len(recs),
+            "crowd_dupes": bool(sim), "license": "Fragrantica catalog via Kaggle ledecanteur/fragrantica-perfumes (CC BY-NC-SA 4.0) — personal, non-commercial use"}
+    return recs, sim, meta
+
+
+def fr_write(path, recs, sim, meta):
+    tmp = path + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump({"meta": meta, "fragrances": recs, "sim": sim}, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def fr_read(path):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        d = json.load(f)
+    return d["fragrances"], d.get("sim") or {}, d.get("meta") or {}
+
+
+def _jsonl_lines(path):
+    import zipfile
+    if zipfile.is_zipfile(path):
+        z = zipfile.ZipFile(path)
+        member = next((m for m in z.namelist() if m.endswith("perfumes.jsonl")), None) or \
+            next((m for m in z.namelist() if m.endswith(".jsonl")), None)
+        if not member:
+            raise RuntimeError("the Kaggle download has no perfumes.jsonl inside")
+        import io
+        with z.open(member) as fh:
+            for line in io.TextIOWrapper(fh, encoding="utf-8"):
+                yield line
+        return
+    with open(path, "rb") as fh:
+        magic = fh.read(2)
+    opener = gzip.open if magic == b"\x1f\x8b" else open
+    with opener(path, "rt", encoding="utf-8") as fh:
+        yield from fh
+
+
+def _parse_lines(lines):
+    for line in lines:
+        line = line.strip()
+        if line:
+            try:
+                yield json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+
+
+def kaggle_ready():
+    return bool((os.environ.get("KAGGLE_KEY") or os.environ.get("KAGGLE_API_TOKEN") or "").strip())
+
+
+def kaggle_download(dst):
+    """Downloads perfumes.jsonl (the file with the 'reminds me of' votes) with your free Kaggle token."""
+    import requests
+    user = os.environ.get("KAGGLE_USERNAME", "").strip()
+    key = (os.environ.get("KAGGLE_KEY") or os.environ.get("KAGGLE_API_TOKEN") or "").strip()
+    kw = {"headers": {"Authorization": f"Bearer {key}"}} if key.startswith("KGAT_") or not user else {"auth": (user, key)}
+    base = f"https://www.kaggle.com/api/v1/datasets/download/{FR_KAGGLE}"
+    last = ""
+    for url in (base + "/perfumes.jsonl", base):
+        try:
+            with requests.get(url, stream=True, timeout=120, **kw) as r:
+                if r.status_code in (401, 403):
+                    raise RuntimeError("Kaggle rejected the token — check KAGGLE_USERNAME and KAGGLE_KEY")
+                if not r.ok:
+                    last = f"Kaggle answered {r.status_code}"
+                    continue
+                with open(dst, "wb") as f:
+                    for chunk in r.iter_content(1 << 20):
+                        f.write(chunk)
+            return dst
+        except RuntimeError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            last = str(err)[:160]
+    raise RuntimeError(last or "Kaggle download failed")
+
+
+def mirror_records():
+    """The same catalog's votes (no 'reminds me of' votes) from a public GitHub copy — no account needed."""
+    import requests
+    s = requests.Session()
+    meta = s.get(FR_MIRROR + "meta.json", timeout=30).json()
+    for i in range(int(meta.get("shards") or 512)):
+        for _ in range(3):
+            try:
+                r = s.get(f"{FR_MIRROR}{i}.json", timeout=60)
+                r.raise_for_status()
+                yield from r.json().values()
+                break
+            except Exception:  # noqa: BLE001
+                time.sleep(2)
+        else:
+            raise RuntimeError(f"couldn't download part {i} of the GitHub copy")
+
+
+def fr_activate(recs, sim, meta, lock=True):
+    def go():
+        rev = {}
+        for k, lst in sim.items():
+            for tid, up, down in lst:
+                rev.setdefault(str(tid), []).append([int(k), up, down])
+        _FR.update(sim=sim, rev=rev, meta=meta, match={})
+        _FR.pop("by_name", None)
+        _set_ext(recs, "fragrantica")
+        fr_enrich_curated()
+        _EXT["loaded"] = True
+        _FR["status"] = f"Fragrantica catalog: {len(recs):,} perfumes with real votes" + \
+                        ("" if meta.get("crowd_dupes") else " (no crowd dupe votes — add a Kaggle token for those)")
+        print(_FR["status"])
+    if lock:
+        with _EXT_LOCK:
+            go()
+    else:
+        go()
+
+
+def fr_find(target):
+    """The catalog entry for a fragrance from another source (curated list, Fragella, AI) — exact house + name."""
+    if not target:
+        return None
+    rid = str(target.get("id") or "")
+    if rid.startswith("fr-"):
+        return _EXT["by_id"].get(rid)
+    if target.get("fr_id"):
+        return _EXT["by_id"].get(target["fr_id"])
+    if _EXT.get("source") != "fragrantica":
+        return None
+    k = _key_of(target)
+    if k in _FR["match"]:
+        return _EXT["by_id"].get(_FR["match"][k])
+    if "by_name" not in _FR:
+        idx = {}
+        for r in _EXT["recs"]:
+            idx.setdefault(_norm(r["name"]), []).append(r)
+        _FR["by_name"] = idx
+    name = _norm(re.sub(r"\(.*?\)", "", target.get("name") or ""))
+    house = _norm(target.get("house")).replace("by ", "", 1) if _norm(target.get("house")).startswith("by ") else _norm(target.get("house"))
+    hw = house.split()[:1]
+    best = None
+    for r in _FR["by_name"].get(name, []):
+        rh = _norm(r["house"])
+        rh = rh[3:] if rh.startswith("by ") else rh
+        if hw and not (rh.startswith(hw[0]) or hw[0] in rh.split() or house.startswith(rh.split()[0] if rh else "~")):
+            continue
+        sc = r.get("votes") or 0
+        if best is None or sc > best[0]:
+            best = (sc, r)
+    _FR["match"][k] = best[1]["id"] if best else None
+    return best[1] if best else None
+
+
+FR_ALIAS = {"tom-ford-ombre-leather": "fr-50239", "dior-dior-homme-intense": "fr-13016", "chanel-bleu-de-chanel-edp": "fr-25967",
+            "emporio-armani-stronger-with-you": "fr-45258", "prada-luna-rossa-carbon": "fr-43402",
+            "valentino-born-in-roma-uomo-intense": "fr-78740", "paco-rabanne-1-million": "fr-3747", "xerjoff-naxos": "fr-30529",
+            "xerjoff-casamorati-lira": "fr-11801"}     # curated names that Fragrantica spells differently
+
+
+def fr_enrich_curated():
+    """The hand-curated list keeps its checked notes and clone links, but takes the catalog's real votes."""
+    _FR["cur"] = {}
+    for c in _curated():
+        m = _EXT["by_id"].get(FR_ALIAS.get(c["id"], "")) or fr_find({"name": c["name"], "house": c["house"], "id": c["id"]})
+        if not m:
+            continue
+        c["fr_id"] = m["id"]
+        _FR["cur"][m["id"]] = c
+        for k in ("season_votes", "daynight", "longevity_avg", "sillage_avg", "rating", "votes", "url", "perfumers"):
+            if k in m:
+                c[k] = m[k]
+        for k in ("seasons", "time", "longevity", "projection"):
+            if k not in (m.get("estimated") or []):
+                c[k] = m[k]
+        if m.get("year") and not c.get("year"):
+            c["year"] = m["year"]
+        c["crowd"] = True
+
+
+def crowd_similar(target, limit=12):
+    """People's 'reminds me of' votes, both ways: what this one reminds people of, and what reminds people of it."""
+    m = fr_find(target)
+    if not m or not (_FR["sim"] or _FR["rev"]):
+        return []
+    fid = m["id"][3:]
+    agree = {}
+    for tid, up, down in _FR["sim"].get(fid, []):
+        agree[tid] = agree.get(tid, 0) + (up - down)
+    for sid, up, down in _FR["rev"].get(fid, []):
+        agree[sid] = agree.get(sid, 0) + (up - down)
+    t_house = _norm(m["house"])
+    out = []
+    for tid, n in sorted(agree.items(), key=lambda kv: -kv[1]):
+        r = _FR.get("cur", {}).get(f"fr-{tid}") or _EXT["by_id"].get(f"fr-{tid}")
+        if not r or n < 2 or _norm(r["house"]) == t_house or r.get("id") == target.get("id"):
+            continue
+        import math
+        shared = sorted(note_set(m) & note_set(r), key=lambda x: -_idf(x))[:4]
+        out.append({**r, "match": round(min(0.99, 0.62 + 0.13 * math.log10(1 + n)), 3), "crowd": n, "via": "crowd",
+                    "budget": bool(r.get("budget")), "shared": shared})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fr_prepare():
+    """Background job at start: use the saved catalog, or fetch it from your private dataset, or build it."""
+    if not FR_ON or _FR["busy"]:
+        return
+    _FR["busy"] = True
+    try:
+        have = os.path.exists(FR_FILE)
+        if not have and HF_TOKEN and DATASET:
+            try:
+                from huggingface_hub import hf_hub_download
+                hf_hub_download(DATASET, "fragrantica.json.gz", repo_type="dataset", token=HF_TOKEN, local_dir=DATA_DIR)
+                have = os.path.exists(FR_FILE)
+                if have:
+                    _FR["status"] = "Loaded the saved Fragrantica catalog from your private dataset."
+                    fr_activate(*fr_read(FR_FILE))
+            except Exception:  # noqa: BLE001
+                have = False
+        meta = _FR.get("meta") or {}
+        age = 0
+        if have and meta.get("built"):
+            try:
+                age = (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(meta["built"])).days
+            except Exception:  # noqa: BLE001
+                age = 0
+        upgrade = have and kaggle_ready() and not meta.get("crowd_dupes")     # a token was added after a GitHub build
+        if have and not upgrade and not (kaggle_ready() and age > FR_REFRESH_DAYS):
+            return
+        recs = sim = None
+        if kaggle_ready():
+            _FR["status"] = "Downloading the Fragrantica catalog from Kaggle…"
+            tmp = os.path.join(DATA_DIR, "kaggle_download.tmp")
+            try:
+                kaggle_download(tmp)
+                _FR["status"] = "Building the Fragrantica catalog…"
+                recs, sim, meta = fr_build(_parse_lines(_jsonl_lines(tmp)), "kaggle")
+            except Exception as err:  # noqa: BLE001
+                _FR["status"] = f"Kaggle download failed ({str(err)[:140]})."
+                print(_FR["status"])
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        if recs is None and not have:
+            _FR["status"] = "Downloading the Fragrantica votes from GitHub…"
+            try:
+                recs, sim, meta = fr_build(mirror_records(), "github")
+            except Exception as err:  # noqa: BLE001
+                _FR["status"] = f"Couldn't get the Fragrantica catalog ({str(err)[:140]}); using Parfumo."
+                print(_FR["status"])
+                return
+        if not recs:
+            return
+        fr_write(FR_FILE, recs, sim, meta)
+        fr_activate(recs, sim, meta)
+        if HF_TOKEN and DATASET:
+            try:
+                from huggingface_hub import HfApi
+                api = HfApi(token=HF_TOKEN)
+                api.create_repo(DATASET, repo_type="dataset", private=True, exist_ok=True)
+                api.upload_file(path_or_fileobj=FR_FILE, path_in_repo="fragrantica.json.gz", repo_id=DATASET,
+                                repo_type="dataset", commit_message="Aroma Atlas: Fragrantica catalog")
+            except Exception as err:  # noqa: BLE001
+                print(f"Couldn't save the catalog to the dataset: {err}")
+    finally:
+        _FR["busy"] = False
+
+
+# ---------------------------------------------------------------- layering data
+def layering_matrix():
+    """How much more often two accords show up together in WELL-RATED perfumes than chance would predict.
+    Perfumers combine accords that work; this is the closest free data to 'does A layer well with B'."""
+    if "layer" in _EXT:
+        return _EXT["layer"]
+    load_extended()
+    import math
+    recs = [r for r in _EXT["recs"] if (r.get("votes") or 0) >= 50 and r.get("accords")]
+    if len(recs) < 500:
+        _EXT["layer"] = {"pairs": {}, "n": 0}
+        return _EXT["layer"]
+    one, two, rate = {}, {}, {}
+    mean = sum(crowd10(r) or 7.4 for r in recs) / len(recs)
+    for r in recs:
+        top = [k for k, v in sorted(r["accords"].items(), key=lambda kv: -kv[1])[:5] if v >= 35]
+        c = crowd10(r) or mean
+        for a in top:
+            one[a] = one.get(a, 0) + 1
+        for i in range(len(top)):
+            for j in range(i + 1, len(top)):
+                k = "|".join(sorted((top[i], top[j])))
+                two[k] = two.get(k, 0) + 1
+                rate[k] = rate.get(k, 0) + c
+    N = len(recs)
+    pairs = {}
+    for k, n in two.items():
+        if n < 25:
+            continue
+        a, b = k.split("|")
+        lift = N * n / (one[a] * one[b])
+        bonus = rate[k] / n - mean                     # do perfumes that combine them rate higher than average?
+        pairs[k] = round(max(0.05, min(0.95, 0.5 + 0.17 * math.log2(lift) + 0.35 * bonus)), 3)
+    _EXT["layer"] = {"pairs": pairs, "n": N, "source": _EXT.get("source")}
+    return _EXT["layer"]
+
+
+# ---------------------------------------------------------------- spray requests between friends
+REQ_FILE = os.path.join(DATA_DIR, "requests.json")
+
+
+def _requests():
+    v = _read(REQ_FILE, [])
+    return v if isinstance(v, list) else []
+
+
+# ---------------------------------------------------------------- barcode lookup
+BAR_FILE = os.path.join(DATA_DIR, "barcodes.json")
+UPC_ON = os.environ.get("UPCITEMDB", "on").strip().lower() not in ("off", "0", "false", "no")
+_PROD_STOP = {"eau", "de", "du", "parfum", "toilette", "edp", "edt", "spray", "vaporisateur", "natural", "ml", "oz", "fl",
+              "for", "men", "women", "man", "woman", "him", "her", "by", "cologne", "perfume", "fragrance", "new", "sealed",
+              "box", "boxed", "pour", "homme", "femme", "unisex", "tester", "the", "and", "with", "authentic", "original",
+              "100ml", "50ml", "30ml", "oz.", "concentree", "vapo"}
+
+
+def barcode_product(code):
+    """Product name + brand for a barcode: Open Beauty Facts (open data), then upcitemdb's free trial API."""
+    import requests
+    hdr = {"User-Agent": "AromaAtlas/1.0 (personal fragrance app)"}
+    for host in ("world.openbeautyfacts.org", "world.openfoodfacts.org"):
+        try:
+            j = requests.get(f"https://{host}/api/v2/product/{code}.json",
+                             params={"fields": "product_name,brands,quantity,generic_name"}, headers=hdr, timeout=12).json()
+            p = j.get("product") or {}
+            if j.get("status") == 1 and (p.get("product_name") or p.get("generic_name")):
+                return {"name": p.get("product_name") or p.get("generic_name"), "brand": (p.get("brands") or "").split(",")[0].strip(),
+                        "size": p.get("quantity") or "", "source": "Open Beauty Facts" if "beauty" in host else "Open Food Facts"}
+        except Exception:  # noqa: BLE001
+            pass
+    if UPC_ON:
+        try:
+            r = requests.get("https://api.upcitemdb.com/prod/trial/lookup", params={"upc": code}, headers=hdr, timeout=12)
+            if r.status_code == 429:
+                return {"error": "The free barcode lookup is out of searches for today — search by name instead."}
+            it = (r.json().get("items") or [None])[0]
+            if it and it.get("title"):
+                return {"name": it["title"], "brand": it.get("brand") or "", "size": it.get("size") or "", "source": "UPCitemdb"}
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def match_product(name, brand, limit=6):
+    """'Armaf Club De Nuit Intense Man Eau de Toilette 105ml' -> the best catalog matches."""
+    load_extended()
+    q = [t for t in _norm(f"{brand} {name}").split() if t not in _PROD_STOP and not re.fullmatch(r"\d+(ml|oz)?", t)]
+    if not q:
+        return []
+    qs = set(q)
+    bw = _norm(brand).split()[:1] or q[:1]
+    scored = []
+    for r in _curated() + _EXT["recs"]:
+        hk = _norm(r["house"])
+        if bw and not (hk.startswith(bw[0]) or bw[0] in hk.split()):
+            continue
+        nt = [t for t in _norm(re.sub(r"\(.*?\)", "", r["name"])).split() if t not in _PROD_STOP]
+        if not nt:
+            continue
+        hit = sum(1 for t in nt if t in qs)
+        if hit < max(1, len(nt) - 1):
+            continue
+        sc = hit / len(nt) + 0.15 * hit - 0.08 * len(qs - set(nt) - set(hk.split())) + (0.3 if r.get("source") == "curated" else 0) \
+            + 0.05 * min(4, len(str(r.get("votes") or 0)))
+        scored.append((sc, r))
+    scored.sort(key=lambda x: -x[0])
+    out, seen = [], set()
+    for _, r in scored:
+        k = _key_of(r)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(slim(r))
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------- taste, gaps & recommendations
-LIGHT_ACC = {"citrus", "fresh", "aquatic", "green", "aromatic", "tea", "lavender", "fresh spicy", "ozonic", "metallic"}
+LIGHT_ACC ={"citrus", "fresh", "aquatic", "green", "aromatic", "tea", "lavender", "fresh spicy", "ozonic", "metallic"}
 HEAVY_ACC = {"amber", "vanilla", "sweet", "gourmand", "balsamic", "tobacco", "oud", "leather", "smoky", "animalic",
              "warm spicy", "honey", "boozy", "incense", "caramel", "cherry"}
 POLARIZING = {"animalic": 1.0, "oud": 0.7, "smoky": 0.6, "leather": 0.5, "earthy": 0.5, "metallic": 0.6, "incense": 0.4,
@@ -550,8 +1200,9 @@ def _cos(a, b):
 def rec_pool():
     load_extended()
     if "pool" not in _EXT:
+        cur = _FR.get("cur") or {}
         pop = [r for r in _EXT["recs"] if (r.get("votes") or 0) >= 25 and (r.get("rating") or 0) >= 7
-               and len(note_set(r)) >= 3]
+               and len(note_set(r)) >= 3 and r["id"] not in cur]
         _EXT["pool"] = _curated() + pop
     return _EXT["pool"]
 
@@ -559,7 +1210,8 @@ def rec_pool():
 def slim(r, **extra):
     keep = ("id", "name", "house", "price", "accords", "notes", "seasons", "time", "occasions", "longevity", "projection",
             "source", "rating", "votes", "year", "image", "budget", "inspired_by", "blurb", "url", "estimated", "concentration",
-            "gender", "purchase_url", "price_usd")
+            "gender", "purchase_url", "price_usd", "season_votes", "daynight", "longevity_avg", "sillage_avg", "perfumers",
+            "fr_id", "crowd")
     out = {k: r[k] for k in keep if k in r}
     out.update(extra)
     return out
@@ -694,12 +1346,13 @@ def browse(accord="", season="", budget_only=False, limit=24, pref="all"):
 
 
 # ---------------------------------------------------------------- app icons (home-screen) — fetched on first start
-ASSETS = ["static/apple-touch-icon.png", "static/icon-512.png", "static/icon-192.png", "static/manifest.webmanifest"]
+ASSETS = ["static/apple-touch-icon.png", "static/icon-512.png", "static/icon-192.png", "static/manifest.webmanifest",
+          "static/sw.js"]
 
 
 def ensure_assets():
     """The Space's app.py only knows the original file list, so newer files are fetched here."""
-    missing = [a for a in ASSETS if not os.path.exists(os.path.join(HERE, a))]
+    missing = [a for a in ASSETS if a.endswith(".js") or not os.path.exists(os.path.join(HERE, a))]   # the offline script always refreshes
     if not missing:
         return
     try:
@@ -921,13 +1574,19 @@ def _key(name):
     return re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
 
 
-def ai_lookup(query, force=False):
-    """Order: things already looked up (free) → Fragella (current data, if set up) → Parfumo data (free) → AI.
-    force=True skips the saved copy and the Parfumo data, to refresh a bottle with current data."""
+def ai_lookup(query, force=False, free=False):
+    """Order: things already looked up (free) → Fragella (current data, if set up) → catalog (free) → AI.
+    force=True skips the saved copy and the catalog, to refresh a bottle with current data.
+    free=True only uses what costs nothing (saved lookups and the catalog) — used to fill in bottles automatically."""
     cache = _read(AI_FILE, {})
     k = _key(query)
     if k in cache and not force:
         return {**cache[k], "cached": True}
+    if free:
+        ext = find_extended(query)
+        if ext and (any(ext["notes"].values()) or len(ext["accords"]) >= 3):
+            return {**ext, "cached": True}
+        raise HTTPException(404, "Not in the catalog.")
     if FRAGELLA_KEY:
         try:
             fg = fragella_lookup(query)
@@ -1137,14 +1796,130 @@ def info():
             "ai": bool(HF_TOKEN), "last_backup": _sync["last"], "backup_error": _sync["error"],
             "ai_left_today": max(0, AI_DAILY_LIMIT - (_ai_count["n"] if _ai_count["day"] == dt.date.today().isoformat() else 0)),
             "ai_limit": AI_DAILY_LIMIT, "extended": len(_EXT["recs"]) if _EXT["loaded"] else None,
-            "fragella": bool(FRAGELLA_KEY), "fragella_used": _fg_usage()["n"], "fragella_limit": FRAGELLA_LIMIT}
+            "fragella": bool(FRAGELLA_KEY), "fragella_used": _fg_usage()["n"], "fragella_limit": FRAGELLA_LIMIT,
+            "data_source": _EXT.get("source") or "", "data_status": _FR["status"], "data_busy": _FR["busy"],
+            "data_built": (_FR.get("meta") or {}).get("built", ""), "crowd_dupes": bool(_FR["sim"]), "kaggle": kaggle_ready()}
 
 
 @app.get("/api/db")
 def db():
-    base = _read(os.path.join(HERE, "data", "fragrances.json"), {"fragrances": []})["fragrances"]
+    base = _curated()                      # with real votes merged in once the Fragrantica catalog has loaded
     ai = {r["id"]: r for r in _read(AI_FILE, {}).values() if isinstance(r, dict) and r.get("id")}
     return JSONResponse({"fragrances": base, "ai": list(ai.values())}, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    p = os.path.join(HERE, "static", "sw.js")
+    if not os.path.exists(p):
+        raise HTTPException(404, "Not here yet.")
+    return FileResponse(p, media_type="text/javascript", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+@app.get("/api/layering")
+def api_layering():
+    m = layering_matrix()
+    return {"pairs": m["pairs"], "n": m["n"], "source": m.get("source", "")}
+
+
+def _req_out(x, me):
+    return {**x, "mine": x["from"] == me, "for_me": x["to"] == me}
+
+
+@app.get("/api/requests")
+def get_requests(request: Request):
+    _auth(request)
+    me = session_user(request)
+    cutoff = time.time() - 45 * 86400
+    return {"requests": [_req_out(x, me) for x in _requests() if (x["from"] == me or x["to"] == me)
+                         and (x["status"] == "open" or x.get("updated", 0) > cutoff)][::-1]}
+
+
+@app.post("/api/requests")
+async def new_request(request: Request):
+    """Ask a friend for a spray (or a decant) of a bottle on their shelf."""
+    _auth(request)
+    me = session_user(request)
+    b = await request.json()
+    u = users()
+    to = ukey(b.get("to"))
+    if to not in u or to == me:
+        raise HTTPException(400, "Pick a friend from your group.")
+    name = str(b.get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(400, "Which fragrance?")
+    import secrets
+    with _lock:
+        lst = _requests()
+        if any(x["from"] == me and x["to"] == to and _norm(x["name"]) == _norm(name) and x["status"] == "open" for x in lst):
+            raise HTTPException(409, f"You already asked {u[to]['name']} about {name}.")
+        x = {"id": secrets.token_hex(5), "from": me, "from_name": u[me]["name"], "to": to, "to_name": u[to]["name"],
+             "name": name, "house": str(b.get("house") or "")[:60], "rec_id": str(b.get("rec_id") or "")[:80],
+             "kind": "decant" if b.get("kind") == "decant" else "spray", "note": str(b.get("note") or "")[:200],
+             "status": "open", "created": time.time(), "updated": time.time(), "reply": ""}
+        lst.append(x)
+        _write(REQ_FILE, lst[-400:])
+    push_soon()
+    return _req_out(x, me)
+
+
+@app.post("/api/requests/{rid}")
+async def answer_request(rid: str, request: Request):
+    _auth(request)
+    me = session_user(request)
+    b = await request.json()
+    st = b.get("status")
+    with _lock:
+        lst = _requests()
+        x = next((y for y in lst if y["id"] == rid), None)
+        if not x or me not in (x["to"], x["from"]):
+            raise HTTPException(404, "That request is gone.")
+        if x["from"] == me and st not in ("cancelled", "done"):
+            raise HTTPException(403, "Only your friend can answer it.")
+        if st not in ("yes", "no", "done", "cancelled"):
+            raise HTTPException(400, "Answer yes, no or done.")
+        x["status"], x["updated"] = st, time.time()
+        if b.get("reply") is not None:
+            x["reply"] = str(b.get("reply"))[:200]
+        _write(REQ_FILE, lst)
+    push_soon()
+    return _req_out(x, me)
+
+
+@app.get("/api/barcode")
+def api_barcode(request: Request, code: str = ""):
+    _auth(request)
+    session_user(request)
+    code = re.sub(r"\D", "", code)[:14]
+    if len(code) < 8:
+        raise HTTPException(400, "That barcode is too short — try scanning again.")
+    known = _read(BAR_FILE, {}).get(code)
+    if known:                                         # someone in your group already matched this barcode
+        return {"code": code, "known": known, "product": None, "matches": []}
+    p = barcode_product(code)
+    if p and p.get("error"):
+        raise HTTPException(429, p["error"])
+    if not p:
+        return {"code": code, "known": None, "product": None, "matches": []}
+    return {"code": code, "known": None, "product": p, "matches": match_product(p["name"], p.get("brand") or "")}
+
+
+@app.post("/api/barcode")
+async def remember_barcode(request: Request):
+    """Remember which fragrance a barcode is, so the next scan (yours or a friend's) is instant."""
+    _auth(request)
+    session_user(request)
+    b = await request.json()
+    code = re.sub(r"\D", "", str(b.get("code") or ""))[:14]
+    r = b.get("rec")
+    if len(code) < 8 or not isinstance(r, dict) or not r.get("id"):
+        raise HTTPException(400, "Missing the barcode or the fragrance.")
+    with _lock:
+        m = _read(BAR_FILE, {})
+        m[code] = slim(r)
+        _write(BAR_FILE, m)
+    push_soon()
+    return {"ok": True}
 
 
 @app.get("/apple-touch-icon.png")
@@ -1208,10 +1983,15 @@ async def api_similar(request: Request):
         except HTTPException as err:
             note = err.detail
     local = similar_to(rec, limit)
-    seen = {_norm(r["house"] + " " + r["name"]) for r in fg}
-    merged = fg + [r for r in local if _norm(r["house"] + " " + r["name"]) not in seen]
-    merged.sort(key=lambda r: -(r["match"] + (0.04 if r.get("budget") else 0)))
-    return {"results": merged[:limit + 4], "note": note}
+    crowd = crowd_similar(rec, limit)
+    seen = {_norm(r["house"] + " " + r["name"]) for r in crowd}
+    fg = [r for r in fg if _norm(r["house"] + " " + r["name"]) not in seen]
+    seen |= {_norm(r["house"] + " " + r["name"]) for r in fg}
+    rest = fg + [r for r in local if _norm(r["house"] + " " + r["name"]) not in seen]
+    rest.sort(key=lambda r: -(r["match"] + (0.04 if r.get("budget") else 0)))
+    return {"results": [slim(r, match=r.get("match"), shared=r.get("shared"), via=r.get("via"), crowd=r.get("crowd"))
+                        for r in crowd + rest][:limit + 6],
+            "note": note, "crowd": len(crowd)}
 
 
 @app.get("/api/state")
@@ -1250,12 +2030,12 @@ async def lookup(request: Request):
     q = str(b.get("name") or "").strip()
     if len(q) < 3:
         raise HTTPException(400, "Type at least the fragrance name.")
-    return ai_lookup(q[:120], force=bool(b.get("force")))
+    return ai_lookup(q[:120], force=bool(b.get("force")), free=bool(b.get("free")))
 
 
 if __name__ == "__main__":
     import uvicorn
     print(pull_backup())
-    threading.Thread(target=lambda: (load_extended(), rec_pool()), daemon=True).start()
+    threading.Thread(target=lambda: (load_extended(), rec_pool(), fr_prepare(), rec_pool(), layering_matrix()), daemon=True).start()
     threading.Thread(target=ensure_assets, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 7860)))

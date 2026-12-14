@@ -16,13 +16,22 @@ a wishlist with shop links.
 Your shelf lives in a private Hugging Face dataset, never in this repo.
 
 ## Data
-- **Curated list (`fragrances.json`)** — hand-checked notes and clone links.
-- **Parfumo data (`extended.json.gz`)** — ~40,600 fragrances from the TidyTuesday 2024-12-10 dataset
-  (scraped from parfumo.com by a third party). Seasons, occasions and performance are estimated
-  from the accords; the data stops around 2024. For personal and friends-only use.
-- **Fragella (optional, `FRAGELLA_KEY`)** — current releases through 2026 with seasons, occasions,
-  longevity, prices, photos and its own "similar" matches. Each fragrance is cached, so it costs one call once.
+- **Curated list (`fragrances.json`)** — hand-checked notes and clone links. Once the Fragrantica catalog loads,
+  these also take its real season, day/night, longevity and projection votes.
+- **Fragrantica catalog (default)** — ~118,000 perfumes (through 2026 releases) from the Kaggle dataset
+  `ledecanteur/fragrantica-perfumes` (CC BY-NC-SA 4.0, personal non-commercial use). Real community votes for
+  seasons, day/night, longevity and projection. Occasions are still estimated from the accords.
+  - With `KAGGLE_USERNAME` + `KAGGLE_KEY` the Space downloads the full file, which adds the "reminds me of" votes
+    used for crowd-sourced dupes, and refreshes it every 60 days.
+  - Without them it uses a public GitHub copy of the same votes (no dupe votes).
+  - Built once on the Space and saved to your **private** dataset (`fragrantica.json.gz`), never to this repo.
+- **Parfumo data (`extended.json.gz`)** — the older ~40,600-fragrance set, used only until the catalog is ready
+  or if `FRAGRANTICA_DATA=off`.
+- **Fragella (optional, `FRAGELLA_KEY`)** — current releases with photos and buy links. Each fragrance is cached.
 - **AI lookups** — anything still missing, cached in your private dataset.
+- **Barcodes** — Open Beauty Facts (open data), then UPCitemdb's free trial API (about 100 lookups a day,
+  `UPCITEMDB=off` to skip it). Once anyone in the group matches a barcode, it's remembered for everyone.
+- **Weather** — Open-Meteo (free for non-commercial use), including the hourly forecast for planned outfits.
 
 ## Friends
 Everyone signs in with their name and a PIN and gets their own shelf, wishlist and wear log.

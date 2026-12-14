@@ -378,6 +378,30 @@ body.sheet-open #app .wrap{transform:scale(.965);opacity:.85}
 .switch input:checked+span{background:var(--sage)}
 .switch input:checked+span::after{transform:translateX(20px)}
 @media (min-width:640px){.hero{margin:6px 0 0;border-radius:28px}}
+.seasonset.votes span{flex:1;opacity:1}
+.seasonset.votes span:not(.on){color:var(--muted)}
+.vbar{display:block;width:100%;height:5px;border-radius:4px;background:var(--bg2);margin-top:3px;overflow:hidden}
+.vbar i{display:block;height:100%;background:var(--gold-ink);border-radius:4px}
+.seasonset .pct{font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.vote-note{font-size:11.5px;color:var(--muted);margin-top:5px;line-height:1.35}
+.req{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin:8px 0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;align-items:center}
+.req .t{font-size:14.5px;line-height:1.35}.req .t b{font-weight:600}
+.req .n{grid-column:2;font-size:13px;color:var(--ink2)}
+.req .acts{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.offline{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 8px);z-index:80;background:var(--olive);color:#F3EAD3;font-size:12.5px;padding:6px 13px;border-radius:999px;box-shadow:var(--shadow);pointer-events:none}
+.scan{position:relative;border-radius:18px;overflow:hidden;background:#111;aspect-ratio:4/5;max-height:52vh;margin:10px auto 0;width:100%}
+.scan video{width:100%;height:100%;object-fit:cover;display:block}
+.scan .frame{position:absolute;left:10%;right:10%;top:34%;height:28%;border:2px solid rgba(255,246,218,.92);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.38)}
+.scan .laser{position:absolute;left:12%;right:12%;top:48%;height:2px;background:rgba(226,175,120,.9);animation:laser 1.6s ease-in-out infinite alternate}
+@keyframes laser{from{transform:translateY(-34px)}to{transform:translateY(34px)}}
+.range{width:100%;accent-color:var(--gold-ink);margin:6px 0 0}
+.stat3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.stat3 .fact b{font:600 22px/1.1 var(--serif);display:block}
+.when-pick{margin-top:8px;display:flex;gap:8px;align-items:center}
+.when-pick input{flex:1}
+.lbl-s{font-size:12px;color:var(--muted);margin:14px 0 6px;display:block}
+.chip.add{border-style:dashed;color:var(--muted)}
+.fc-line{font-size:13px;color:var(--ink2);margin-top:6px}
 </style>
 </head>
 <body class="booting">
@@ -479,9 +503,10 @@ const BROWSE_ACCORDS=["citrus","aquatic","fresh","aromatic","lavender","green","
 const POPULAR=["creed-aventus","maison-francis-kurkdjian-baccarat-rouge-540","tom-ford-tobacco-vanille","kilian-angels-share","xerjoff-erba-pura","dior-sauvage-elixir","parfums-de-marly-layton","tom-ford-oud-wood","creed-silver-mountain-water","yves-saint-laurent-y-eau-de-parfum"];
 
 let DB={}, LIST=[], STATE=null, INFO={}, TAB=store.get("aa.tab","home");
+let LAYER=null, REQS=[], FORECAST=null;
 let WEATHER=null, PASS=store.get("aa.pass",""), SESS=store.get("aa.sess",""), PROFILE=null, GROUP=[], REC=null, RECKEY="";
 const UI={shelfSeg:store.get("aa.shelfSeg","mine"),wearSeg:"today",shelfQ:"",season:"",sort:store.get("aa.sort","name"),view:store.get("aa.view","grid"),
-  friend:null,occ:store.get("aa.occ","casual"),time:null,layerBase:null,dq:"",browse:null,browseSeason:"",browseBudget:false,recBudget:store.get("aa.recBudget",false)};
+  friend:null,occ:store.get("aa.occ","casual"),time:null,when:"now",whenAt:"",with:store.get("aa.with",[]),layerBase:null,dq:"",browse:null,browseSeason:"",browseBudget:false,recBudget:store.get("aa.recBudget",false)};
 const SCROLL={};
 
 function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("show");clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove("show"),2600)}
@@ -599,7 +624,11 @@ const SEASON_ICON={spring:`<path d="M12 21v-8M12 13c0-4 3-6 7-6 0 4-3 6-7 6zM12 
  summer:`<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>`,
  fall:`<path d="M5 19c0-8 5-13 14-14-1 9-6 14-14 14zM5 19l8-8"/>`,
  winter:`<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>`};
-function seasonSet(r){return `<div class="seasonset">${SEASONS.map(s=>`<span class="${(r.seasons||[]).includes(s)?"on":""}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SEASON_ICON[s]}</svg>${s[0].toUpperCase()+s.slice(1)}</span>`).join("")}</div>`}
+function seasonSet(r,votes=false){const sv=votes&&r.season_votes;const mx=sv?Math.max(1,...SEASONS.map(x=>sv[x]||0)):1;
+  return `<div class="seasonset${sv?" votes":""}">${SEASONS.map(s=>`<span class="${(r.seasons||[]).includes(s)?"on":""}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SEASON_ICON[s]}</svg>${s[0].toUpperCase()+s.slice(1)}${sv?`<span class="vbar"><i style="width:${Math.round((sv[s]||0)/mx*100)}%"></i></span><span class="pct">${sv[s]||0}%</span>`:""}</span>`).join("")}</div>${sv?`<div class="vote-note">Share of Fragrantica season votes</div>`:""}`}
+const LON_WORD=v=>v<1.6?"Very weak":v<2.5?"Weak":v<3.4?"Moderate":v<4.3?"Long lasting":"Eternal";
+const SIL_WORD=v=>v<1.5?"Intimate":v<2.3?"Moderate":v<3.2?"Strong":"Enormous";
+const isEst=(r,k)=>r.source==="parfumo"||(Array.isArray(r.estimated)&&r.estimated.includes(k));
 function meter(n){n=n||3;return `<div class="meter" aria-label="${n} of 5">${[1,2,3,4,5].map(i=>`<i class="${i<=n?"on":""}"></i>`).join("")}</div>`}
 function ring(v,max=100,size=46,stroke=4,color="var(--gold-ink)"){const r=(size-stroke)/2,c=2*Math.PI*r,p=clamp(v/max,0,1);
   return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="var(--bg2)" stroke-width="${stroke}"/><circle cx="${size/2}" cy="${size/2}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-dasharray="${(c*p).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${size/2} ${size/2})"/></svg>`}
@@ -610,9 +639,10 @@ const ICON={x:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
  check:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`,
  star:`<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg>`,
  heart:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`,
- back:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>`};
+ back:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>`,
+ scan:`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M7.5 8.5v7M10 8.5v7M12.5 8.5v7M15 8.5v7M16.5 8.5v7"/></svg>`};
 
-function srcTag(r){return r.source==="parfumo"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Parfumo</span>`:r.source==="fragella"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Fragella</span>`:r.source==="ai"?`<span class="tag src">AI notes</span>`:""}
+function srcTag(r){return r.source==="fragrantica"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Fragrantica</span>`:r.source==="parfumo"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Parfumo</span>`:r.source==="fragella"?`<span class="tag src">${r.year?h(r.year)+" · ":""}Fragella</span>`:r.source==="ai"?`<span class="tag src">AI notes</span>`:""}
 function friendTag(r){const f=friendsOwning(r);return f.length?`<span class="tag own">${h(f.length>2?f.slice(0,2).join(", ")+" +"+(f.length-2):f.join(" & "))} ${f.length>1?"own":"owns"} it</span>`:""}
 function rowHTML(r,item,extra="",opts={}){
   const pend=r.pending;const orig=!pend&&originalOf(r);
@@ -659,6 +689,24 @@ async function getWeather(){
   catch{WEATHER={t:null,at:Date.now()}}
   return WEATHER;
 }
+/* forecast for a planned time (Open-Meteo hourly, free for non-commercial use) */
+function whenDate(){const d=new Date();
+  if(UI.when==="tonight"){d.setHours(20,0,0,0);if(Date.now()>d.getTime()+3600e3)d.setTime(Date.now())}
+  else if(UI.when==="tomorrow"){d.setDate(d.getDate()+1);d.setHours(8,0,0,0)}
+  else if(UI.when==="pick"&&UI.whenAt){const x=new Date(UI.whenAt);if(!isNaN(x))return x}
+  else return null;
+  return d}
+function whenLabel(d){if(!d)return "Now";const t=d.toLocaleTimeString(undefined,{hour:"numeric",minute:d.getMinutes()?"2-digit":undefined});
+  const day=d.toDateString()===new Date().toDateString()?"Today":(()=>{const x=new Date();x.setDate(x.getDate()+1);return d.toDateString()===x.toDateString()?"Tomorrow":d.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})})();
+  return `${day} ${t}`}
+async function getForecastAt(d){const s=STATE.settings||{};
+  try{if(!FORECAST||Date.now()-FORECAST.at>30*60e3||FORECAST.lat!==s.lat||FORECAST.lon!==s.lon){
+      const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${s.lat}&longitude=${s.lon}&hourly=temperature_2m,relative_humidity_2m,weather_code&temperature_unit=fahrenheit&timezone=auto&forecast_days=16`);
+      const j=await r.json();FORECAST={at:Date.now(),lat:s.lat,lon:s.lon,h:j.hourly}}
+    const p=n=>String(n).padStart(2,"0");const key=`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:00`;
+    const i=FORECAST.h.time.indexOf(key);if(i<0)return {t:null,at:Date.now(),far:true};
+    return {t:Math.round(FORECAST.h.temperature_2m[i]),hum:FORECAST.h.relative_humidity_2m[i],code:FORECAST.h.weather_code[i],at:Date.now(),forecast:true}}
+  catch{return {t:null,at:Date.now()}}}
 function seasonWeights(t){
   if(t==null){const m=new Date().getMonth();const s=[2,3,4].includes(m)?"spring":[5,6,7].includes(m)?"summer":[8,9,10].includes(m)?"fall":"winter";return {[s]:1}}
   if(t>=85)return {summer:1,spring:.55};if(t>=72)return {summer:.85,spring:.9,fall:.45};if(t>=58)return {spring:.9,fall:.9,summer:.4,winter:.35};
@@ -666,21 +714,28 @@ function seasonWeights(t){
 }
 function wearScore(r,ctx){
   const why=[],minus=[];let s=0;
-  const sw=seasonWeights(ctx.t);const sfit=Math.max(0,...(r.seasons||[]).map(x=>sw[x]||0));s+=sfit*3;
+  const sw=seasonWeights(ctx.t);const sv=r.season_votes;let sfit;
+  if(sv){const mx=Math.max(1,...SEASONS.map(x=>sv[x]||0));sfit=Math.max(0,...SEASONS.map(x=>(sw[x]||0)*Math.min(1,(sv[x]||0)/mx*1.15)))}   // real votes, not just on/off
+  else sfit=Math.max(0,...(r.seasons||[]).map(x=>sw[x]||0));s+=sfit*3;
   if(sfit>=.85)why.push(ctx.t!=null?`Made for ${ctx.t}°F`:"Right for the season");else if(sfit<.4)minus.push("Not a weather match");
-  if((r.time||[]).includes(ctx.time))s+=1.5;else{s-=.5;minus.push(`Better ${ctx.time==="day"?"in the evening":"during the day"}`)}
+  if(r.daynight){const f=(r.daynight[ctx.time]||0)/Math.max(1,r.daynight.day,r.daynight.night);s+=2*f-.5;if(f<.55)minus.push(`Better ${ctx.time==="day"?"in the evening":"during the day"}`)}
+  else if((r.time||[]).includes(ctx.time))s+=1.5;else{s-=.5;minus.push(`Better ${ctx.time==="day"?"in the evening":"during the day"}`)}
   if((r.occasions||[]).includes(ctx.occ)){s+=2.4;why.push(`Fits ${OCCASIONS[ctx.occ].toLowerCase()}`)}
   if(ctx.occ==="office"||ctx.occ==="gym"){if(r.projection>=5){s-=1.6;minus.push("Very loud for close quarters")}else if(r.projection<=3)s+=.6}
   if((ctx.occ==="club"||ctx.occ==="date")&&r.projection>=4){s+=.7;why.push("Projects well")}
   if(ctx.t!=null&&ctx.t>=80&&ctx.hum>=65){const heavy=["sweet","vanilla","amber","oud","tobacco","gourmand","boozy","honey"].reduce((a,k)=>a+((r.accords||{})[k]||0),0);if(heavy>150){s-=1.2;minus.push("Heavy in humid heat")}}
   const it=shelfItemFor(r.id);if(it?.rating)s+=(it.rating-3)*.35;
+  if(ctx.with?.length){const same=STATE.wears.filter(w=>w.id===r.id&&(w.with||[]).some(x=>ctx.with.includes(x))).sort((a,b)=>b.date.localeCompare(a.date))[0];
+    if(same){const d=(Date.now()-new Date(same.date+"T12:00"))/864e5;if(d<21){s-=1.3;minus.push(`Wore it around ${same.with.filter(x=>ctx.with.includes(x)).join(" & ")} ${d<1?"today":d<2?"yesterday":Math.round(d)+" days ago"}`)}}}
   const last=lastWorn(r.id);
   if(last){const days=(Date.now()-new Date(last+"T12:00"))/864e5;if(days<3){s-=1.4;minus.push(days<1?"Worn today":"Worn in the last few days")}else if(days>21){s+=.4;why.push("Haven't worn it in a while")}}else s+=.3;
   return {s,why,minus};
 }
-function wearCtx(w){if(UI.time==null){const hr=new Date().getHours();UI.time=hr>=16||hr<4?"night":"day"}return {t:w.t,hum:w.hum,occ:UI.occ,time:UI.time}}
-function logWear(id){const r=DB[id];STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===today()));
-  STATE.wears.push({id,name:r?.name,date:today(),occ:UI.occ});STATE.wears=STATE.wears.slice(-600);save();vib(12);toast(`Logged ${r?.name||"it"} for today.`)}
+function wearCtx(w){if(UI.time==null){const hr=new Date().getHours();UI.time=hr>=16||hr<4?"night":"day"}return {t:w.t,hum:w.hum,occ:UI.occ,time:UI.time,with:UI.with}}
+function logWear(id,opt={}){const r=DB[id];const date=opt.date||today();STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===date));
+  const w={id,name:r?.name,date,occ:UI.occ};if(opt.with!==false&&UI.with.length)w.with=UI.with.slice();
+  STATE.wears.push(w);STATE.wears=STATE.wears.slice(-600);save();vib(12);toast(`Logged ${r?.name||"it"} for ${date===today()?"today":new Date(date+"T12:00").toLocaleDateString(undefined,{weekday:"long"})}${w.with?` (${w.with.join(", ")})`:""}.`)}
+const circles=()=>STATE.settings.circles||["Work","Friends","Family","Date"];
 function shelfSig(){return JSON.stringify([STATE.shelf.map(i=>[i.uid,i.rating]),STATE.wishlist.length,UI.recBudget,STATE.settings?.rec_for])}
 async function loadRec(force=false){const key=shelfSig();if(!force&&REC&&RECKEY===key)return REC;
   REC=await api("/api/recommend",{method:"POST",body:JSON.stringify({budget:UI.recBudget,state:{shelf:STATE.shelf,wishlist:STATE.wishlist,wears:STATE.wears,settings:STATE.settings}})});RECKEY=key;
@@ -704,6 +759,8 @@ async function vHome(){
      <button class="chip" id="recFor">For: ${h({masculine:"him",feminine:"her",all:"everyone",auto:"auto"}[STATE.settings?.rec_for||"auto"])}</button></div>
    <div id="recOut">${mine.length?skeletonRail():""}</div>
    <div id="homeExtras"></div>`;
+  $("#view").querySelector(".hero").insertAdjacentHTML("afterend",`<div id="reqOut">${reqHTML()}</div>`);bindReqs();
+  loadRequests().then(()=>{if(TAB==="home"&&$("#reqOut")){$("#reqOut").innerHTML=reqHTML();bindReqs()}});
   $("#recBudget").onclick=e=>{UI.recBudget=!UI.recBudget;store.set("aa.recBudget",UI.recBudget);e.currentTarget.setAttribute("aria-pressed",UI.recBudget);$("#recOut").innerHTML=skeletonRail();fillRecs()};
   $("#recFor").onclick=()=>{const order=["auto","masculine","feminine","all"];const cur=STATE.settings?.rec_for||"auto";STATE.settings.rec_for=order[(order.indexOf(cur)+1)%4];save();
     toast(`Recommending for ${({masculine:"him",feminine:"her",all:"everyone",auto:"you (auto)"})[STATE.settings.rec_for]}`);vHome()};
@@ -741,15 +798,50 @@ function homeExtras(){
   const fr=Object.values(counts).sort((a,b)=>b.n-a.n).slice(0,8);
   if(fr.length)html+=`<section class="sec"><div class="sec-h"><h3>On your friends' shelves</h3></div><p class="sub">Ask for a spray before you buy.</p><div class="rail">${fr.map(x=>cardHTML(x.r,"",`${x.who.slice(0,2).join(" & ")}${x.who.length>2?" +"+(x.who.length-2):""}`)).join("")}</div></section>`;
   const neglected=STATE.shelf.map(i=>[i,rec(i)]).filter(([,r])=>r&&!r.pending).map(([i,r])=>{const l=lastWorn(r.id);return [i,r,l?(Date.now()-new Date(l+"T12:00"))/864e5:999]}).filter(x=>x[2]>30).sort((a,b)=>b[2]-a[2]).slice(0,8);
+  const low=STATE.shelf.map(i=>[i,rec(i)]).filter(([i,r])=>r&&!r.pending&&fillPct(i)!=null&&fillPct(i)<=20).map(([i,r])=>[i,r,bottleStats(i,r)]);
+  if(low.length)html+=`<section class="sec"><div class="sec-h"><h3>Running low</h3></div><p class="sub">Enjoy the last of these, or rebuy before they run out.</p><div class="rail">${low.map(([i,r,st])=>cardHTML(r,"",st.wl!=null?`~${st.wl} wear${st.wl===1?"":"s"} left`:`${st.pct}% left`,{uid:i.uid,noBB:true})).join("")}</div></section>`;
   if(neglected.length&&STATE.wears.length)html+=`<section class="sec"><div class="sec-h"><h3>Give these some love</h3></div><p class="sub">Bottles you haven't worn in a month or more.</p><div class="rail">${neglected.map(([i,r,d])=>cardHTML(r,"",d>=999?"Never logged":`${Math.round(d)} days ago`,{uid:i.uid,noBB:true})).join("")}</div></section>`;
   $("#homeExtras").innerHTML=html;
 }
+async function autoFillPending(){   /* free: bottles the catalog now knows get their notes without an AI lookup */
+  const pend=STATE.shelf.concat(STATE.wishlist).filter(i=>i.pending&&i.custom);if(!pend.length)return;let ok=0;
+  for(const i of pend){try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${i.custom.house} ${i.custom.name}`,free:true})});
+    addRec(r);i.rec=r;i.pending=false;delete i.custom;ok++}catch{}}
+  if(ok){rebuildList();save();toast(`Filled in notes for ${ok} bottle${ok>1?"s":""} from the catalog.`);render()}}
 async function lookupPending(){
   const pend=STATE.shelf.filter(i=>i.pending&&i.custom);const btn=$("#lookAll");if(btn){btn.disabled=true;btn.textContent="Looking up…"}
   let ok=0,fail="";
   for(const i of pend){try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:`${i.custom.house} ${i.custom.name}`})});
     addRec(r);i.rec=r;i.pending=false;delete i.custom;ok++;rebuildList();save()}catch(e){fail=e.message}}
   toast(ok?`Loaded notes for ${ok} bottle${ok>1?"s":""}.`:(fail||"Couldn't look those up."));if(fail&&ok)setTimeout(()=>toast(fail),2800);render();
+}
+
+/* =================================================================== spray requests */
+async function loadRequests(){try{REQS=(await api("/api/requests")).requests||[]}catch{}return REQS}
+function friendsOwningP(r){if(!r)return [];const k1=r.id,k2=norm((r.house||"")+" "+(r.name||"").replace(/\(.*?\)/g,""));
+  return GROUP.filter(p=>p.shelf.some(i=>i.ref===k1||(i.rec&&i.rec.id===k1)||norm((i.house||"")+" "+(i.name||"").replace(/\(.*?\)/g,""))===k2))}
+function reqHTML(){
+  const inc=REQS.filter(x=>x.for_me&&x.status==="open");const mine=REQS.filter(x=>x.mine&&["open","yes","no"].includes(x.status));
+  if(!inc.length&&!mine.length)return "";
+  const word=x=>x.kind==="decant"?"a decant":"a spray";
+  return `<section class="sec"><div class="sec-h"><h3>Spray requests</h3></div>
+    ${inc.map(x=>`<div class="req"><span class="av" style="width:36px;height:36px">${h(x.from_name[0].toUpperCase())}</span><div class="t"><b>${h(x.from_name)}</b> asked for ${word(x)} of <b>${h(x.name)}</b></div>${x.note?`<div class="n">“${h(x.note)}”</div>`:""}
+      <div class="acts"><button class="btn small" data-req="${h(x.id)}" data-st="yes">Sure</button><button class="btn small ghost" data-req="${h(x.id)}" data-st="no">Not now</button></div></div>`).join("")}
+    ${mine.map(x=>`<div class="req"><span class="av" style="width:36px;height:36px">${h(x.to_name[0].toUpperCase())}</span><div class="t">${x.status==="open"?`Waiting on <b>${h(x.to_name)}</b> for ${word(x)} of <b>${h(x.name)}</b>`:x.status==="yes"?`<b>${h(x.to_name)}</b> said yes to ${word(x)} of <b>${h(x.name)}</b>`:`<b>${h(x.to_name)}</b> can't share <b>${h(x.name)}</b> right now`}</div>
+      <div class="acts">${x.status==="yes"?`<button class="btn small" data-req="${h(x.id)}" data-st="done">Got it</button>`:x.status==="no"?`<button class="btn small ghost" data-req="${h(x.id)}" data-st="done">OK</button>`:`<button class="btn small ghost" data-req="${h(x.id)}" data-st="cancelled">Cancel</button>`}</div></div>`).join("")}</section>`}
+function bindReqs(){$$("[data-req]").forEach(b=>b.onclick=async()=>{b.disabled=true;try{const x=await api(`/api/requests/${b.dataset.req}`,{method:"POST",body:JSON.stringify({status:b.dataset.st})});
+  REQS=REQS.map(y=>y.id===x.id?x:y);vib(10);toast({yes:`Told ${x.from_name} yes.`,no:`Told ${x.from_name} not now.`,done:"Done.",cancelled:"Request cancelled."}[x.status]||"Updated.");
+  const o=$("#reqOut");if(o){o.innerHTML=reqHTML();bindReqs()}}catch(e){toast(e.message);b.disabled=false}})}
+function openAsk(r,person){
+  let kind="spray";
+  openSheet(`<h2 style="margin-top:6px">Ask ${h(person.name)}</h2><p class="lede">For a try of <b>${h(r.name)}</b>${r.house?` by ${h(r.house)}`:""}. ${h(person.name)} sees it next time they open Aroma Atlas.</p>
+    <div class="chips"><button class="chip" data-kind="spray" aria-pressed="true">A spray next time we meet</button><button class="chip" data-kind="decant" aria-pressed="false">A small decant</button></div>
+    <label class="f" for="askNote">Message (optional)</label><input id="askNote" type="text" maxlength="200" placeholder="e.g. Bring it Saturday?">
+    <div style="margin-top:16px"><button class="btn block" id="askGo">Send request</button></div>`);
+  $$("[data-kind]").forEach(b=>b.onclick=()=>{kind=b.dataset.kind;$$("[data-kind]").forEach(x=>x.setAttribute("aria-pressed",x===b))});
+  $("#askGo").onclick=async e=>{e.currentTarget.disabled=true;
+    try{const x=await api("/api/requests",{method:"POST",body:JSON.stringify({to:person.key,name:r.name,house:r.house,rec_id:r.id,kind,note:$("#askNote").value})});
+      REQS.unshift(x);vib(12);toast(`Asked ${person.name}.`);closeSheet();if(TAB==="home")render()}catch(err){toast(err.message);e.currentTarget.disabled=false}};
 }
 
 /* =================================================================== SHELF */
@@ -832,21 +924,36 @@ function vWear(){
 function wearSub(anim){({today:subToday,layer:subLayer,log:subLog})[UI.wearSeg]();
   if(anim&&!REDUCED){const s=$("#sub");s.classList.remove("v-enter");void s.offsetWidth;s.classList.add("v-enter")}}
 async function subToday(){
-  $("#sub").innerHTML=`<div class="empty">Checking the weather…</div>`;
-  const w=await getWeather();if(TAB!=="wear"||UI.wearSeg!=="today")return;const ctx=wearCtx(w);
+  if(!$("#sub").innerHTML.trim()||!$("#wxRow"))$("#sub").innerHTML=`<div class="empty">Checking the weather…</div>`;
+  const wd=whenDate();const w=wd?await getForecastAt(wd):await getWeather();if(TAB!=="wear"||UI.wearSeg!=="today")return;const ctx=wearCtx(w);
   const ranked=shelfRecs().map(r=>({r,...wearScore(r,ctx)})).sort((a,b)=>b.s-a.s);const top=ranked[0];
+  const logDate=wd?wd.toLocaleDateString("en-CA"):today();
   $("#sub").innerHTML=`
-   <div class="wx-row">${w.t!=null?`<span class="deg">${w.t}°</span><span class="cond">${h(WMO[w.code]||"")}${w.hum!=null?` · ${w.hum}% humidity`:""}<br>${h(STATE.settings.place||"")} · <button class="link" id="chgPlace">change</button></span>`:`<span class="cond">No weather right now, so this goes by the season. <button class="link" id="chgPlace">Set your city</button></span>`}</div>
-   <div class="chips scroll" style="margin-top:10px" role="group" aria-label="Occasion">${Object.entries(OCCASIONS).map(([k,v])=>`<button class="chip" data-occ="${k}" aria-pressed="${UI.occ===k}">${v}</button>`).join("")}</div>
+   <span class="lbl-s" style="margin-top:6px">When</span>
+   <div class="chips scroll" role="group" aria-label="When">${[["now","Now"],["tonight","Tonight 8 PM"],["tomorrow","Tomorrow morning"],["pick",UI.when==="pick"&&wd?whenLabel(wd):"Pick a time"]].map(([k,l])=>`<button class="chip" data-when="${k}" aria-pressed="${UI.when===k}">${h(l)}</button>`).join("")}</div>
+   ${UI.when==="pick"?`<div class="when-pick"><input type="datetime-local" id="whenAt" value="${h(UI.whenAt)}" aria-label="Date and time"></div>`:""}
+   <div class="wx-row" id="wxRow" style="margin-top:12px">${w.t!=null?`<span class="deg">${w.t}°</span><span class="cond">${h(WMO[w.code]||"")}${w.hum!=null?` · ${w.hum}% humidity`:""}${w.forecast?`<br>Forecast for ${h(whenLabel(wd))}`:""}<br>${h(STATE.settings.place||"")} · <button class="link" id="chgPlace">change</button></span>`
+     :`<span class="cond">${w.far?"That's past the 16-day forecast, so this goes by the season.":"No weather right now, so this goes by the season."} <button class="link" id="chgPlace">Set your city</button></span>`}</div>
+   <span class="lbl-s">Occasion</span>
+   <div class="chips scroll" role="group" aria-label="Occasion">${Object.entries(OCCASIONS).map(([k,v])=>`<button class="chip" data-occ="${k}" aria-pressed="${UI.occ===k}">${v}</button>`).join("")}</div>
+   <span class="lbl-s">Who'll be around? <span class="muted">(so you don't repeat a scent on the same people)</span></span>
+   <div class="chips scroll" role="group" aria-label="Who'll be around">${circles().map(c=>`<button class="chip" data-with="${h(c)}" aria-pressed="${UI.with.includes(c)}">${h(c)}</button>`).join("")}<button class="chip add" id="addCircle">+ Add</button></div>
    ${segHTML("timeSeg",[["day","Daytime"],["night","Evening"]],UI.time)}
    ${top?`<div class="toppick">${bottle(top.r,96)}<div><div class="tiny muted">Best pick</div><button class="link" style="text-decoration:none;color:inherit" data-open="${h(top.r.id)}" data-kind="rec"><span class="nm">${h(top.r.name)}</span></button><div class="fhouse">${h(top.r.house)}</div>
      <ul class="why">${top.why.map(t=>`<li>${h(t)}</li>`).join("")}${top.minus.map(t=>`<li class="minus">${h(t)}</li>`).join("")}</ul>
-     <div style="margin-top:10px"><button class="btn small" data-wear="${h(top.r.id)}">${STATE.wears.some(x=>x.id===top.r.id&&x.date===today())?ICON.check+"Logged":"Wearing this"}</button></div></div></div>
+     <div style="margin-top:10px"><button class="btn small" data-wear="${h(top.r.id)}">${STATE.wears.some(x=>x.id===top.r.id&&x.date===logDate)?ICON.check+"Logged":logDate===today()?"Wearing this":"Plan this"}</button></div></div></div>
      <div class="sec"><h3>Also good</h3><div class="list">${ranked.slice(1,5).map(x=>rowHTML(x.r,shelfItemFor(x.r.id),`<span class="tag">${h(x.why[0]||x.minus[0]||"")}</span>`,{noAcc:true,noBB:true})).join("")}</div></div>`
    :`<p class="empty">Add bottles to your shelf and your daily picks appear here.</p>`}`;
   $$("[data-occ]").forEach(b=>b.onclick=()=>{UI.occ=b.dataset.occ;store.set("aa.occ",UI.occ);vib(6);subToday()});
+  $$("[data-when]").forEach(b=>b.onclick=()=>{UI.when=b.dataset.when;vib(6);
+    if(UI.when==="pick"&&!UI.whenAt){const d=new Date(Date.now()+3*3600e3);d.setMinutes(0,0,0);const p=n=>String(n).padStart(2,"0");UI.whenAt=`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:00`}
+    const d=whenDate();const hr=(d||new Date()).getHours();UI.time=hr>=16||hr<4?"night":"day";subToday()});
+  if($("#whenAt"))$("#whenAt").onchange=e=>{UI.whenAt=e.target.value;const d=whenDate();if(d){const hr=d.getHours();UI.time=hr>=16||hr<4?"night":"day"}subToday()};
+  $$("[data-with]").forEach(b=>b.onclick=()=>{const c=b.dataset.with;UI.with=UI.with.includes(c)?UI.with.filter(x=>x!==c):[...UI.with,c];store.set("aa.with",UI.with);vib(6);subToday()});
+  $("#addCircle").onclick=()=>{const n=(prompt("Who or where? (e.g. a coworker's name, church, the gym)")||"").trim().slice(0,24);if(!n)return;
+    if(!circles().includes(n)){STATE.settings.circles=[...circles(),n];save()}UI.with=[...new Set([...UI.with,n])];store.set("aa.with",UI.with);subToday()};
   bindSeg("timeSeg",k=>{UI.time=k;setTimeout(subToday,180)});
-  $$("[data-wear]").forEach(b=>b.onclick=()=>{logWear(b.dataset.wear);b.innerHTML=ICON.check+"Logged";b.classList.add("done-pop")});
+  $$("[data-wear]").forEach(b=>b.onclick=()=>{logWear(b.dataset.wear,{date:logDate});b.innerHTML=ICON.check+"Logged";b.classList.add("done-pop")});
   $("#chgPlace").onclick=openSettings;
 }
 const PAIR={"fresh|sweet":.9,"fresh|woody":.85,"amber|fresh":.85,"dark|fresh":.6,"fresh|spicy":.65,"floral|fresh":.7,"fresh|fresh":.45,"fresh|fruity":.7,"aquatic|fresh":.55,"fresh|musky":.75,
@@ -866,12 +973,17 @@ function pairScore(a,b){
   if((a.accords?.rose||b.accords?.rose)&&(a.accords?.oud||b.accords?.oud))s+=.07;
   if((a.accords?.citrus>=60&&(b.accords?.vanilla>=50||b.accords?.amber>=60))||(b.accords?.citrus>=60&&(a.accords?.vanilla>=50||a.accords?.amber>=60)))s+=.04;
   const pa=a.projection||3,pb=b.projection||3;if(pa>=5&&pb>=5)s-=.15;else if(Math.abs(pa-pb)<=1)s+=.03;
-  const sim=similarity(a,b);if(sim>.85)s-=.15;else s+=(.5-Math.abs(sim-.45))*.08;s=clamp(s,.05,.97);
+  const sim=similarity(a,b);if(sim>.85)s-=.15;else s+=(.5-Math.abs(sim-.45))*.08;
+  let dataWhy="";
+  if(LAYER&&LAYER.n){let num=0,den=0,best=null;const ta=topAccords(a,4),tb=topAccords(b,4);
+    ta.forEach(([x,vx])=>tb.forEach(([y,vy])=>{if(x===y)return;const v=LAYER.pairs[[x,y].sort().join("|")];if(v==null)return;const w=vx*vy;num+=v*w;den+=w;if(!best||w*(v-.5)>best[0])best=[w*(v-.5),x,y,v]}));
+    if(den){s=.62*s+.38*(num/den);if(best&&best[3]>=.68)dataWhy=`Well-rated perfumes often pair ${best[1]} with ${best[2]}`}}
+  s=clamp(s,.05,.97);
   const heavy=r=>["amber","vanilla","oud","tobacco","leather","woody","sweet","balsamic"].reduce((t,x)=>t+(r.accords?.[x]||0),0);
   const [base,top]=heavy(a)>=heavy(b)?[a,b]:[b,a];
   const why=(WHY[k]||(sim>.85?"Very similar, so layering adds little":"Different enough to build something new"));
   const warn=pa>=5&&pb>=5?"Both are loud — 1 spray each.":sim>.85?"These smell alike — layering mostly makes it stronger.":"";
-  return {s,why,warn,base,top,how:`${base.name} first (${base.projection>=4?"1–2":"2"} sprays), then ${top.name} on top (${top.projection>=base.projection+1?"1 spray":"2 sprays"}).`};
+  return {s,why,dataWhy,warn,base,top,how:`${base.name} first (${base.projection>=4?"1–2":"2"} sprays), then ${top.name} on top (${top.projection>=base.projection+1?"1 spray":"2 sprays"}).`};
 }
 function subLayer(){
   const shelf=shelfRecs();
@@ -887,10 +999,10 @@ function subLayer(){
    ${shelf.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(r=>`<button class="pcard" data-base="${h(r.id)}" aria-pressed="${UI.layerBase===r.id}"><span class="plate">${bottle(r,74)}</span><span class="nm">${h(r.name)}</span><span class="hs">${h(r.house)}</span></button>`).join("")}</div>
    <div class="sec"><h3>${base?`Best with ${h(base.name)}`:"Top combos"}</h3>
    ${pairs.slice(0,8).map(p=>`<div class="pair"><div class="duo">${bottle(p.base,50)}${bottle(p.top,44)}</div><div><span class="fname" style="font-size:18px">${h(p.a.name)} + ${h(p.b.name)}</span>
-     <div class="small muted">${h(p.why)}</div><div class="small" style="margin-top:3px">${h(p.how)}</div>${p.warn?`<div class="small" style="color:var(--warn);margin-top:3px">${h(p.warn)}</div>`:""}</div>
+     <div class="small muted">${h(p.why)}${p.dataWhy?`<br>${h(p.dataWhy)}`:""}</div><div class="small" style="margin-top:3px">${h(p.how)}</div>${p.warn?`<div class="small" style="color:var(--warn);margin-top:3px">${h(p.warn)}</div>`:""}</div>
      <div class="ringscore">${ring(p.s*100)}<span>${Math.round(p.s*100)}</span></div></div>`).join("")}</div>
    ${base?`<div class="sec"><h3>Skip with ${h(base.name)}</h3><p class="small muted">${pairs.slice(-3).reverse().map(p=>`${h(p.b.name)} — ${h(p.warn||p.why)}`).join("<br>")}</p></div>`:""}
-   <p class="tiny muted" style="margin-top:16px">Scores come from scent families, not chemistry — test on skin before a night out.</p>`;
+   <p class="tiny muted" style="margin-top:16px">${LAYER&&LAYER.n?`Scores blend scent families with how often ${LAYER.n.toLocaleString()} well-rated perfumes combine the same accords (and whether those combos rate higher). That's how perfumers pair accords inside one bottle, not a test of two sprays together`:"Scores come from scent families, not chemistry"} — try it on skin before a night out.</p>`;
   $$("[data-base]").forEach(b=>b.onclick=()=>{UI.layerBase=b.dataset.base||null;vib(6);subLayer()});
 }
 function subLog(){
@@ -899,11 +1011,16 @@ function subLog(){
   const cnt={};ws.forEach(w=>cnt[w.id]=(cnt[w.id]||0)+1);const top=Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,5);const mx=top[0]?.[1]||1;
   const never=shelfRecs().filter(r=>!cnt[r.id]);
   const byDay={};ws.slice(0,60).forEach(w=>{(byDay[w.date]=byDay[w.date]||[]).push(w)});
+  const priced=STATE.shelf.map(i=>[i,rec(i)]).filter(([i,r])=>r&&i.price>0).map(([i,r])=>[i,r,bottleStats(i,r)]);
+  const spent=priced.reduce((t,x)=>t+(+x[0].price),0),pw=priced.reduce((t,x)=>t+Math.max(1,x[2].wc),0);
+  const bestV=priced.filter(x=>x[2].wc>=3).sort((a,b)=>a[2].cpw-b[2].cpw)[0];
   $("#sub").innerHTML=`
    <div class="facts"><div class="fact"><span class="k">Worn this month</span><b style="font:600 28px var(--serif)">${thisMonth}</b></div><div class="fact"><span class="k">Never logged</span><b style="font:600 28px var(--serif)">${never.length}</b> <span class="small muted">of ${shelfRecs().length}</span></div></div>
+   ${priced.length?`<div class="sec"><h3>Your wardrobe</h3><div class="stat3"><div class="fact"><span class="k">Spent</span><b>${money(spent)}</b><span class="tiny muted">${priced.length} priced bottle${priced.length>1?"s":""}</span></div>
+     <div class="fact"><span class="k">Avg cost per wear</span><b>${money(spent/Math.max(1,pw))}</b></div><div class="fact"><span class="k">Best value</span><b style="font-size:16px">${bestV?h(bestV[1].name):"—"}</b><span class="tiny muted">${bestV?money(bestV[2].cpw)+" a wear":"needs 3+ wears"}</span></div></div></div>`:""}
    ${top.length?`<div class="sec"><h3>Most worn</h3><div class="statbars">${top.map(([id,n])=>{const r=DB[id];return `<button class="tbar" style="grid-template-columns:130px 1fr 28px" data-open="${h(id)}" data-kind="rec"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${h(r?.name||id)}</span><span class="tr"><i style="width:${n/mx*100}%;background:var(--gold-ink)"></i></span><span class="n">${n}</span></button>`}).join("")}</div></div>`:""}
    <div class="sec"><h3>History</h3>${Object.keys(byDay).length?Object.entries(byDay).map(([d,arr])=>`<div class="logday">${new Date(d+"T12:00").toLocaleDateString(undefined,{weekday:"long",month:"short",day:"numeric"})}</div>
-     ${arr.map(w=>{const r=DB[w.id]||{name:w.name||"?",house:"",id:w.id};return `<div class="row" style="cursor:default">${bottle(r,36)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(OCCASIONS[w.occ]||"")}</span></span><button class="iconbtn" style="width:34px;height:34px" data-unwear="${h(w.id)}|${h(w.date)}" aria-label="Remove">${ICON.x}</button></div>`}).join("")}`).join(""):`<p class="empty">Tap “Wearing this” on any bottle and it shows up here.</p>`}</div>`;
+     ${arr.map(w=>{const r=DB[w.id]||{name:w.name||"?",house:"",id:w.id};return `<div class="row" style="cursor:default">${bottle(r,36)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(OCCASIONS[w.occ]||"")}${w.with?.length?` · with ${h(w.with.join(", "))}`:""}</span></span><button class="iconbtn" style="width:34px;height:34px" data-unwear="${h(w.id)}|${h(w.date)}" aria-label="Remove">${ICON.x}</button></div>`}).join("")}`).join(""):`<p class="empty">Tap “Wearing this” on any bottle and it shows up here.</p>`}</div>`;
   $$("[data-unwear]").forEach(b=>b.onclick=()=>{const [id,d]=b.dataset.unwear.split("|");STATE.wears=STATE.wears.filter(w=>!(w.id===id&&w.date===d));save();subLog()});
 }
 
@@ -974,7 +1091,9 @@ function openDetail(r,item){
   const orig=originalOf(r),clones=clonesOf(r),owned=ownedIds(),fo=friendsOwning(r),bb=blindBuy(r);
   const accent=ACCORD_COLORS[topAccords(r,1)[0]?.[0]]||"#BFAE78";
   const wc=wearCount(r.id),lw=lastWorn(r.id);
-  const srcNote=r.source==="fragella"?`Current data from Fragella${r.concentration?` · ${h(r.concentration)}`:""}.`
+  const srcNote=r.source==="fragrantica"?`Notes and votes from Fragrantica${r.rating?` · rated ${(+r.rating).toFixed(1)}/10 by ${(r.votes||0).toLocaleString()}`:""}${r.perfumers?.length?` · by ${h(r.perfumers.join(", "))}`:""}. Occasions are estimated from the accords.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Fragrantica page</a>`:""}`
+    :r.crowd?`Hand-checked notes. Seasons, time of day, longevity and projection come from Fragrantica votes${r.votes?` (rated ${(+r.rating).toFixed(1)}/10 by ${r.votes.toLocaleString()})`:""}.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Fragrantica page</a>`:""}`
+    :r.source==="fragella"?`Current data from Fragella${r.concentration?` · ${h(r.concentration)}`:""}.`
     :r.source==="parfumo"?`Notes from Parfumo${r.rating?` · rated ${r.rating}/10 by ${(r.votes||0).toLocaleString()}`:""}. Seasons and performance are estimated.${r.url?` <a href="${h(r.url)}" target="_blank" rel="noopener">Parfumo page</a>`:""}`
     :r.source==="ai"?`Notes from an AI lookup (${h(r.confidence||"medium")} confidence) — double-check before buying.`:r.source==="manual"?"Added by hand.":"";
   openSheet(`
@@ -986,10 +1105,11 @@ function openDetail(r,item){
      <div><div class="lbl">${h(bb.label)}</div>${bb.forYou!=null?`<div class="foryou" style="margin-top:6px"><span class="bb ${bb.fyTone}"><b>${bb.forYou.toFixed(1)}</b>for you</span> based on your shelf and ratings</div>`:`<div class="foryou">Add 3+ bottles for a personal score</div>`}</div>
      <div class="reasons">${[...(bb.fyWhy||[]),...bb.why].map(([t,x])=>`<span class="${t}">${t==="p"?"+ ":t==="m"?"− ":""}${h(x)}</span>`).join("")}</div></div>`:""}
    ${item?myBottleHTML(r,item,wc,lw):""}
-   <div class="facts"><div class="fact" style="grid-column:1/-1"><span class="k">Seasons</span>${seasonSet(r)}</div>
-     <div class="fact"><span class="k">Lasts</span>${meter(r.longevity)}</div><div class="fact"><span class="k">Projection</span>${meter(r.projection)}</div>
-     <div class="fact"><span class="k">Best time</span>${h((r.time||[]).map(t=>t==="day"?"Daytime":"Evening").join(" & ")||"—")}</div>
-     <div class="fact"><span class="k">Good for</span>${h((r.occasions||[]).map(o=>OCCASIONS[o]||o).join(", ")||"—")}</div></div>
+   <div class="facts"><div class="fact" style="grid-column:1/-1"><span class="k">Seasons${isEst(r,"seasons")&&!r.season_votes?" (estimated)":""}</span>${seasonSet(r,true)}</div>
+     <div class="fact"><span class="k">Lasts</span>${meter(r.longevity)}${r.longevity_avg?`<div class="vote-note">${LON_WORD(r.longevity_avg)} · ${(+r.longevity_avg).toFixed(1)}/5 from votes</div>`:isEst(r,"longevity")?`<div class="vote-note">Estimated</div>`:""}</div>
+     <div class="fact"><span class="k">Projection</span>${meter(r.projection)}${r.sillage_avg?`<div class="vote-note">${SIL_WORD(r.sillage_avg)} · ${(+r.sillage_avg).toFixed(1)}/4 from votes</div>`:isEst(r,"projection")?`<div class="vote-note">Estimated</div>`:""}</div>
+     <div class="fact"><span class="k">Best time</span>${r.daynight?`Day ${r.daynight.day}% · Evening ${r.daynight.night}%<span class="vbar" style="margin-top:6px"><i style="width:${r.daynight.day}%"></i></span>`:h((r.time||[]).map(t=>t==="day"?"Daytime":"Evening").join(" & ")||"—")}</div>
+     <div class="fact"><span class="k">Good for${isEst(r,"occasions")?" (estimated)":""}</span>${h((r.occasions||[]).map(o=>OCCASIONS[o]||o).join(", ")||"—")}</div></div>
    <div class="sec"><h3>Main accords</h3>${topAccords(r,7).map(([k,v],i)=>`<div class="acc"><span>${h(k)}</span><span class="tr"><i style="width:${v}%;background:${ACCORD_COLORS[k]||"#B8AC90"};animation-delay:${i*50}ms"></i></span></div>`).join("")}</div>
    ${(r.notes?.top||[]).length+(r.notes?.heart||[]).length+(r.notes?.base||[]).length?`<div class="sec"><h3>Notes</h3><div class="pyr">${[["Top","top"],["Heart","heart"],["Base","base"]].map(([l,k])=>(r.notes?.[k]||[]).length?`<div class="lvl"><b>${l}</b><div class="chips">${r.notes[k].map(n=>`<span class="tag" style="font-size:13px;padding:4px 10px">${h(n)}</span>`).join("")}</div></div>`:"").join("")}</div></div>`:""}
    ${srcNote?`<p class="tiny muted" style="margin-top:14px">${srcNote}</p>`:""}
@@ -998,12 +1118,14 @@ function openDetail(r,item){
      ${(r.dupes||[]).length?`<p class="sub" style="margin-top:12px">AI-suggested — check reviews first</p><div class="list">${r.dupes.map(d=>{const m=search(d.house+" "+d.name,1)[0];return m?rowHTML(m,null,`<span class="tag">${h(d.closeness)}</span>`,{noAcc:true}):`<div class="row" style="cursor:default">${bottle({house:d.house,pending:true},46)}<span class="main"><span class="fname">${h(d.name)}</span><span class="fhouse">${h(d.house)} · ${h(d.closeness)}</span></span></div>`}).join("")}</div>`:""}
      <div id="simOut">${skeletonRail(3)}</div></div>
    ${item&&shelfRecs().length>2?`<div class="sec"><h3>Layer it with</h3><div class="list">${shelfRecs().filter(x=>x.id!==r.id).map(x=>({x,...pairScore(r,x)})).sort((a,b)=>b.s-a.s).slice(0,3).map(p=>`<div class="pair"><div class="duo">${bottle(p.base,50)}${bottle(p.top,44)}</div><div><span class="fname" style="font-size:18px">${h(p.x.name)}</span><div class="small muted">${h(p.why)}</div></div><div class="ringscore">${ring(p.s*100)}<span>${Math.round(p.s*100)}</span></div></div>`).join("")}</div></div>`:""}
+   ${!item&&friendsOwningP(r).length?`<div class="sec"><h3>Try it first</h3><p class="sub">${h(friendsOwning(r).join(" & "))} ${friendsOwning(r).length>1?"own":"owns"} it.</p><div class="chips">${friendsOwningP(r).map(p=>`<button class="chip" data-ask="${h(p.key)}">Ask ${h(p.name)} for a spray</button>`).join("")}</div></div>`:""}
    <div class="sec"><h3>Buy it</h3><div class="shops">${r.purchase_url?`<a href="${h(r.purchase_url)}" target="_blank" rel="noopener">Buy (Fragella)</a>`:""}${shopLinks(r).map(([n,u])=>`<a href="${h(u)}" target="_blank" rel="noopener">${h(n)}</a>`).join("")}</div></div>
    ${r.source!=="fragella"&&r.source!=="manual"?`<p class="tiny muted" style="margin-top:16px">Wrong version or old notes? <button class="link" id="refreshIt">${INFO.fragella?"Get current data":"Look it up again"}</button></p>`:""}
    ${item?`<p class="tiny" style="margin-top:6px"><button class="link" id="rmShelf" style="color:var(--warn)">Remove from shelf</button></p>`:""}
    <div class="sticky-acts">${item?`<button class="btn" id="wearIt">${STATE.wears.some(x=>x.id===r.id&&x.date===today())?ICON.check+"Logged today":"Wearing it today"}</button><button class="btn ghost" id="layerIt">Layering</button>`
      :`<button class="btn" id="toShelf">Add to shelf</button><button class="btn ghost" id="toWish">${inWish(r.id)?ICON.check+"On wishlist":"Wishlist"}</button>`}</div>`);
   loadSimilar(r,orig);
+  $$("[data-ask]").forEach(b=>b.onclick=()=>{const p=GROUP.find(x=>x.key===b.dataset.ask);if(p)openAsk(r,p)});
   const on=(id,fn)=>{const e=$("#"+id);if(e)e.onclick=fn};
   on("toShelf",()=>{STATE.shelf.push({uid:uid(),...keepRef(r),added:today()});STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));save();vib(12);toast(`Added ${r.name} to your shelf.`);openDetail(r);render()});
   on("toWish",()=>{if(inWish(r.id)){STATE.wishlist=STATE.wishlist.filter(i=>!(i.ref===r.id||(i.rec&&i.rec.id===r.id)));toast("Removed from wishlist.")}else{STATE.wishlist.push({uid:uid(),...keepRef(r)});toast(`Added ${r.name} to your wishlist.`)}save();vib(8);openDetail(r);if(TAB==="shelf")render()});
@@ -1017,15 +1139,29 @@ function openDetail(r,item){
     catch(err){toast(err.message);b.disabled=false;b.textContent="Try again"}});
   if(item)bindMyBottle(r,item);
 }
-function myBottleHTML(r,item,wc,lw){
+/* bottle tracker: about 10 sprays per ml is a rough average for designer atomizers; real sprayers vary */
+const SPRAYS_PER_ML=10;
+function fillPct(i){if(typeof i.pct==="number")return i.pct;return ({"Full":100,"¾":75,"½":50,"¼":25,"Almost empty":8})[i.fill]??null}
+function bottleStats(i,r){const pct=fillPct(i),ml=+i.size_ml||null,left=ml&&pct!=null?ml*pct/100:null;const spw=+i.spw||4;
+  const sprays=left!=null?Math.round(left*SPRAYS_PER_ML):null;const wl=sprays!=null?Math.floor(sprays/spw):null;const wc=wearCount(r.id);
+  const cpw=i.price?(+i.price)/Math.max(1,wc):null;return {pct,ml,left,sprays,wl,cpw,wc,spw}}
+const money=v=>v==null?"—":v>=100?"$"+Math.round(v):"$"+(+v).toFixed(2);
+function myBottleHTML(r,item,wc,lw){const st=bottleStats(item,r);
   return `<div class="mybottle"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><div class="tiny muted">Your rating</div>
     <div class="stars" id="stars">${[1,2,3,4,5].map(n=>`<button data-star="${n}" class="${(item.rating||0)>=n?"on":""}" aria-label="${n} star${n>1?"s":""}">${ICON.star}</button>`).join("")}</div></div>
     <div class="tiny muted" style="text-align:right">${wc?`Worn ${wc}×${lw?` · last ${new Date(lw+"T12:00").toLocaleDateString(undefined,{month:"short",day:"numeric"})}`:""}`:"Not worn yet"}</div></div>
     <div class="counters"><div class="counter"><div><b id="cmpN">${item.compliments||0}</b><div class="k">Compliments</div></div><button class="btn small soft" id="cmpPlus">+1</button></div>
-      <div class="counter"><div><b>${item.size_ml?h(item.size_ml)+"ml":"—"}</b><div class="k">${h(item.fill||"Bottle")}</div></div><button class="btn small soft" id="editBtl">Edit</button></div></div>
-    <div id="btlEdit" hidden><div class="kv"><div><label class="f" for="ml">Size (ml)</label><input id="ml" type="number" min="0" value="${h(item.size_ml??"")}"></div>
-      <div><label class="f" for="fill">How full</label><select id="fill">${["","Full","¾","½","¼","Almost empty"].map(v=>`<option ${item.fill===v?"selected":""}>${v}</option>`).join("")}</select></div></div>
-      <label class="f" for="pnote">Your notes</label><textarea id="pnote" rows="2" placeholder="Where you got it, how it wears on you…">${h(item.note||"")}</textarea></div>
+      <div class="counter"><div><b>${st.ml?h(st.ml)+"ml":"—"}</b><div class="k">${st.pct!=null?`${st.pct}% left`:"Bottle"}</div></div><button class="btn small soft" id="editBtl">Edit</button></div></div>
+    <div class="stat3"><div class="fact"><span class="k">Cost per wear</span><b>${st.cpw!=null?money(st.cpw):"—"}</b><span class="tiny muted">${item.price?`${money(+item.price)} paid · ${st.wc} wear${st.wc===1?"":"s"}`:"Add what you paid"}</span></div>
+      <div class="fact"><span class="k">Sprays left</span><b>${st.sprays!=null?"~"+st.sprays.toLocaleString():"—"}</b><span class="tiny muted">${st.sprays!=null?"rough estimate":"Add size and % left"}</span></div>
+      <div class="fact"><span class="k">Wears left</span><b>${st.wl!=null?"~"+st.wl.toLocaleString():"—"}</b><span class="tiny muted">at ${st.spw} sprays a wear</span></div></div>
+    <div id="btlEdit" hidden><div class="kv"><div><label class="f" for="ml">Size (ml)</label><input id="ml" type="number" min="0" inputmode="decimal" value="${h(item.size_ml??"")}"></div>
+      <div><label class="f" for="price">Price paid ($)</label><input id="price" type="number" min="0" step="0.01" inputmode="decimal" value="${h(item.price??"")}"></div></div>
+      <label class="f" for="pct">How much is left: <b id="pctV">${st.pct!=null?st.pct+"%":"not set"}</b></label><input class="range" id="pct" type="range" min="0" max="100" step="5" value="${st.pct??100}">
+      <div class="kv"><div><label class="f" for="spw">Sprays per wear</label><input id="spw" type="number" min="1" max="20" value="${h(item.spw??4)}"></div>
+      <div><label class="f" for="bought">Bought</label><input id="bought" type="date" value="${h(item.bought||"")}"></div></div>
+      <label class="f" for="pnote">Your notes</label><textarea id="pnote" rows="2" placeholder="Where you got it, how it wears on you…">${h(item.note||"")}</textarea>
+      <p class="tiny muted" style="margin:6px 0 0">Sprays left assumes about ${SPRAYS_PER_ML} sprays per ml. Atomizers vary, so treat it as a ballpark.</p></div>
     ${item.note?`<p class="small" style="margin:10px 0 0;color:var(--ink2)">“${h(item.note)}”</p>`:""}</div>`;
 }
 function bindMyBottle(r,item){
@@ -1033,16 +1169,25 @@ function bindMyBottle(r,item){
     $$("[data-star]").forEach(x=>x.classList.toggle("on",(item.rating||0)>=+x.dataset.star));b.classList.add("done-pop");setTimeout(()=>b.classList.remove("done-pop"),450)});
   $("#cmpPlus").onclick=e=>{item.compliments=(item.compliments||0)+1;save();vib(10);const n=$("#cmpN");n.textContent=item.compliments;n.classList.remove("done-pop");void n.offsetWidth;n.classList.add("done-pop")};
   $("#editBtl").onclick=()=>{const e=$("#btlEdit");e.hidden=!e.hidden};
-  const upd=()=>{item.size_ml=$("#ml").value?Number($("#ml").value):null;item.fill=$("#fill").value;item.note=$("#pnote").value;save()};
-  ["ml","fill","pnote"].forEach(id=>$("#"+id).addEventListener("change",upd));
+  const upd=()=>{item.size_ml=$("#ml").value?Number($("#ml").value):null;item.price=$("#price").value?Number($("#price").value):null;
+    item.spw=$("#spw").value?clamp(Number($("#spw").value),1,20):4;item.bought=$("#bought").value||"";item.note=$("#pnote").value;save()};
+  ["ml","price","spw","bought","pnote"].forEach(id=>$("#"+id).addEventListener("change",upd));
+  $("#pct").oninput=e=>{$("#pctV").textContent=e.target.value+"%"};
+  $("#pct").onchange=e=>{item.pct=Number(e.target.value);delete item.fill;save();vib(6)};
 }
 async function loadSimilar(t,orig){
-  const target=orig||t;const owned=ownedIds();const shown=new Set([t.id,target.id,...clonesOf(target).map(x=>x.id)]);
+  const target=orig||t;const owned=ownedIds();shelfRecs().forEach(r=>{if(r.fr_id)owned.add(r.fr_id)});
+  const shown=new Set([t.id,target.id,t.fr_id,target.fr_id,...clonesOf(target).flatMap(x=>[x.id,x.fr_id])].filter(Boolean));
   try{const j=await api("/api/similar",{method:"POST",body:JSON.stringify({rec:target,limit:14})});const out=$("#simOut");if(!out)return;
     const res=j.results.filter(r=>!shown.has(r.id));res.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
-    out.innerHTML=(res.length?`<p class="sub" style="margin-top:12px">Smells similar${orig?` to ${h(orig.name)}`:""} — ranked by shared signature notes</p>
-      <div class="rail">${res.slice(0,12).map(r=>cardHTML(DB[r.id]||r,`<span class="tag">${Math.round(r.match*100)}%</span>${r.budget?`<span class="tag clone">Budget</span>`:""}${owned.has(r.id)?`<span class="tag own">Yours</span>`:""}`,r.shared?.length?`Shares ${r.shared.slice(0,3).join(", ")}`:"",{noBB:true})).join("")}</div>`
-      :`<p class="small muted">No close matches found.</p>`)+(j.note?`<p class="tiny muted">${h(j.note)}</p>`:"")}
+    const crowd=res.filter(r=>r.via==="crowd"),other=res.filter(r=>r.via!=="crowd");
+    const card=r=>cardHTML(DB[r.id]||r,`${r.via==="crowd"?`<span class="tag own" title="People who voted that it smells like this">${(+r.crowd).toLocaleString()} votes</span>`:`<span class="tag">${Math.round(r.match*100)}%</span>`}${r.budget?`<span class="tag clone">Budget</span>`:""}${owned.has(r.id)?`<span class="tag own">Yours</span>`:""}`,
+      r.via==="crowd"?(r.shared?.length?`People say it's close · shares ${r.shared.slice(0,2).join(", ")}`:"People say it's close"):r.shared?.length?`Shares ${r.shared.slice(0,3).join(", ")}`:"",{noBB:true});
+    out.innerHTML=(crowd.length?`<p class="sub" style="margin-top:12px">People say it smells like${orig?` ${h(orig.name)}`:""} — from Fragrantica's “reminds me of” votes</p><div class="rail">${crowd.slice(0,10).map(card).join("")}</div>`:"")
+      +(other.length?`<p class="sub" style="margin-top:12px">Smells similar${orig?` to ${h(orig.name)}`:""} — ranked by shared signature notes</p>
+      <div class="rail">${other.slice(0,12).map(card).join("")}</div>`:"")
+      +(!res.length?`<p class="small muted">No close matches found.</p>`:"")
+      +(j.note?`<p class="tiny muted">${h(j.note)}</p>`:"")}
   catch{const out=$("#simOut");if(out)out.innerHTML=`<p class="small muted">Couldn't load similar scents right now.</p>`}
 }
 function openPending(r,item){
@@ -1056,10 +1201,60 @@ function openPending(r,item){
   $("#rmShelf").onclick=()=>{STATE.shelf=STATE.shelf.filter(i=>i!==item);save();closeSheet();render()};
 }
 
+/* =================================================================== barcode scanner */
+let _detector=null;
+async function getDetector(){
+  if(_detector)return _detector;
+  let D=window.BarcodeDetector;
+  try{if(D&&!(await D.getSupportedFormats()).includes("ean_13"))D=null}catch{D=null}
+  if(!D)D=(await import("https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/+esm")).BarcodeDetector;   // iPhone & desktop: same API, open-source decoder
+  _detector=new D({formats:["ean_13","ean_8","upc_a","upc_e"]});return _detector}
+function openScan(where){
+  let stream=null,stop=false;
+  const end=()=>{stop=true;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null};
+  openSheet(`<h2 style="margin-top:6px">Scan a barcode</h2><p class="lede">Point the camera at the barcode on the box or the bottom of the bottle.</p>
+    <div class="scan" id="scanBox"><video id="scanV" playsinline muted></video><div class="frame"></div><div class="laser"></div></div>
+    <p class="small muted" id="scanMsg" style="text-align:center;margin-top:10px">Starting the camera…</p>
+    <div class="bar" style="justify-content:center"><label class="btn small ghost">Take a photo instead<input id="scanFile" type="file" accept="image/*" capture="environment" hidden></label>
+      <button class="btn small ghost" id="scanType">Type the numbers</button></div>`,{onClose:end});
+  const found=code=>{if(stop)return;end();vib([10,40,10]);handleCode(code,where)};
+  $("#scanType").onclick=()=>{const c=(prompt("Type the numbers under the barcode")||"").replace(/\D/g,"");if(c.length>=8)found(c);else if(c)toast("That's too short for a barcode.")};
+  $("#scanFile").onchange=async e=>{const f=e.target.files[0];if(!f)return;$("#scanMsg").textContent="Reading the photo…";
+    try{const det=await getDetector();const bmp=await createImageBitmap(f);const r=await det.detect(bmp);if(r[0])found(r[0].rawValue);else $("#scanMsg").textContent="No barcode found in that photo. Get closer, keep it flat, and try again."}
+    catch{$("#scanMsg").textContent="Couldn't read that photo."}};
+  (async()=>{
+    try{const det=await getDetector();
+      if(!navigator.mediaDevices?.getUserMedia)throw new Error("nocam");
+      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280}},audio:false});
+      if(stop){end();return}
+      const v=$("#scanV");v.srcObject=stream;await v.play();$("#scanMsg").textContent="Looking for a barcode…";
+      const tick=async()=>{if(stop||!stream)return;try{const r=await det.detect(v);if(r[0]&&/^\d{8,14}$/.test(r[0].rawValue))return found(r[0].rawValue)}catch{}setTimeout(tick,220)};tick()}
+    catch(err){const m=$("#scanMsg");if(m)m.textContent=err?.name==="NotAllowedError"?"Camera permission was denied — take a photo instead, or type the numbers.":"The live camera isn't available here — take a photo instead, or type the numbers.";const b=$("#scanBox");if(b)b.style.display="none"}
+  })();
+}
+async function handleCode(code,where){
+  openSheet(`<h2 style="margin-top:6px">Barcode ${h(code)}</h2><p class="empty">Looking it up…</p>`);
+  let j;try{j=await api(`/api/barcode?code=${code}`)}catch(e){openSheet(`<h2 style="margin-top:6px">Barcode ${h(code)}</h2><p>${h(e.message)}</p><div class="sticky-acts"><button class="btn" id="bcSearch">Search by name</button></div>`);$("#bcSearch").onclick=()=>openAdd(where);return}
+  const pick=async r=>{addRec(r);rebuildList();try{await api("/api/barcode",{method:"POST",body:JSON.stringify({code,rec:r})})}catch{}
+    const list=where==="shelf"?STATE.shelf:STATE.wishlist;
+    if(where==="shelf"&&shelfItemFor(r.id)){toast(`${r.name} is already on your shelf.`);closeSheet();return}
+    list.push({uid:uid(),...keepRef(DB[r.id]||r),added:today()});save();vib(12);toast(`Added ${r.name}.`);closeSheet();if(where==="shelf"){UI.shelfSeg="mine";setTab("shelf")}else render()};
+  const cands=j.known?[j.known]:j.matches;cands.forEach(r=>{if(!DB[r.id])addRec(r)});rebuildList();
+  const cleaned=j.product?(j.product.brand+" "+j.product.name).replace(/\b(eau de (parfum|toilette)|edp|edt|spray|vaporisateur|\d+(\.\d+)?\s?(ml|oz|fl\.? ?oz))\b/gi,"").replace(/\s+/g," ").trim():"";
+  openSheet(`<h2 style="margin-top:6px">${j.known?"Found it":j.product?h(j.product.name):"Not in the barcode databases"}</h2>
+    <p class="lede">${j.known?"Someone in your group already matched this barcode.":j.product?`${h(j.product.brand||"")}${j.product.size?` · ${h(j.product.size)}`:""} · from ${h(j.product.source)}. Which one is it?`:"Open barcode databases don't know this one yet. Search by name and it'll be remembered for next time."}</p>
+    ${cands.length?`<div class="list">${cands.map(r=>`<button class="row" data-bc="${h(r.id)}">${bottle(DB[r.id]||r,40)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(r.house)}${r.year?` · ${h(r.year)}`:""}</span></span></button>`).join("")}</div>`:""}
+    <div class="sticky-acts"><button class="btn ghost" id="bcSearch">${cands.length?"None of these — search":"Search by name"}</button></div>`);
+  $$("[data-bc]").forEach(b=>b.onclick=()=>pick(DB[b.dataset.bc]));
+  $("#bcSearch").onclick=()=>{openAdd(where,cleaned);const keep=r=>api("/api/barcode",{method:"POST",body:JSON.stringify({code,rec:r})}).catch(()=>{});PENDING_CODE={code,keep}};
+}
+let PENDING_CODE=null;
+
 /* =================================================================== add */
-function openAdd(where="shelf"){
-  openSheet(`<h2 style="margin-top:6px">${where==="shelf"?"Add a bottle":"Add to wishlist"}</h2><p class="lede">Search ${INFO.extended?`${INFO.extended.toLocaleString()}+ fragrances`:"the database"}. Not there? Look it up, or add it by hand.</p>
-   <label class="search big">${ICON.search}<input id="addQ" type="text" placeholder="Name or house" autocomplete="off" aria-label="Fragrance name"></label><div id="addRes"></div>
+function openAdd(where="shelf",prefill=""){
+  openSheet(`<h2 style="margin-top:6px">${where==="shelf"?"Add a bottle":"Add to wishlist"}</h2><p class="lede">Search ${INFO.extended?`${INFO.extended.toLocaleString()}+ fragrances`:"the database"}, or scan the box. Not there? Look it up, or add it by hand.</p>
+   <div class="bar" style="margin-top:0"><label class="search big" style="flex:1;margin:0">${ICON.search}<input id="addQ" type="text" placeholder="Name or house" autocomplete="off" aria-label="Fragrance name" value="${h(prefill)}"></label>
+     <button class="iconbtn" id="scanBtn" aria-label="Scan a barcode" title="Scan a barcode">${ICON.scan}</button></div><div id="addRes"></div>
    <hr><details><summary class="link" style="list-style:none;cursor:pointer">Add by hand instead</summary>
    <div class="kv"><div><label class="f" for="mName">Name</label><input id="mName" type="text"></div><div><label class="f" for="mHouse">House</label><input id="mHouse" type="text"></div></div>
    <label class="f">Main accords (up to 4)</label><div class="chips">${Object.keys(ACCORD_COLORS).map(a=>`<button class="chip" data-macc="${h(a)}" aria-pressed="false"><span class="dot" style="background:${ACCORD_COLORS[a]}"></span>${h(a)}</button>`).join("")}</div>
@@ -1067,10 +1262,12 @@ function openAdd(where="shelf"){
    <label class="f">Time</label><div class="chips"><button class="chip" data-mtm="day" aria-pressed="false">Daytime</button><button class="chip" data-mtm="night" aria-pressed="false">Evening</button></div>
    <div style="margin-top:16px"><button class="btn" id="mSave">Save</button></div></details>`);
   const list=where==="shelf"?STATE.shelf:STATE.wishlist;
-  const add=r=>{if(where==="shelf"&&shelfItemFor(r.id))return toast(`${r.name} is already on your shelf.`);
+  const add=r=>{if(PENDING_CODE){PENDING_CODE.keep(r);PENDING_CODE=null}
+    if(where==="shelf"&&shelfItemFor(r.id))return toast(`${r.name} is already on your shelf.`);
     list.push({uid:uid(),...keepRef(r),added:today()});save();vib(12);toast(`Added ${r.name}.`);closeSheet();
     if(where==="shelf"){UI.shelfSeg="mine";if(TAB!=="shelf")setTab("shelf");else render()}else render()};
   const inp=$("#addQ");setTimeout(()=>inp.focus(),350);
+  $("#scanBtn").onclick=()=>openScan(where);
   const show=(remote=[])=>{const q=inp.value.trim();const res=mergeRes(search(q,8),remote,12);
     $("#addRes").innerHTML=q.length<2?"":`<div class="sugg">${res.map(r=>`<button class="row" data-add="${h(r.id)}">${bottle(r,38)}<span class="main"><span class="fname" style="font-size:17px">${h(r.name)}</span><span class="fhouse">${h(r.house)}${r.year?` · ${h(r.year)}`:""}</span></span>${ownedIds().has(r.id)?`<span class="tag own">Yours</span>`:""}</button>`).join("")}
       <button class="row" id="addAI"><span style="width:25px;display:grid;place-items:center;color:var(--gold-ink)">${ICON.search}</span><span class="main"><span class="fname" style="font-size:17px">${res.length?"Not it? ":""}Look up “${h(q)}”</span></span></button></div>`;
@@ -1078,6 +1275,7 @@ function openAdd(where="shelf"){
     $("#addAI").onclick=async e=>{e.currentTarget.querySelector(".fname").textContent="Looking up…";
       try{const r=await api("/api/lookup",{method:"POST",body:JSON.stringify({name:q})});addRec(r);rebuildList();refreshInfo();add(r)}catch(err){toast(err.message);show()}}};
   inp.oninput=()=>{show();remoteSearch(inp.value,rr=>{if($("#addQ")===inp)show(rr)})};
+  if(prefill)inp.oninput();
   const tog=sel=>$$(sel).forEach(b=>b.onclick=()=>{const on=b.getAttribute("aria-pressed")!=="true";if(on&&sel==="[data-macc]"&&$$('[data-macc][aria-pressed="true"]').length>=4)return;b.setAttribute("aria-pressed",on)});
   tog("[data-macc]");tog("[data-msea]");tog("[data-mtm]");
   $("#mSave").onclick=()=>{const name=$("#mName").value.trim();if(!name)return toast("Give it a name.");
@@ -1100,9 +1298,10 @@ function openSettings(){
      <div class="srow"><span>Replay it now</span><button class="btn small ghost" id="replay">Replay</button></div></div>
    <div class="settings-group"><div class="srow" style="display:block"><b>Data</b><p class="small" style="margin:6px 0 0">${INFO.backup?`Backed up to your private Hugging Face dataset${INFO.last_backup?` · last ${h(INFO.last_backup)}`:""}.`:"Not backed up — add HF_TOKEN and AROMA_DATASET to the Space."}
      ${INFO.backup_error?`<br><span style="color:var(--warn)">Last backup failed: ${h(INFO.backup_error)}</span>`:""}<br>${INFO.ai?`AI lookups left today: ${INFO.ai_left_today} of ${INFO.ai_limit}.`:"AI lookups are off (needs HF_TOKEN)."}
-     ${INFO.fragella?`<br>Fragella this month: ${INFO.fragella_used} of ${INFO.fragella_limit} calls.`:`<br>Fragella is off — add FRAGELLA_KEY for current releases.`}</p></div>
+     ${INFO.fragella?`<br>Fragella this month: ${INFO.fragella_used} of ${INFO.fragella_limit} calls.`:`<br>Fragella is off — add FRAGELLA_KEY for current releases.`}
+     <br>${INFO.data_source==="fragrantica"?`Fragrantica catalog with real season, time, longevity and projection votes${INFO.crowd_dupes?" plus crowd dupe votes":". Add KAGGLE_USERNAME and KAGGLE_KEY for crowd dupe votes"}.`:INFO.data_busy?h(INFO.data_status||"Getting the Fragrantica catalog…"):`Using Parfumo data (seasons and performance are estimated).${INFO.data_status?` ${h(INFO.data_status)}`:""}`}</p></div>
      <div class="srow"><button class="btn small ghost" id="exp">Download my shelf</button><label class="btn small ghost">Restore<input id="imp" type="file" accept="application/json" hidden></label></div></div>
-   <p class="tiny muted" style="text-align:center;margin-top:16px">Aroma Atlas ${h(INFO.version||"")} · ${LIST.filter(r=>r.source==="curated").length} curated${INFO.extended?` · ${INFO.extended.toLocaleString()} from Parfumo`:""}</p>`);
+   <p class="tiny muted" style="text-align:center;margin-top:16px">Aroma Atlas ${h(INFO.version||"")} · ${LIST.filter(r=>r.source==="curated").length} curated${INFO.extended?` · ${INFO.extended.toLocaleString()} from ${INFO.data_source==="fragrantica"?"Fragrantica":"Parfumo"}`:""}</p>`);
   $("#switchP").onclick=async()=>{try{await api("/api/logout",{method:"POST"})}catch{}SESS="";store.set("aa.sess","");closeSheet();showGate()};
   $("#shareMe").onchange=e=>{PROFILE.share=e.target.checked;STATE.profile={share:PROFILE.share};save();setTimeout(()=>{delete STATE.profile},1500);toast(e.target.checked?"Friends can see your shelf.":"Your shelf is hidden from friends.")};
   $("#recFor2").onchange=e=>{STATE.settings.rec_for=e.target.value;save();if(TAB==="home")render()};
@@ -1194,18 +1393,30 @@ async function boot(){
   let remote;
   try{remote=await api("/api/state")}
   catch(e){splashReady();if(e.status===403)return showGate("pass");if(e.status===401)return showGate();
-    const k=SESS&&store.get("aa.lastkey","");STATE=k?store.get("aa.state."+k,null):null;if(!STATE)return showGate();remote=null}
-  if(remote){PROFILE=remote.profile;delete remote.profile;store.set("aa.lastkey",PROFILE.key);
+    const k=SESS&&store.get("aa.lastkey","");STATE=k?store.get("aa.state."+k,null):null;if(!STATE)return showGate();remote=null;PROFILE=store.get("aa.profile",null)}
+  if(remote){PROFILE=remote.profile;delete remote.profile;store.set("aa.lastkey",PROFILE.key);store.set("aa.profile",PROFILE);
     const local=store.get("aa.state."+PROFILE.key,null);STATE=(local&&store.get("aa.unsynced",false)&&(local.updated||0)>(remote.updated||0))?local:remote;if(STATE===local)save()}
   STATE.wishlist=STATE.wishlist||[];STATE.wears=STATE.wears||[];STATE.settings=STATE.settings||{place:"Birmingham, AL",lat:33.52,lon:-86.80};
   STATE.shelf.concat(STATE.wishlist).forEach(i=>{if(i.rec)addRec(i.rec)});rebuildList();
   if(PROFILE)store.set("aa.state."+PROFILE.key,STATE);
   REC=null;RECKEY="";
   await loadGroup();
+  api("/api/layering").then(j=>{LAYER=j}).catch(()=>{});
+  if(INFO.data_source==="fragrantica")setTimeout(autoFillPending,1200);
+  loadRequests();
   hideGate();$("#app").hidden=false;$("#meBtn").textContent=(PROFILE?.name||"?")[0].toUpperCase();
   if(!["home","shelf","wear","discover"].includes(TAB))TAB="home";
   setTab(TAB);splashReady();
 }
+/* =================================================================== offline */
+function netBadge(){let b=$("#offline");if(navigator.onLine){if(b)b.remove();return}
+  if(!b){b=document.createElement("div");b.id="offline";b.className="offline";b.setAttribute("role","status");document.body.appendChild(b)}
+  b.textContent="Offline — changes save on this phone"}
+window.addEventListener("offline",netBadge);
+window.addEventListener("online",()=>{netBadge();if(STATE&&store.get("aa.unsynced",false)){save();toast("Back online — syncing your shelf.")}refreshInfo();loadGroup()});
+if("serviceWorker" in navigator&&(location.protocol==="https:"||["localhost","127.0.0.1"].includes(location.hostname))){
+  try{navigator.serviceWorker.register("/sw.js").catch(()=>{})}catch{}}
+netBadge();
 boot();
 </script>
 </body>
