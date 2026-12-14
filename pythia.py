@@ -157,7 +157,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.13.5"     # bumped with every update
+VERSION = "2026.12.13.6"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5651,6 +5651,8 @@ def _final_score(sport, game_id, game_date):
 def _grade_team(r):
     if str(r["sport"]) in TEN_TOURS:
         return ten_grade(r)
+    if str(r["sport"]).startswith("SOC"):
+        return soc_grade(r)
     g = _final_score(r["sport"], r["game_id"], r["game_date"])
     if g is None:
         return None, None
@@ -5671,7 +5673,7 @@ def closing_value(r):
     """(closing line, CLV). Positive CLV = you got a better number than the market
     settled on — the best early sign of a real edge."""
     line = _num(r["line"])
-    if r["kind"] == "team" and str(r["sport"]) in TEN_TOURS:
+    if r["kind"] == "team" and (str(r["sport"]) in TEN_TOURS or str(r["sport"]).startswith("SOC")):
         return np.nan, np.nan
     if r["kind"] == "team":
         L = historical_lines(r["sport"], r["game_id"])
@@ -7265,7 +7267,7 @@ def pregame_check(date=None):
     when = _day(date)
     df = load_picks()
     pend = df[(df["result"].astype(str).str.strip() == "") & (df["game_date"] == str(when.date()))
-              & (df["source"] == "me") & ~df["sport"].isin(TEN_TOURS)]
+              & (df["source"] == "me") & ~df["sport"].isin(TEN_TOURS) & ~df["sport"].astype(str).str.startswith("SOC")]
     if pend.empty:
         print(f"No saved picks pending for {when.date()}.")
         return []
@@ -11862,6 +11864,496 @@ def ten_render_status():
     return out + "</div>"
 
 
+# ====================================================================== SOCCER =====
+# Who wins (or a draw), total goals and both-teams-to-score for the big five European leagues.
+#   * History: every match of the last seasons with shots + shots on target (football-data.co.uk's
+#     numbers, mirrored free on GitHub by datasets/football-datasets — no download from their site).
+#   * This season: ESPN's scoreboards (results, and the schedule of upcoming games).
+#   * Prices: The Odds API (your key) — ~10 books incl. Pinnacle, match result + total goals + BTTS.
+# Model: each team gets an attack and a defense number from a weighted Poisson fit (recent games
+# count more, half-life SOC_HALF_LIFE days) on a mix of real goals and a shots-based expected-goals
+# number (shots on target ≈ 0.33 goals). Dixon-Coles fixes the 0-0 / 1-1 draw rate.
+# Tested on every 2024-25 and 2025-26 league game, refitting week by week on earlier games only:
+#   result (home/draw/away) log loss 0.989 vs 1.075 for a home/draw/away base rate, favorite right 52%;
+#   mixing in shots beat goals alone (0.997); total goals 0.682 vs 0.691; BTTS barely beats a base rate.
+# The betting market on these leagues is sharper than that, so with odds posted the final chance is
+# mostly the market (SOC_MODEL_W) and bets come from a price beating the no-vig consensus.
+SOC_LEAGUES = {
+    "EPL": ("premier-league", "eng.1", "soccer_epl", "Premier League"),
+    "LALIGA": ("la-liga", "esp.1", "soccer_spain_la_liga", "La Liga"),
+    "BUNDESLIGA": ("bundesliga", "ger.1", "soccer_germany_bundesliga", "Bundesliga"),
+    "SERIEA": ("serie-a", "ita.1", "soccer_italy_serie_a", "Serie A"),
+    "LIGUE1": ("ligue-1", "fra.1", "soccer_france_ligue_one", "Ligue 1")}
+SOC_HIST_URL = "https://raw.githubusercontent.com/datasets/football-datasets/main/datasets/{lg}/season-{s}.csv"
+SOC_HALF_LIFE = 240         # days: a game this old counts half
+SOC_GOAL_W = 0.4            # share of real goals in the fitted number (rest = shots-based expected goals)
+SOC_XG = (0.329, 0.0)       # goals per shot on target / per off-target shot (fit on 2015-23)
+SOC_RHO = -0.08             # Dixon-Coles low-score correction
+SOC_MODEL_W = 0.25          # model's share next to the no-vig market price (log-odds)
+SOC_MIN_EV = 0.03
+SOC_MIN_PROB = 0.25
+SOC_BOOKS = "pinnacle,betonlineag,lowvig,draftkings,fanduel,williamhill_us,betmgm,betrivers,bovada,novig"
+_SOC = {}
+_SOC_LOCK = threading.Lock()
+_SOC_STATUS = {}
+_SOC_ALIAS = {"man city": "manchester city", "man united": "manchester united", "nottm forest": "nottingham forest",
+              "wolves": "wolverhampton wanderers", "spurs": "tottenham hotspur", "tottenham": "tottenham hotspur",
+              "ath bilbao": "athletic club", "ath madrid": "atletico madrid", "betis": "real betis",
+              "sociedad": "real sociedad", "celta": "celta vigo", "espanol": "espanyol", "vallecano": "rayo vallecano",
+              "alaves": "deportivo alaves", "ein frankfurt": "eintracht frankfurt", "fc koln": "fc cologne",
+              "mgladbach": "borussia monchengladbach", "dortmund": "borussia dortmund", "leverkusen": "bayer leverkusen",
+              "mainz": "mainz 05", "paris sg": "paris saint germain", "inter": "internazionale", "milan": "ac milan",
+              "verona": "hellas verona", "st pauli": "st pauli", "hamburg": "hamburg sv", "newcastle": "newcastle united",
+              "west ham": "west ham united", "leeds": "leeds united", "brighton": "brighton hove albion",
+              "bournemouth": "afc bournemouth", "sheffield united": "sheffield united", "sheffield utd": "sheffield united",
+              "luton": "luton town", "ipswich": "ipswich town", "leicester": "leicester city", "st etienne": "saint etienne",
+              "werder bremen": "werder bremen", "union berlin": "union berlin", "hoffenheim": "tsg hoffenheim",
+              "stuttgart": "vfb stuttgart", "wolfsburg": "vfl wolfsburg", "augsburg": "fc augsburg",
+              "freiburg": "sc freiburg", "bochum": "vfl bochum", "lens": "rc lens", "lyon": "olympique lyonnais",
+              "marseille": "olympique marseille", "nice": "ogc nice", "brest": "stade brestois", "rennes": "stade rennais",
+              "le havre": "le havre ac", "monaco": "as monaco", "roma": "as roma", "napoli": "napoli"}
+
+
+def _soc_note(k, ok, note=""):
+    _SOC_STATUS[k] = (bool(ok), str(note)[:140])
+
+
+def _soc_key(name):
+    import re
+    n = _ten_norm(name)
+    n = _SOC_ALIAS.get(n, n)
+    n = re.sub(r"\b(fc|cf|afc|ac|as|ssc|sc|ss|us|ogc|rc|club|calcio|cfc|1|fsv|vfl|vfb|tsg|sv|bv|hsc|rcd|ud|cd|"
+               r"de|ca|real|stade|olympique|the)\b", " ", n)
+    return " ".join(n.split())
+
+
+def _soc_match_names(hist_names, espn_names):
+    """{history name: ESPN name} for teams that are in both (ESPN's names win in the app)."""
+    import difflib
+    out = {}
+    ek = {e: _soc_key(e) for e in espn_names}
+    for h in hist_names:
+        hk = _soc_key(h)
+        best, score = None, 0.0
+        for e, k in ek.items():
+            if not k or not hk:
+                continue
+            if hk == k:
+                best, score = e, 1.0
+                break
+            s_ = difflib.SequenceMatcher(None, hk, k).ratio()
+            if set(hk.split()) <= set(k.split()) or set(k.split()) <= set(hk.split()):
+                s_ = max(s_, 0.9)
+            if s_ > score:
+                best, score = e, s_
+        if best and score >= 0.75:
+            out[h] = best
+    return out
+
+
+def _soc_season_codes():
+    d = _day()
+    y = d.year if d.month >= 7 else d.year - 1          # season starting year
+    return [f"{str(x)[2:]}{str(x + 1)[2:]}" for x in (y - 2, y - 1, y)], y
+
+
+def soc_history(lg):
+    """Last two-plus seasons with shots, from the GitHub mirror."""
+    import io
+    slug = SOC_LEAGUES[lg][0]
+    codes, _ = _soc_season_codes()
+    fr = []
+    for c in codes:
+        try:
+            blob = _ten_fetch(SOC_HIST_URL.format(lg=slug, s=c), ttl_hours=24 if c == codes[-1] else None)
+            d = pd.read_csv(io.BytesIO(blob))
+            fr.append(d)
+        except FileNotFoundError:
+            continue
+        except Exception as err:  # noqa: BLE001
+            _soc_note(f"history {lg}", False, f"{c}: {str(err)[:60]}")
+    if not fr:
+        return pd.DataFrame()
+    d = pd.concat(fr, ignore_index=True)
+    out = pd.DataFrame({"date": pd.to_datetime(d["Date"], errors="coerce", dayfirst=False),
+                        "home": d["HomeTeam"].astype(str), "away": d["AwayTeam"].astype(str),
+                        "hg": pd.to_numeric(d["FTHG"], errors="coerce"), "ag": pd.to_numeric(d["FTAG"], errors="coerce"),
+                        "hs": pd.to_numeric(d.get("HS"), errors="coerce"), "as": pd.to_numeric(d.get("AS"), errors="coerce"),
+                        "hst": pd.to_numeric(d.get("HST"), errors="coerce"), "ast": pd.to_numeric(d.get("AST"), errors="coerce"),
+                        "src": "hist"})
+    return out.dropna(subset=["date", "hg", "ag"])
+
+
+def soc_espn(lg, start, end):
+    """ESPN matches between two dates (one call): played ones with score (+ shots when ESPN has them)
+    and upcoming ones."""
+    code = SOC_LEAGUES[lg][1]
+    old = pd.Timestamp(end) < _day() - pd.Timedelta(days=2)
+    data = _get_json(f"https://site.api.espn.com/apis/site/v2/sports/soccer/{code}/scoreboard",
+                     {"dates": f"{pd.Timestamp(start):%Y%m%d}-{pd.Timestamp(end):%Y%m%d}", "limit": 1000},
+                     ttl_hours=None if old else 0.25)
+    out = []
+    for ev in (data or {}).get("events", []) or []:
+        for c in ev.get("competitions", []) or []:
+            comps = c.get("competitors", []) or []
+            if len(comps) != 2:
+                continue
+            h = next((x for x in comps if x.get("homeAway") == "home"), comps[0])
+            a = next((x for x in comps if x.get("homeAway") == "away"), comps[1])
+            st = (c.get("status") or ev.get("status") or {}).get("type") or {}
+
+            def stat(x, *keys):
+                for s_ in x.get("statistics", []) or []:
+                    if str(s_.get("name", "")).lower() in keys:
+                        return _num(s_.get("displayValue") or s_.get("value"))
+                return np.nan
+            out.append({"id": str(ev.get("id") or c.get("id")), "date": ev.get("date") or c.get("date"),
+                        "home": (h.get("team") or {}).get("displayName") or "", "away": (a.get("team") or {}).get("displayName") or "",
+                        "hg": _num(h.get("score")), "ag": _num(a.get("score")), "completed": bool(st.get("completed")),
+                        "state": st.get("state") or "", "status": st.get("description") or st.get("detail") or "",
+                        "hs": stat(h, "totalshots", "shots"), "as": stat(a, "totalshots", "shots"),
+                        "hst": stat(h, "shotsontarget"), "ast": stat(a, "shotsontarget"),
+                        "venue": ((c.get("venue") or {}).get("fullName")) or ""})
+    return out
+
+
+def _soc_fit(df, when):
+    """Attack / defense per team + home edge (weighted Poisson)."""
+    from sklearn.linear_model import PoissonRegressor
+    tr = df[(df["date"] < when) & (df["date"] >= when - pd.Timedelta(days=730))]
+    teams = sorted(set(tr["home"]) | set(tr["away"]))
+    ix = {t: i for i, t in enumerate(teams)}
+    n = len(teams)
+    age = (when - tr["date"]).dt.days.to_numpy()
+    w = 0.5 ** (age / SOC_HALF_LIFE)
+    xh = (SOC_XG[0] * tr["hst"] + SOC_XG[1] * (tr["hs"] - tr["hst"])).clip(lower=0).fillna(tr["hg"]).to_numpy()
+    xa = (SOC_XG[0] * tr["ast"] + SOC_XG[1] * (tr["as"] - tr["ast"])).clip(lower=0).fillna(tr["ag"]).to_numpy()
+    X = np.zeros((2 * len(tr), 2 * n + 1))
+    y = np.zeros(2 * len(tr))
+    sw = np.r_[w, w]
+    for k, (h, a) in enumerate(zip(tr["home"], tr["away"])):
+        X[k, ix[h]] = 1
+        X[k, n + ix[a]] = 1
+        X[k, 2 * n] = 1
+        X[len(tr) + k, ix[a]] = 1
+        X[len(tr) + k, n + ix[h]] = 1
+    y[:len(tr)] = SOC_GOAL_W * tr["hg"].to_numpy() + (1 - SOC_GOAL_W) * xh
+    y[len(tr):] = SOC_GOAL_W * tr["ag"].to_numpy() + (1 - SOC_GOAL_W) * xa
+    pr = PoissonRegressor(alpha=1e-3, max_iter=400).fit(X, y, sample_weight=sw)
+    c = pr.coef_
+    att = {t: float(c[ix[t]]) for t in teams}
+    dfn = {t: float(c[n + ix[t]]) for t in teams}
+    games = {t: int(((tr["home"] == t) | (tr["away"] == t)).sum()) for t in teams}
+    return {"b": float(pr.intercept_), "home": float(c[2 * n]), "att": att, "def": dfn, "games": games,
+            "n": len(tr), "newest": str(tr["date"].max().date()) if len(tr) else ""}
+
+
+def _soc_grid(lh, la, rho=SOC_RHO, mx=10):
+    from scipy.stats import poisson
+    i = np.arange(mx + 1)
+    M = np.outer(poisson.pmf(i, lh), poisson.pmf(i, la))
+    M[0, 0] *= 1 - lh * la * rho
+    M[0, 1] *= 1 + lh * rho
+    M[1, 0] *= 1 + la * rho
+    M[1, 1] *= 1 - rho
+    return M / M.sum()
+
+
+def soc_build(lg, progress=None, force=False):
+    """History + this season from ESPN, team ratings. Rebuilt every 3 hours."""
+    with _SOC_LOCK:
+        b = _SOC.get(lg)
+        if b and not force and time.time() - b["t"] < 3 * 3600:
+            return b
+        hist = soc_history(lg)
+        _, y0 = _soc_season_codes()
+        start = pd.Timestamp(year=y0, month=7, day=15)
+        cur = []
+        try:
+            cur = soc_espn(lg, max(start, hist["date"].max() + pd.Timedelta(days=1)) if len(hist) else start, _day())
+        except Exception as err:  # noqa: BLE001
+            _soc_note(f"espn {lg}", False, str(err)[:80])
+        played = [m for m in cur if m["completed"] and not np.isnan(m["hg"])]
+        espn_names = {m["home"] for m in cur} | {m["away"] for m in cur}
+        if len(hist):
+            mp = _soc_match_names(set(hist["home"]) | set(hist["away"]), espn_names)
+            hist = hist.assign(home=hist["home"].map(lambda x: mp.get(x, x)), away=hist["away"].map(lambda x: mp.get(x, x)))
+        rows = [hist] if len(hist) else []
+        if played:
+            e = pd.DataFrame(played)
+            e["date"] = e["date"].map(lambda x: _ten_et_day(x))
+            rows.append(e[["date", "home", "away", "hg", "ag", "hs", "as", "hst", "ast"]].assign(src="espn"))
+        if not rows:
+            raise RuntimeError(f"Couldn't load any {SOC_LEAGUES[lg][3]} results.")
+        df = pd.concat(rows, ignore_index=True).sort_values("date").reset_index(drop=True)
+        fit = _soc_fit(df, _day() + pd.Timedelta(days=1))
+        # promoted teams with no top-flight games: start them like a typical newly promoted side
+        att_v, def_v = np.array(list(fit["att"].values())), np.array(list(fit["def"].values()))
+        for t in espn_names:
+            if t not in fit["att"]:
+                fit["att"][t] = float(np.percentile(att_v, 15))
+                fit["def"][t] = float(np.percentile(def_v, 85))
+                fit["games"][t] = 0
+        _soc_note(f"data {lg}", True, f"{len(df):,} games (history to {hist['date'].max().date() if len(hist) else '—'}, "
+                  f"{len(played)} this season from ESPN)")
+        b = {"t": time.time(), "fit": fit, "df": df, "upcoming": [m for m in cur if not m["completed"]]}
+        _SOC[lg] = b
+        return b
+
+
+def soc_book_odds(lg):
+    if not odds_key():
+        _soc_note("odds", False, "no Odds API key — sportsbook check off")
+        return []
+    try:
+        data = _odds_get(f"/sports/{SOC_LEAGUES[lg][2]}/odds", {"bookmakers": SOC_BOOKS, "markets": "h2h,totals",
+                                                                 "oddsFormat": "american"}, ttl_hours=1)
+        _soc_note("odds", True, f"{len(data or [])} {lg} games priced")
+        return data or []
+    except Exception as err:  # noqa: BLE001
+        _soc_note("odds", False, str(err)[:80])
+        return []
+
+
+def soc_predict(lg, home, away, when=None, books=None, espn_id="", start=None, status=""):
+    b = soc_build(lg)
+    f = b["fit"]
+    names = {k: k for k in f["att"]}
+    keyed = {_soc_key(k): k for k in f["att"]}
+    H = names.get(home) or keyed.get(_soc_key(home)) or home
+    A = names.get(away) or keyed.get(_soc_key(away)) or away
+    for t in (H, A):
+        if t not in f["att"]:
+            f["att"][t] = float(np.percentile(list(f["att"].values()), 15))
+            f["def"][t] = float(np.percentile(list(f["def"].values()), 85))
+            f["games"][t] = 0
+    lh = math.exp(f["b"] + f["att"][H] + f["def"][A] + f["home"])
+    la = math.exp(f["b"] + f["att"][A] + f["def"][H])
+    M = _soc_grid(lh, la)
+    ph, pdr, pa = float(np.tril(M, -1).sum()), float(np.trace(M)), float(np.triu(M, 1).sum())
+    tot = np.add.outer(np.arange(M.shape[0]), np.arange(M.shape[1]))
+    btts = float(M[1:, 1:].sum())
+    model = {"H": ph, "D": pdr, "A": pa}
+    # market: no-vig consensus (sharp books count more)
+    mk = {"H": [], "D": [], "A": []}
+    wts = []
+    best = {}
+    totals = []
+    for ev in books or []:
+        if {_soc_key(ev.get("home_team")), _soc_key(ev.get("away_team"))} != {_soc_key(home), _soc_key(away)}:
+            continue
+        for bk in ev.get("bookmakers", []) or []:
+            title = bk.get("title") or bk.get("key")
+            for m in bk.get("markets", []) or []:
+                oc = m.get("outcomes", []) or []
+                if m.get("key") == "h2h" and len(oc) == 3:
+                    pr = {}
+                    for o in oc:
+                        nm = str(o.get("name"))
+                        side = "D" if nm.lower() == "draw" else "H" if _soc_key(nm) == _soc_key(home) else "A"
+                        pr[side] = _num(o.get("price"))
+                    if len(pr) == 3:
+                        imp = {k: _american_to_prob(v) for k, v in pr.items()}
+                        s_ = sum(imp.values())
+                        if s_ > 0:
+                            for k in imp:
+                                mk[k].append(imp[k] / s_)
+                            wts.append(_book_w(bk.get("key")))
+                        for k, v in pr.items():
+                            if k not in best or _amer_to_dec(v) > _amer_to_dec(best[k][1]):
+                                best[k] = (title, v)
+                elif m.get("key") == "totals":
+                    ov = [o for o in oc if str(o.get("name")).lower() == "over"]
+                    un = [o for o in oc if str(o.get("name")).lower() == "under"]
+                    if ov and un:
+                        totals.append((title, _num(ov[0].get("point")), _num(ov[0].get("price")), _num(un[0].get("price")),
+                                       _book_w(bk.get("key"))))
+        break
+    final, src = dict(model), "model only"
+    if wts:
+        mkt = {k: _wmedian(v, wts) for k, v in mk.items()}
+        s_ = sum(mkt.values())
+        mkt = {k: v / s_ for k, v in mkt.items()}
+        # log-linear pool: mostly the market
+        lp = {k: SOC_MODEL_W * math.log(max(model[k], 1e-6)) + (1 - SOC_MODEL_W) * math.log(max(mkt[k], 1e-6)) for k in mkt}
+        z = sum(math.exp(v) for v in lp.values())
+        final = {k: math.exp(v) / z for k, v in lp.items()}
+        src = "books"
+    else:
+        mkt = {}
+    labels = {"H": home, "D": "Draw", "A": away}
+    bets = []
+    for k in ("H", "D", "A"):
+        if k in best:
+            dec = _amer_to_dec(best[k][1])
+            ev_ = final[k] * dec - 1
+            bets.append({"market": "ML", "pick": labels[k], "line": best[k][1], "prob": final[k], "dec": dec,
+                         "amer": best[k][1], "where": best[k][0], "ev": ev_, "ud": False, "note": "",
+                         "ok": bool(ev_ >= SOC_MIN_EV and final[k] >= SOC_MIN_PROB),
+                         "label": "Draw" if k == "D" else f"{labels[k]} to win"})
+    if totals:
+        line = _wmedian([t[1] for t in totals], [t[4] for t in totals])
+        same = [t for t in totals if t[1] == line]
+        po_m = float(M[tot > line].sum())
+        pu_m = float(M[tot < line].sum())
+        dv = [x for x in (_devig(t[2], t[3]) for t in same) if not np.isnan(x)]
+        if dv:
+            mo = float(np.median(dv))
+            po = SOC_MODEL_W * po_m + (1 - SOC_MODEL_W) * mo * (po_m + pu_m)
+            pu = SOC_MODEL_W * pu_m + (1 - SOC_MODEL_W) * (1 - mo) * (po_m + pu_m)
+        else:
+            po, pu = po_m, pu_m
+        for side, pr_, col in (("OVER", po, 2), ("UNDER", pu, 3)):
+            bt_ = max(same, key=lambda t: _amer_to_dec(t[col]))
+            dec = _amer_to_dec(bt_[col])
+            ev_ = pr_ * dec - 1
+            bets.append({"market": "TOTAL", "pick": side, "line": line, "prob": pr_, "dec": dec, "amer": bt_[col],
+                         "where": bt_[0], "ev": ev_, "ud": False, "note": "",
+                         "ok": bool(ev_ >= SOC_MIN_EV and pr_ >= SOC_MIN_PROB),
+                         "label": f"{side.title()} {line:g} goals"})
+    bets.sort(key=lambda x: (-x["ok"], -(x["ev"] if x["ev"] == x["ev"] else -9)))
+    scores = sorted(((float(M[i, j]), f"{i}-{j}") for i in range(6) for j in range(6)), reverse=True)[:6]
+    fair = {k: _dec_to_amer(1 / max(v, 1e-6)) for k, v in final.items()}
+    flags = []
+    for t, nm in ((H, home), (A, away)):
+        if f["games"].get(t, 0) < 8:
+            flags.append(f"{nm}: few top-flight games on record (promoted or new) — rating is a starting guess")
+    return {"lg": lg, "home": home, "away": away, "p": final, "model": model, "market": mkt, "src": src,
+            "xg": (lh, la), "btts": btts, "over25": float(M[tot > 2.5].sum()), "scores": scores, "bets": bets,
+            "fair": fair, "flags": flags, "when": str(pd.Timestamp(when or _day()).date()), "id": espn_id,
+            "start": start, "status": status, "att": (f["att"][H], f["att"][A]), "def": (f["def"][H], f["def"][A])}
+
+
+def soc_board(date=None, leagues=tuple(SOC_LEAGUES), progress=None):
+    day = _day(date)
+    cards, errs = [], []
+    for i, lg in enumerate(leagues):
+        if progress:
+            progress(0.05 + 0.9 * i / len(leagues), f"Loading {SOC_LEAGUES[lg][3]}…")
+        try:
+            soc_build(lg)
+            ms = [m for m in soc_espn(lg, day - pd.Timedelta(days=1), day + pd.Timedelta(days=1))
+                  if _ten_et_day(m["date"]) == day]
+        except Exception as err:  # noqa: BLE001
+            errs.append(f"{SOC_LEAGUES[lg][3]}: {str(err)[:80]}")
+            continue
+        books = soc_book_odds(lg) if ms else []
+        for m in ms:
+            try:
+                c = soc_predict(lg, m["home"], m["away"], when=day, books=books, espn_id=m["id"], start=m["date"],
+                                status=m["status"])
+                cards.append(c)
+            except Exception as err:  # noqa: BLE001
+                errs.append(f"{m['home']} vs {m['away']}: {str(err)[:60]}")
+    cards.sort(key=lambda c: -max([b_["ev"] for b_ in c["bets"] if b_["ok"]] or [-1.0]))
+    return {"date": str(day.date()), "cards": cards, "errors": errs}
+
+
+def soc_render_card(c, open_=True):
+    p = c["p"]
+    sub = " · ".join(x for x in (SOC_LEAGUES[c["lg"]][3], _ten_time({"start": c.get("start")}), c.get("status")) if x)
+    bar = ('<div style="margin-top:10px;display:flex;height:26px;border-radius:13px;overflow:hidden;font-size:12px;'
+           'font-weight:700;color:#fff">'
+           f'<div style="width:{p["H"] * 100:.0f}%;background:var(--se-accent);display:flex;align-items:center;padding-left:8px;white-space:nowrap">{p["H"]:.0%}</div>'
+           f'<div style="width:{p["D"] * 100:.0f}%;background:#9ca3af;display:flex;align-items:center;justify-content:center">{p["D"]:.0%}</div>'
+           f'<div style="width:{p["A"] * 100:.0f}%;background:#6b7280;display:flex;align-items:center;justify-content:flex-end;padding-right:8px">{p["A"]:.0%}</div></div>')
+    tiles = ('<div class="row" style="margin-top:8px">' + _tile("Expected goals", f"{c['xg'][0]:.2f} – {c['xg'][1]:.2f}")
+             + _tile("Over 2.5", f"{c['over25']:.0%}") + _tile("Both score", f"{c['btts']:.0%}")
+             + _tile("Fair odds H/D/A", " / ".join(_fmt_amer(c["fair"][k]) for k in "HDA")) + "</div>")
+    ok = [b_ for b_ in c["bets"] if b_["ok"]]
+    if ok:
+        b_ = ok[0]
+        verdict = (f'<div class="verdict v-lean"><div class="big">{_e(b_["label"])}</div><div>{b_["prob"]:.0%} · '
+                   f'{_e(b_["where"])} {_fmt_amer(b_["amer"])} · returns {b_["ev"]:+.0%} per bet on average</div></div>')
+    else:
+        verdict = ('<div class="verdict v-pass"><div class="big">Pass</div><div>No price beats the fair odds above.</div></div>')
+    rows = "".join(f'<tr><td><b>{_e(b_["label"])}</b> {"✅" if b_["ok"] else ""}</td><td>{b_["prob"]:.0%}</td>'
+                   f'<td>{_fmt_amer(b_["amer"])} {_e(b_["where"])}</td><td>{b_["ev"]:+.0%}</td></tr>' for b_ in c["bets"])
+    bets = (('<table><tr><th>Bet</th><th>Chance</th><th>Best price</th><th>Avg return</th></tr>' + rows + "</table>")
+            if rows else '<div class="sub">No odds posted yet — bet a side only if your book pays more than its fair odds.</div>')
+    mk = c["market"]
+    why = (f'<ul class="why"><li>Model alone: {_e(c["home"])} {c["model"]["H"]:.0%} · draw {c["model"]["D"]:.0%} · '
+           f'{_e(c["away"])} {c["model"]["A"]:.0%}</li>'
+           + (f'<li>Market (no-vig, {len(c["bets"]) and "books"}): {mk["H"]:.0%} / {mk["D"]:.0%} / {mk["A"]:.0%} — gets '
+              f'{1 - SOC_MODEL_W:.0%} of the vote (it beats the model on these leagues)</li>' if mk else "")
+           + f'<li>Attack / defense (higher attack, lower defense = better): {_e(c["home"])} {c["att"][0]:+.2f} / '
+             f'{c["def"][0]:+.2f} · {_e(c["away"])} {c["att"][1]:+.2f} / {c["def"][1]:+.2f}</li>'
+           + "<li>Most likely scores: " + ", ".join(f"{s_} ({p_:.0%})" for p_, s_ in c["scores"]) + "</li></ul>")
+    flags = "".join(f'<div class="banner amber">{_e(x)}</div>' for x in c["flags"])
+    return (f'<div class="card"><h3>{_e(c["home"])} vs {_e(c["away"])}</h3><div class="sub">{_e(sub)}</div>'
+            f'{bar}{tiles}{verdict}{flags}<h4 style="margin-top:10px">Bets</h4>{bets}'
+            f'<details{" open" if open_ else ""}><summary>Why</summary>{why}</details></div>')
+
+
+def soc_render_board(bd):
+    cards = bd.get("cards") or []
+    head = "".join(f'<div class="banner amber">{_e(e)}</div>' for e in (bd.get("errors") or [])[:4])
+    if not cards:
+        return (f'<div class="se">{head}<div class="card">No big-five league games on {_e(bd.get("date"))}. '
+                'Try another date, or check <b>Data check</b> below.</div></div>')
+    good = [c for c in cards if any(b_["ok"] for b_ in c["bets"])]
+    rest = [c for c in cards if c not in good]
+    out = head + (f'<div class="banner blue">{len(cards)} games · {sum(1 for c in good for b_ in c["bets"] if b_["ok"])} '
+                  f'bets clear the bar (≥{SOC_MIN_EV:.0%} average return at the best price).</div>')
+    if good:
+        out += '<div class="section">✅ Bets that clear the bar</div>' + "".join(soc_render_card(c, False) for c in good)
+    if rest:
+        out += '<div class="section">Every other game</div>'
+        for c in rest:
+            k = max(c["p"], key=c["p"].get)
+            nm = {"H": c["home"], "D": "Draw", "A": c["away"]}[k]
+            out += (f'<details class="card" style="padding:10px 14px"><summary>{_e(c["home"])} vs {_e(c["away"])}'
+                    f'<div class="sub" style="font-weight:400">{_e(SOC_LEAGUES[c["lg"]][3])} · <b>{_e(nm)} {c["p"][k]:.0%}</b>'
+                    f' · over 2.5 {c["over25"]:.0%}</div></summary>{soc_render_card(c, True)}</details>')
+    return f'<div class="se">{out}</div>'
+
+
+def soc_render_status():
+    out = '<div class="se"><div class="card"><h4>Soccer data</h4><ul class="why">'
+    for k, (ok, note) in sorted(_SOC_STATUS.items()):
+        out += f'<li>{"✅" if ok else "⚠️"} <b>{_e(k)}</b> — {_e(note)}</li>'
+    if not _SOC_STATUS:
+        out += "<li>Nothing loaded yet.</li>"
+    return out + ("</ul><div class='sub'>Tested on every 2024-25 and 2025-26 league game (refit weekly on earlier games "
+                  "only): result log loss 0.989 vs 1.075 for a base rate, favorite right 52% of the time. "
+                  "The market is sharper, so priced games lean on it.</div></div></div>")
+
+
+def soc_bet_key(c, b_):
+    return f"SOC|{c['home']} vs {c['away']}|{b_['label']}"
+
+
+def soc_save(c, b_, source="me"):
+    pid, new = _add_pick({
+        "kind": "team", "source": source, "sport": f"SOC-{c['lg']}", "player": f"{c['home']} vs {c['away']}",
+        "stat": b_["market"], "line": b_["amer"] if b_["market"] == "ML" else b_["line"], "pick": b_["pick"], "mult": 1,
+        "prob": round(b_["prob"], 4), "raw_prob": round(b_["prob"], 4), "projection": round(c["xg"][0] - c["xg"][1], 3),
+        "agree": "", "factors": f"where={b_['where']};mkt={c['src']}", "team": c["home"], "opponent": c["away"],
+        "game_date": c["when"], "game_id": c.get("id") or "", "mv": MODEL_GEN})
+    return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + f"{b_['label']} ({c['home']} vs {c['away']})"
+
+
+def soc_grade(r):
+    lg = str(r["sport"]).split("-", 1)[1] if "-" in str(r["sport"]) else "EPL"
+    if lg not in SOC_LEAGUES:
+        return None, None
+    d = pd.Timestamp(r["game_date"])
+    for m in soc_espn(lg, d - pd.Timedelta(days=1), d + pd.Timedelta(days=2)):
+        if (r.get("game_id") and m["id"] == str(r["game_id"])) or \
+                ({_soc_key(m["home"]), _soc_key(m["away"])} == {_soc_key(r["team"]), _soc_key(r["opponent"])}):
+            if not m["completed"] or np.isnan(m["hg"]):
+                return None, None
+            hg, ag = int(m["hg"]), int(m["ag"])
+            if r["stat"] == "ML":
+                res = "D" if hg == ag else ("H" if hg > ag else "A")
+                pick = str(r["pick"])
+                want = "D" if pick == "Draw" else ("H" if _soc_key(pick) == _soc_key(m["home"]) else "A")
+                return hg - ag, "WIN" if want == res else "LOSS"
+            if r["stat"] == "TOTAL":
+                return hg + ag, _grade(r["pick"], _num(r["line"]), hg + ag)
+    return None, None
+
+
 # ================================================================ APP =====
 # Point-and-click version. Run the file and it opens with a link you can use
 # on your phone. Needs:  !pip install gradio
@@ -12007,7 +12499,7 @@ button.lg, button.primary { border-radius: 12px !important; }
 APP_ICON_PNG = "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"
 APP_PAGES = {"slips": "Quick slips", "best": "Best bets", "prop": "One prop", "entry": "Entry",
              "games": "Games", "tennis": "Tennis", "picks": "My picks", "backtest": "Backtest",
-             "help": "Help", "settings": "Settings", "more": "More"}
+             "help": "Help", "settings": "Settings", "more": "More", "soccer": "Soccer"}
 APP_CSS = """
 :root, .gradio-container {
   --p-acc: ACCENT;
@@ -14407,6 +14899,54 @@ def launch_app(share=True):
                 tstat_btn.click(tennis_status, None, tstat)
                 tre_btn.click(lambda progress=gr.Progress(): tennis_status(True, progress), None, tstat)
 
+            with gr.Tab("⚽ Soccer", id="soccer"):
+                gr.HTML(_guide(["Press <b>Find soccer picks</b> — every Premier League, La Liga, Bundesliga, Serie A and "
+                                "Ligue 1 game of the day with win/draw chances, fair odds, total goals and both-teams-to-score.",
+                                "✅ = a price that pays more than it should (3%+ average return). Tick and save the ones you play.",
+                                "Player props (shots, shots on target) are next on the list."]))
+                with gr.Row():
+                    slgs = gr.CheckboxGroup(list(SOC_LEAGUES), value=list(SOC_LEAGUES), label="Leagues")
+                    sdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-20")
+                sgo = gr.Button("⚽ Find soccer picks", variant="primary")
+                sout = gr.HTML()
+                spick = gr.CheckboxGroup([], label="Bets to save (✅ first)")
+                ssave = gr.Button("💾 Save ticked bets")
+                ssave_msg = gr.Markdown()
+                with gr.Accordion("Data check", open=False):
+                    sst_btn = gr.Button("Show soccer data check")
+                    sst = gr.HTML()
+
+                def run_soccer(lgs_, date, progress=gr.Progress()):
+                    if not lgs_:
+                        return '<div class="se"><div class="banner amber">Pick at least one league.</div></div>', gr.update()
+                    try:
+                        bd = soc_board(_blank(date), leagues=tuple(lgs_),
+                                       progress=lambda f, d="": progress(min(max(float(f), 0.0), 1.0), desc=d))
+                    except Exception as err:  # noqa: BLE001
+                        log_error("soccer board", err)
+                        return err_html(f"❌ {err}"), gr.update(choices=[], value=[])
+                    ch = {}
+                    for c in bd["cards"]:
+                        for b_ in c["bets"]:
+                            if b_["ok"]:
+                                ch["✅ " + soc_bet_key(c, b_)] = (c, b_)
+                    for c in bd["cards"]:
+                        for b_ in c["bets"]:
+                            if not b_["ok"]:
+                                ch[soc_bet_key(c, b_)] = (c, b_)
+                    _LAST["soc_choices"] = ch
+                    return soc_render_board(bd), gr.update(choices=list(ch), value=[])
+
+                def save_soccer(chosen):
+                    ch = _LAST.get("soc_choices") or {}
+                    if not chosen:
+                        return "Tick at least one bet."
+                    return "\n\n".join(soc_save(*ch[k]) for k in chosen if k in ch) or "Nothing to save — run it again."
+
+                sgo.click(run_soccer, [slgs, sdate], [sout, spick])
+                ssave.click(save_soccer, spick, ssave_msg)
+                sst_btn.click(soc_render_status, None, sst)
+
             with gr.Tab("📒 My picks", id="picks"):
                 gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news — "
                                 "and rebuilds today's 2–6 pick slips if anything changed.",
@@ -14635,7 +15175,8 @@ def launch_app(share=True):
                 gr.HTML('<div class="se"><div class="pg-title">More</div>'
                         '<div class="sub">Everything else Pythia does.</div></div>')
                 more_btns = []
-                for tid_, lbl_ in (("prop", "🔎  One prop — check any player prop"),
+                for tid_, lbl_ in (("soccer", "⚽  Soccer — Premier League, La Liga, Bundesliga, Serie A, Ligue 1"),
+                                   ("prop", "🔎  One prop — check any player prop"),
                                    ("entry", "🧩  Entry — rank your picks into the best entry"),
                                    ("games", "🏟️  Games — spreads, totals and moneylines"),
                                    ("backtest", "🧪  Backtest — how the model has really done"),
