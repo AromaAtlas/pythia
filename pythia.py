@@ -157,7 +157,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.13.4"     # bumped with every update
+VERSION = "2026.12.13.5"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -9909,6 +9909,7 @@ class TennisModel:
         self.last_date = None
         self.sv = {}          # serve/return memory per player (from the match-stats files)
         self.svbase = {}      # (surface) -> [aces, double faults, serve points] for the tour
+        self.court = {}       # tournament -> (aces hit, aces expected from the players) = court speed
 
     def _sv(self, name):
         s = self.sv.get(name)
@@ -9966,11 +9967,20 @@ class TennisModel:
                 ar, dr = ace / sv / max(b[0], 1e-3), df / sv / max(b[1], 1e-3)
                 s["ace"] = (1 - a_) * s["ace"] + a_ * ar
                 s["df"] = (1 - a_) * s["df"] + a_ * dr
+                ck = r.get("loc")
+                if ck:
+                    c0 = self.court.get(ck, (0.0, 0.0))
+                    self.court[ck] = (c0[0] + ace, c0[1] + sv * b[0] * s["ace"])
                 o["aa"] = (1 - a_) * o["aa"] + a_ * ar
                 s["n"] += 1
                 o["na"] += 1
                 x = self.svbase.get(surf, (0, 0, 0))
                 self.svbase[surf] = (x[0] + ace, x[1] + df, x[2] + sv)
+
+    def court_speed(self, loc):
+        """Aces at this tournament vs what its players usually hit (1.0 = average; shrunk)."""
+        a, e = self.court.get(_ten_city(loc) if loc else "", (0.0, 0.0))
+        return float(np.clip((a + 100) / (e + 100), 0.3, 3.0))
 
     def serve_view(self, name):
         """What the serve stats say about one player (shrunk toward average when there are few matches)."""
@@ -10224,10 +10234,10 @@ TEN_STATS_URLS = {
 # around it is a negative binomial (k), so over/under chances are calibrated (checked by bucket).
 TEN_PROPS = {
     "ATP": {"base": {"Hard": (0.0879, 0.0377), "Clay": (0.0543, 0.0336), "Grass": (0.0978, 0.0370)},
-            "ace": {"lp": 0.839, "lo": 0.811, "htz": 0.091, "icpt": -0.018, "k": 1 / 0.079},
+            "ace": {"lp": 0.841, "lo": 0.787, "htz": 0.095, "lct": 0.848, "icpt": -0.013, "k": 1 / 0.079},
             "df": {"lp": 0.890, "htz": 0.033, "icpt": -0.011, "k": 1 / 0.101}, "svpg": 6.19, "ht0": 188.0},
     "WTA": {"base": {"Hard": (0.0404, 0.0527), "Clay": (0.0301, 0.0491), "Grass": (0.0473, 0.0486)},
-            "ace": {"lp": 0.989, "lo": 0.764, "htz": 0.025, "icpt": -0.048, "k": 1 / 0.164},
+            "ace": {"lp": 0.993, "lo": 0.761, "htz": 0.024, "lct": 0.78, "icpt": -0.018, "k": 1 / 0.164},
             "df": {"lp": 0.937, "htz": 0.032, "icpt": -0.001, "k": 1 / 0.058}, "svpg": 6.47, "ht0": 174.0}}
 TEN_IOC = {"USA": "united states", "ESP": "spain", "FRA": "france", "ITA": "italy", "GER": "germany",
            "GBR": "united kingdom", "AUS": "australia", "ARG": "argentina", "SRB": "serbia", "CRO": "croatia",
@@ -10991,7 +11001,7 @@ def _ten_train(tour, hist, progress=None):
                              "max_a": mx1, "max_b": mx2, "lvl": r["level"]})
         M.update(r["w"], r["l"], r["date"], r["surface"], indoor, r["bo"], r["level"], reg, r["sets"], r["comment"])
         if r["src"] == "files":
-            M.serve_update({"surface": r["surface"], "w": r["w"], "l": r["l"], "date": r["date"],
+            M.serve_update({"surface": r["surface"], "w": r["w"], "l": r["l"], "date": r["date"], "loc": r["loc"],
                             "ret": r["comment"] != "Completed", "minutes": r.get("minutes"),
                             **{k: r.get(k) for k in r if k[:2] in ("w_", "l_")}})
     d = pd.DataFrame(rows)
@@ -11430,7 +11440,9 @@ def ten_predict(tour, a, b, when=None, surface=None, indoor=None, bo=None, level
         bb = max(same, key=lambda s: _amer_to_dec(s[3]))
         add("SPREAD", sA, line, pa_, _amer_to_dec(ba[2]), ba[0], label=f"{sA} {line:+g} games")
         add("SPREAD", sB, -line, pb_, _amer_to_dec(bb[3]), bb[0], label=f"{sB} {-line:+g} games")
-    # aces / double faults: his rate × the tour's rate on this surface × what the opponent allows × height,
+    # aces / double faults: his rate × the tour's rate on this surface × what the opponent allows × height ×
+    # how fast this tournament's courts play (its aces vs what its players usually hit — cut ATP ace misses
+    # from 2.60 to 2.54 a match, WTA 1.63 → 1.62),
     # times the serve points he plays in each simulated match (negative binomial spread, measured)
     PR = TEN_PROPS.get(tour, TEN_PROPS["ATP"])
     base_ace, base_df = M.sv_base(info["surface"])
@@ -11441,7 +11453,8 @@ def ten_predict(tour, a, b, when=None, surface=None, indoor=None, bo=None, level
         htz = ((v_["ht"] - PR["ht0"]) / 10) if v_["ht"] == v_["ht"] else 0.0
         ca_, cd_ = PR["ace"], PR["df"]
         r_ace = base_ace * math.exp(ca_["icpt"] + ca_["lp"] * math.log(np.clip(v_["ace"], 0.05, 10))
-                                    + ca_["lo"] * math.log(np.clip(o_["aa"], 0.2, 5)) + ca_["htz"] * htz)
+                                    + ca_["lo"] * math.log(np.clip(o_["aa"], 0.2, 5)) + ca_["htz"] * htz
+                                    + ca_.get("lct", 0) * math.log(M.court_speed(info.get("city"))))
         r_df = base_df * math.exp(cd_["icpt"] + cd_["lp"] * math.log(np.clip(v_["df"], 0.05, 10)) + cd_["htz"] * htz)
         svpt = tot_ / 2.0 * PR["svpg"]
         out_ = {}
