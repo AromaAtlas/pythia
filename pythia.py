@@ -157,7 +157,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.13.1"     # bumped with every update
+VERSION = "2026.12.13.2"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -11445,7 +11445,160 @@ def _css(accent):
 .se .section { font-size: 15px; font-weight: 700; margin: 14px 0 2px 0; }
 button.lg, button.primary { border-radius: 12px !important; }
 .tab-nav button, button[role="tab"] { font-weight: 600 !important; }
-""" % accent
+""" % accent + APP_CSS.replace("ACCENT", accent)
+
+
+# ============================================================ APP LOOK (phone first) =====
+# Pythia used to look like a row of spreadsheet tabs. Now: a sticky header, a bottom tab bar
+# like a phone app, cards instead of boxes, pill buttons, and type big enough for a phone.
+APP_ICON_PNG = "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"
+APP_PAGES = {"slips": "Quick slips", "best": "Best bets", "prop": "One prop", "entry": "Entry",
+             "games": "Games", "tennis": "Tennis", "picks": "My picks", "backtest": "Backtest",
+             "help": "Help", "settings": "Settings", "more": "More"}
+APP_CSS = """
+:root, .gradio-container {
+  --p-acc: ACCENT;
+  --p-bg: #F5F3FA; --p-card: #FFFFFF; --p-card2: #F0EDF7; --p-ink: #1C1828; --p-muted: #6F6982;
+  --p-line: #E6E1EF; --p-shadow: 0 1px 2px rgba(28,24,40,.05), 0 8px 24px rgba(28,24,40,.06);
+  --p-serif: "Cormorant Garamond", Georgia, serif; --p-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
+  --body-background-fill: var(--p-bg) !important; --background-fill-primary: var(--p-bg) !important;
+  --block-background-fill: var(--p-card) !important; --block-border-width: 0px !important;
+  --block-radius: 18px !important; --block-shadow: var(--p-shadow) !important; --block-padding: 14px !important;
+  --block-label-background-fill: transparent !important; --block-label-border-width: 0px !important;
+  --block-title-background-fill: transparent !important; --block-title-text-color: var(--p-muted) !important;
+  --block-title-padding: 0 2px !important; --block-title-radius: 0 !important; --block-title-border-width: 0px !important;
+  --block-info-text-color: var(--p-muted) !important;
+  --block-title-text-weight: 600 !important; --panel-background-fill: transparent !important;
+  --input-radius: 12px !important; --input-background-fill: var(--p-card2) !important;
+  --input-border-width: 0px !important; --input-shadow: none !important;
+  --button-large-radius: 999px !important; --button-small-radius: 999px !important; --button-medium-radius: 999px !important;
+  --button-secondary-background-fill: var(--p-card2) !important; --button-secondary-border-color: transparent !important;
+  --layout-gap: 12px !important; --form-gap-width: 0px !important;
+  --font: var(--p-sans) !important; --body-text-size: 15px !important;
+}
+.dark, .dark .gradio-container, body.dark {
+  --p-bg: #0E0C14; --p-card: #191623; --p-card2: #221E2F; --p-ink: #F2EFF8; --p-muted: #A29CB5; --p-line: #2A2638;
+  --p-shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.25);
+}
+html, body { background: var(--p-bg) !important; }
+.gradio-container { max-width: min(780px, 100vw) !important; width: 100% !important; overflow-x: hidden;
+                    padding: 0 12px calc(96px + env(safe-area-inset-bottom)) 12px !important;
+                    font-family: var(--p-sans) !important; }
+.gradio-container .main, .gradio-container .wrap, .gradio-container main, .gradio-container .column { min-width: 0 !important; }
+#phead, #phead * { min-width: 0; }
+footer { display: none !important; }
+/* the old tab strip is hidden: the bottom bar moves you around */
+#ptabs > .tab-wrapper, #ptabs > div > .tab-wrapper, #ptabs .tab-wrapper:first-child { display: none !important; }
+#ptabs { border: none !important; background: transparent !important; padding: 0 !important; }
+#ptabs > .tabitem, #ptabs .tabitem { padding: 0 !important; border: none !important; background: transparent !important; }
+/* header */
+#phead { position: sticky; top: 0; z-index: 45; margin: 0 -12px !important; padding: 0 !important;
+         background: color-mix(in srgb, var(--p-bg) 86%, transparent) !important; box-shadow: none !important;
+         backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 0 !important; }
+#phead .html-container, #phead .prose { padding: 0 !important; }
+.se .phead { padding: calc(10px + env(safe-area-inset-top)) 14px 8px 14px; }
+.se .phead .top { display: flex; align-items: center; gap: 10px; }
+.se .phead .plogo { width: 34px; height: 34px; border-radius: 10px; flex: 0 0 34px; background-size: cover;
+                    box-shadow: 0 2px 8px color-mix(in srgb, var(--p-acc) 35%, transparent); }
+.se .phead .pname { font: 600 25px/1 var(--p-serif); letter-spacing: .01em; color: var(--p-ink); }
+.se .phead .ppage { font-size: 13px; color: var(--p-muted); margin-left: auto; font-weight: 600; }
+body[data-page] .se .phead .ppage::after { content: attr(data-x); }
+.se .phead .pchips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin-top: 8px; }
+.se .phead .pchips::-webkit-scrollbar { display: none; }
+.se .phead .pchip { flex: 0 0 auto; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; white-space: nowrap;
+                    background: var(--p-card2); color: var(--p-muted); }
+.se .phead .pchip.warn { background: rgba(217,119,6,.15); color: #b45309; }
+.se .phead .pchip.ok { background: color-mix(in srgb, var(--p-acc) 13%, transparent); color: var(--p-acc); }
+/* bottom tab bar */
+#pnav { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 60; margin: 0 !important; gap: 0 !important;
+        display: grid !important; grid-template-columns: repeat(5, 1fr); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)) 6px !important;
+        background: color-mix(in srgb, var(--p-card) 88%, transparent) !important; border-radius: 0 !important;
+        border-top: 1px solid var(--p-line) !important; box-shadow: 0 -6px 24px rgba(0,0,0,.06) !important;
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); flex-wrap: nowrap !important; }
+#pnav > * { min-width: 0 !important; }
+#pnav button.navb { background: transparent !important; border: none !important; box-shadow: none !important;
+                    color: var(--p-muted) !important; white-space: pre-line !important; line-height: 1.2 !important;
+                    font-weight: 600 !important; padding: 6px 2px !important; min-width: 0 !important;
+                    border-radius: 14px !important; transition: color .2s, background .2s, transform .15s; }
+#pnav button.navb { font-size: 21px !important; display: flex !important; flex-direction: column !important;
+                    align-items: center !important; gap: 1px !important; }
+#pnav button.navb::after { font-size: 11px; font-weight: 600; letter-spacing: .01em; }
+#nav-slips::after { content: "Slips"; } #nav-best::after { content: "Best bets"; } #nav-tennis::after { content: "Tennis"; }
+#nav-picks::after { content: "My picks"; } #nav-more::after { content: "More"; }
+#pnav button.navb:active { transform: scale(.94); }
+#pnav button.navb.on { color: var(--p-acc) !important; background: color-mix(in srgb, var(--p-acc) 11%, transparent) !important; }
+/* the More page */
+.gradio-container button.menu-item { justify-content: flex-start !important; text-align: left !important; width: 100% !important;
+       background: var(--p-card) !important; box-shadow: var(--p-shadow) !important; border-radius: 16px !important;
+       padding: 16px 18px !important; font-size: 15.5px !important; font-weight: 600 !important; color: var(--p-ink) !important; }
+.se .pg-title { font: 600 32px/1.1 var(--p-serif); margin: 10px 2px 2px 2px; color: var(--p-ink); }
+/* cards, type, buttons */
+.se { font-family: var(--p-sans); }
+.se h3 { font-family: var(--p-serif); font-size: 24px; font-weight: 700; }
+.se .section { font-family: var(--p-serif); font-size: 22px; font-weight: 700; margin: 18px 2px 4px 2px; }
+.se .card { border: none !important; border-radius: 18px !important; box-shadow: var(--p-shadow); background: var(--p-card) !important; }
+.se .tile { border-radius: 14px; background: var(--p-card2); }
+.se .verdict { border-radius: 16px; }
+.se .banner { border-radius: 14px; }
+.gradio-container button.primary, .gradio-container button.lg { min-height: 50px; font-size: 16px !important; font-weight: 700 !important; }
+.gradio-container button.primary { box-shadow: 0 6px 18px color-mix(in srgb, var(--p-acc) 30%, transparent) !important; }
+.gradio-container button { transition: transform .12s ease !important; }
+.gradio-container button:active { transform: scale(.97); }
+.gradio-container input, .gradio-container textarea, .gradio-container select { font-size: 16px !important; }
+.gradio-container .form { background: var(--p-card) !important; border-radius: 18px !important; box-shadow: var(--p-shadow); }
+.gradio-container .block.padded { border-radius: 18px !important; }
+.gradio-container label > span, .gradio-container .block-title { font-weight: 600 !important; }
+.gradio-container .html-container, .gradio-container .prose { padding: 0 !important; }
+.gradio-container .block:has(> .html-container), .gradio-container .block:has(.html-container) {
+       background: transparent !important; box-shadow: none !important; padding: 0 !important; }
+/* "how this works" boxes fold away */
+.se details.guide-d { margin: 4px 2px 6px 2px; }
+.se details.guide-d > summary { list-style: none; font-size: 13px; color: var(--p-muted); font-weight: 600; cursor: pointer; }
+.se details.guide-d > summary::-webkit-details-marker { display: none; }
+.se details.guide-d > summary::before { content: "ⓘ  "; }
+.se details.guide-d[open] > summary { margin-bottom: 6px; }
+.se .guide .step { background: var(--p-card); box-shadow: var(--p-shadow); }
+@media (max-width: 640px) {
+  .gradio-container .row, .gradio-container .flex-wrap { gap: 10px !important; }
+  .se .tile .v { font-size: 18px; }
+  .se .verdict .big { font-size: 24px; }
+  .se table { font-size: 12.5px; }
+}
+@media (prefers-reduced-motion: reduce) { .gradio-container button, #pnav button.navb { transition: none !important; } }
+"""
+APP_HEAD = """
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#5b21b6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Pythia">
+<link rel="apple-touch-icon" href="data:image/png;base64,ICON">
+<link rel="icon" type="image/png" href="data:image/png;base64,ICON">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Instrument+Sans:wght@400;500;600;700&display=swap">
+<script>
+(function () {
+  var PAGES = PAGES_JSON;
+  window.pyNav = function (nav, page) {
+    page = page || nav;
+    document.body.dataset.page = page;
+    document.querySelectorAll('#pnav button').forEach(function (b) { b.classList.toggle('on', b.id === 'nav-' + nav); });
+    document.querySelectorAll('.ppage').forEach(function (e) { e.textContent = PAGES[page] || ''; });
+    try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (e) { window.scrollTo(0, 0); }
+  };
+  // the header is re-drawn every few seconds — keep the page name on it
+  new MutationObserver(function () {
+    var p = document.body && document.body.dataset.page;
+    if (!p) return;
+    document.querySelectorAll('.ppage').forEach(function (e) { if (e.textContent !== (PAGES[p] || '')) e.textContent = PAGES[p] || ''; });
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  var tries = 0, t = setInterval(function () {
+    if (document.querySelector('#pnav button') || ++tries > 120) { clearInterval(t); if (!document.body.dataset.page) window.pyNav('slips'); }
+  }, 250);
+})();
+</script>
+""".replace("ICON", APP_ICON_PNG).replace("PAGES_JSON", json.dumps(APP_PAGES))
 
 
 def _e(x):
@@ -12852,9 +13005,9 @@ FAQ = [
 
 def _guide(steps, tip=None):
     """The small 'how to use this tab' card at the top of each tab."""
-    return ('<div class="se"><div class="guide">' + "".join(
+    return ('<div class="se"><details class="guide-d"><summary>How this works</summary><div class="guide">' + "".join(
         f'<div class="step"><span class="num">{i}</span><span>{s_}</span></div>' for i, s_ in enumerate(steps, 1))
-        + (f'<div class="tip">💡 {tip}</div>' if tip else "") + "</div></div>")
+        + (f'<div class="tip">💡 {tip}</div>' if tip else "") + "</div></details></div>")
 
 
 def hero_html():
@@ -12885,9 +13038,16 @@ def hero_html():
         chips.append(f'<span class="hchip">🧪 Daily backtest: {_e(AUTO_BT["msg"])}</span>')
     elif AUTO_BT["state"] == "done":
         chips.append('<span class="hchip">🧪 Daily backtest done</span>')
-    return ('<div class="se"><div class="hero"><div class="hero-top"><div class="logo">🏛️</div><div>'
-            '<div class="title">Pythia</div><div class="tag">Props & game picks — with the reasons, the odds, '
-            'and an honest record.</div></div></div><div class="hchips">' + "".join(chips) + "</div></div></div>")
+    # compact app header: logo, name, the page you're on, and the status chips in one scrolling row
+    pills = []
+    for ch in chips:
+        cls = "warn" if "hchip warn" in ch else "ok" if ("✅" in ch or "🩺 Health check OK" in ch) else ""
+        txt = ch.split(">", 1)[1].rsplit("<", 1)[0]
+        pills.append(f'<span class="pchip {cls}">{txt}</span>')
+    return ('<div class="se"><div class="phead"><div class="top">'
+            f'<span class="plogo" style="background-image:url(data:image/png;base64,{APP_ICON_PNG})"></span>'
+            '<span class="pname">Pythia</span><span class="ppage"></span></div>'
+            '<div class="pchips">' + "".join(pills) + "</div></div></div>")
 
 
 def launch_app(share=True):
@@ -12924,6 +13084,10 @@ def launch_app(share=True):
         blocks_kw.update(css=css, theme=theme)
     else:
         launch_kw.update(css=css, theme=theme)
+    if "head" in inspect.signature(gr.Blocks.launch).parameters:
+        launch_kw.update(head=APP_HEAD)
+    elif "head" in inspect.signature(gr.Blocks.__init__).parameters:
+        blocks_kw.update(head=APP_HEAD)
 
     def err_html(text):
         last = text.strip().splitlines()[-1] if text.strip() else "Something went wrong."
@@ -13324,579 +13488,601 @@ def launch_app(share=True):
                          info="Smart slips always keep each game in one slip")
 
     with gr.Blocks(**blocks_kw) as demo:
-        hero = gr.HTML(hero_html())
+        hero = gr.HTML(hero_html(), elem_id="phead")
         update_banner = gr.HTML()
-        with gr.Tab("⚡ Quick slips"):
-            gr.HTML(_guide(["Pick <b>Today</b> or <b>Tomorrow</b>, then press <b>☀️ Day slips</b> or <b>🌙 Night slips</b>.",
-                            "It takes the highest-rated picks itself and builds Smart slips — nothing to tick.",
-                            "Place them on Underdog, then press <b>Save</b> so they're tracked."],
-                           "Reuses a scan from the last 75 minutes (yours or the automatic 10 AM / 4 PM one), "
-                           "so it's instant then — otherwise it scans first (a minute or two)."))
-            with gr.Row():
-                qwhen = gr.Radio(["Today", "Tomorrow"], value="Today", label="Which day")
-                qdate = gr.Textbox(label="Or type a date", placeholder="2026-12-08",
-                                   info="Leave blank to use Today / Tomorrow")
-            with gr.Row():
-                qday = gr.Button("☀️ Day slips", variant="primary")
-                qnight = gr.Button("🌙 Night slips", variant="primary")
-                qall = gr.Button("All games that day")
-            with gr.Row():
-                qsports = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
-                                           label="Sports")
-                qfresh = gr.Checkbox(value=False, label="Run a fresh scan (ignore the recent one)")
-            with gr.Row():
-                qmax = gr.Slider(10, 400, value=int(st0.get("quick_max") or QUICK_MAX_DEFAULT), step=10,
-                                 label="Max props to check",
-                                 info="Underdog posts hundreds — more = slower, but nothing missed")
-                qevery = gr.Checkbox(value=bool(st0.get("quick_every", False)),
-                                     label="Check every prop (ignores the max)")
-            qmax.release(_safe(lambda v: save_settings(quick_max=int(v))), qmax, None)
-            qevery.change(_safe(lambda v: save_settings(quick_every=bool(v))), qevery, None)
-            slip_style_controls()
-            qout = gr.HTML()
-            qbox, qtxt = ladder_save_box()
-
-            def run_quick(slot, sports_, fresh, qw="Today", qd="", qm=QUICK_MAX_DEFAULT, qe=False,
-                          progress=gr.Progress()):
-                if not sports_:
-                    return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
-                            gr.update(visible=False))
-                try:
-                    day_ = quick_day(qw, qd)
-                except ValueError as err:
-                    return (f'<div class="se"><div class="banner amber">{_e(str(err))}</div></div>', "",
-                            gr.update(visible=False))
-                try:
-                    progress(0, f"Getting {_day_word(day_)}'s picks…")
-                    res, why = quick_slips(slot, list(sports_), bool(fresh),
-                                           progress=lambda f, d: progress(f, d), date=day_,
-                                           max_props=0 if qe else int(qm or QUICK_MAX_DEFAULT))
-                except Exception as err:  # noqa: BLE001
-                    log_error("quick slips", err)
-                    return err_html(f"Couldn't build quick slips: {err}"), "", gr.update(visible=False)
-                if res is None:
-                    return (f'<div class="se"><div class="banner amber">{_e(why)}</div></div>', "",
-                            gr.update(visible=False))
-                return render_ladder(res), ladder_text(res), gr.update(visible=bool(res.get("slips")))
-            for btn_, sl_ in ((qday, "day"), (qnight, "night"), (qall, None)):
-                btn_.click(lambda sp, fr, qw, qd, qm, qe, progress=gr.Progress(), _sl=sl_:
-                           run_quick(_sl, sp, fr, qw, qd, qm, qe, progress),
-                           [qsports, qfresh, qwhen, qdate, qmax, qevery], [qout, qtxt, qbox])
-        with gr.Tab("⭐ Best bets"):
-            gr.HTML(_guide(["Pick your sports (and a date if it isn't today).",
-                            "Press <b>Find best bets</b> — the first run of the day is the slow one.",
-                            "Tick the bets you're actually playing and press <b>Save</b>."],
-                           "New here? The ❓ Help tab explains every word on this screen."))
-            # A plain Column, not gr.Group: Safari (Mac and iPhone) collapses gr.Group's nested
-            # flex box to zero height, which hid Sports, Date, How picky and the props slider.
-            with gr.Column():
+        with gr.Tabs(elem_id="ptabs") as main_tabs:
+            with gr.Tab("⚡ Quick slips", id="slips"):
+                gr.HTML(_guide(["Pick <b>Today</b> or <b>Tomorrow</b>, then press <b>☀️ Day slips</b> or <b>🌙 Night slips</b>.",
+                                "It takes the highest-rated picks itself and builds Smart slips — nothing to tick.",
+                                "Place them on Underdog, then press <b>Save</b> so they're tracked."],
+                               "Reuses a scan from the last 75 minutes (yours or the automatic 10 AM / 4 PM one), "
+                               "so it's instant then — otherwise it scans first (a minute or two)."))
                 with gr.Row():
-                    bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports",
-                                               info="Each extra sport adds time on its first run of the day")
-                    bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
-                    bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
-                                          info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
+                    qwhen = gr.Radio(["Today", "Tomorrow"], value="Today", label="Which day")
+                    qdate = gr.Textbox(label="Or type a date", placeholder="2026-12-08",
+                                       info="Leave blank to use Today / Tomorrow")
                 with gr.Row():
-                    bmax = gr.Slider(10, 400, value=int(st0.get("best_max") or 100), step=10,
+                    qday = gr.Button("☀️ Day slips", variant="primary")
+                    qnight = gr.Button("🌙 Night slips", variant="primary")
+                    qall = gr.Button("All games that day")
+                with gr.Row():
+                    qsports = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
+                                               label="Sports")
+                    qfresh = gr.Checkbox(value=False, label="Run a fresh scan (ignore the recent one)")
+                with gr.Row():
+                    qmax = gr.Slider(10, 400, value=int(st0.get("quick_max") or QUICK_MAX_DEFAULT), step=10,
                                      label="Max props to check",
                                      info="Underdog posts hundreds — more = slower, but nothing missed")
-                    ball = gr.Checkbox(value=bool(st0.get("best_every", False)),
-                                       label="Check every prop (ignores the max)")
-                bmax.release(_safe(lambda v: save_settings(best_max=int(v))), bmax, None)
-                ball.change(_safe(lambda v: save_settings(best_every=bool(v))), ball, None)
-            with gr.Accordion("More options", open=False):
-                with gr.Row():
-                    bboard = gr.Checkbox(value=True, label="Load Underdog's board automatically")
-                    bdeep = gr.Checkbox(value=True, label="Injury impact on game picks")
-                bprops = gr.Textbox(lines=3, label="Or paste lines yourself (sport, player, stat, line — one per line)",
-                                    placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5",
-                                    info="Use this if Underdog's board won't load, or to check specific lines")
-            gob = gr.Button("🔍 Find best bets", variant="primary", size="lg")
-            with gr.Row(visible=False) as bfilt:
-                bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
-                bteams = gr.Dropdown(choices=[], value=[], multiselect=True, label="Only these teams",
-                                     info="Leave empty for every team")
-                bhide = gr.Checkbox(value=True, label="Hide games that already started")
-                bslot = gr.Radio(list(SLOTS), value="All games", label="Games",
-                                 info="Split at 4 PM Central — build day slips and night slips separately")
-            outb = gr.HTML()
-            with gr.Column(visible=False) as bres:
-                gr.HTML('<div class="se"><div class="section">✅ Which ones are you playing?</div><div class="sub">'
-                        'Tick only those, then save — My picks tracks your real bets, not everything the scan found. '
-                        "(The model's own record is kept separately and automatically.)</div></div>")
-                bpick = gr.CheckboxGroup(choices=[], value=[], label="Bets found (⭐ = clears the bar)")
-                with gr.Row():
-                    gr.Button("Select all ⭐").click(
-                        lambda: gr.update(value=[k for k in current_choices() if "⭐" in k]), None, bpick)
-                    gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
-                    saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
-                saveb_msg = gr.Markdown()
-                gr.HTML('<div class="se"><div class="section">🎟️ Build my slips</div><div class="sub">'
-                        "Smart (default): 3-pick power slips from the bets you ticked, strongest first, with every "
-                        "pick, player, team and game in one slip only — so one miss costs one slip. A 2-pick slip only "
-                        "when two 60%+ picks are left. Switch to the old 2–6 ladder under Slip style. "
-                        "Pick ☀️ Day or 🌙 Night above first to build that set on its own — saving one never "
-                        "replaces the other. "
-                        "The pre-game check (My picks) re-checks them and rebuilds if something changed.</div></div>")
+                    qevery = gr.Checkbox(value=bool(st0.get("quick_every", False)),
+                                         label="Check every prop (ignores the max)")
+                qmax.release(_safe(lambda v: save_settings(quick_max=int(v))), qmax, None)
+                qevery.change(_safe(lambda v: save_settings(quick_every=bool(v))), qevery, None)
                 slip_style_controls()
+                qout = gr.HTML()
+                qbox, qtxt = ladder_save_box()
+
+                def run_quick(slot, sports_, fresh, qw="Today", qd="", qm=QUICK_MAX_DEFAULT, qe=False,
+                              progress=gr.Progress()):
+                    if not sports_:
+                        return ('<div class="se"><div class="banner amber">Pick at least one sport.</div></div>', "",
+                                gr.update(visible=False))
+                    try:
+                        day_ = quick_day(qw, qd)
+                    except ValueError as err:
+                        return (f'<div class="se"><div class="banner amber">{_e(str(err))}</div></div>', "",
+                                gr.update(visible=False))
+                    try:
+                        progress(0, f"Getting {_day_word(day_)}'s picks…")
+                        res, why = quick_slips(slot, list(sports_), bool(fresh),
+                                               progress=lambda f, d: progress(f, d), date=day_,
+                                               max_props=0 if qe else int(qm or QUICK_MAX_DEFAULT))
+                    except Exception as err:  # noqa: BLE001
+                        log_error("quick slips", err)
+                        return err_html(f"Couldn't build quick slips: {err}"), "", gr.update(visible=False)
+                    if res is None:
+                        return (f'<div class="se"><div class="banner amber">{_e(why)}</div></div>', "",
+                                gr.update(visible=False))
+                    return render_ladder(res), ladder_text(res), gr.update(visible=bool(res.get("slips")))
+                for btn_, sl_ in ((qday, "day"), (qnight, "night"), (qall, None)):
+                    btn_.click(lambda sp, fr, qw, qd, qm, qe, progress=gr.Progress(), _sl=sl_:
+                               run_quick(_sl, sp, fr, qw, qd, qm, qe, progress),
+                               [qsports, qfresh, qwhen, qdate, qmax, qevery], [qout, qtxt, qbox])
+            with gr.Tab("⭐ Best bets", id="best"):
+                gr.HTML(_guide(["Pick your sports (and a date if it isn't today).",
+                                "Press <b>Find best bets</b> — the first run of the day is the slow one.",
+                                "Tick the bets you're actually playing and press <b>Save</b>."],
+                               "New here? The ❓ Help tab explains every word on this screen."))
+                # A plain Column, not gr.Group: Safari (Mac and iPhone) collapses gr.Group's nested
+                # flex box to zero height, which hid Sports, Date, How picky and the props slider.
+                with gr.Column():
+                    with gr.Row():
+                        bsports = gr.CheckboxGroup(sports, value=["NBA"], label="Sports",
+                                                   info="Each extra sport adds time on its first run of the day")
+                        bdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
+                        bstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky",
+                                              info="Strict 60%+ · Normal 57.7% (2-pick break-even) · Loose 55%")
+                    with gr.Row():
+                        bmax = gr.Slider(10, 400, value=int(st0.get("best_max") or 100), step=10,
+                                         label="Max props to check",
+                                         info="Underdog posts hundreds — more = slower, but nothing missed")
+                        ball = gr.Checkbox(value=bool(st0.get("best_every", False)),
+                                           label="Check every prop (ignores the max)")
+                    bmax.release(_safe(lambda v: save_settings(best_max=int(v))), bmax, None)
+                    ball.change(_safe(lambda v: save_settings(best_every=bool(v))), ball, None)
+                with gr.Accordion("More options", open=False):
+                    with gr.Row():
+                        bboard = gr.Checkbox(value=True, label="Load Underdog's board automatically")
+                        bdeep = gr.Checkbox(value=True, label="Injury impact on game picks")
+                    bprops = gr.Textbox(lines=3, label="Or paste lines yourself (sport, player, stat, line — one per line)",
+                                        placeholder="NBA, Ty Jerome, PTS, 21.5\nNFL, Josh Allen, PASS_YDS, 245.5",
+                                        info="Use this if Underdog's board won't load, or to check specific lines")
+                gob = gr.Button("🔍 Find best bets", variant="primary", size="lg")
+                with gr.Row(visible=False) as bfilt:
+                    bsort = gr.Dropdown(list(PROP_SORTS), value="Chance (highest first)", label="Sort props by")
+                    bteams = gr.Dropdown(choices=[], value=[], multiselect=True, label="Only these teams",
+                                         info="Leave empty for every team")
+                    bhide = gr.Checkbox(value=True, label="Hide games that already started")
+                    bslot = gr.Radio(list(SLOTS), value="All games", label="Games",
+                                     info="Split at 4 PM Central — build day slips and night slips separately")
+                outb = gr.HTML()
+                with gr.Column(visible=False) as bres:
+                    gr.HTML('<div class="se"><div class="section">✅ Which ones are you playing?</div><div class="sub">'
+                            'Tick only those, then save — My picks tracks your real bets, not everything the scan found. '
+                            "(The model's own record is kept separately and automatically.)</div></div>")
+                    bpick = gr.CheckboxGroup(choices=[], value=[], label="Bets found (⭐ = clears the bar)")
+                    with gr.Row():
+                        gr.Button("Select all ⭐").click(
+                            lambda: gr.update(value=[k for k in current_choices() if "⭐" in k]), None, bpick)
+                        gr.Button("Clear").click(lambda: gr.update(value=[]), None, bpick)
+                        saveb = gr.Button("💾 Save the ticked bets as MY picks", variant="primary")
+                    saveb_msg = gr.Markdown()
+                    gr.HTML('<div class="se"><div class="section">🎟️ Build my slips</div><div class="sub">'
+                            "Smart (default): 3-pick power slips from the bets you ticked, strongest first, with every "
+                            "pick, player, team and game in one slip only — so one miss costs one slip. A 2-pick slip only "
+                            "when two 60%+ picks are left. Switch to the old 2–6 ladder under Slip style. "
+                            "Pick ☀️ Day or 🌙 Night above first to build that set on its own — saving one never "
+                            "replaces the other. "
+                            "The pre-game check (My picks) re-checks them and rebuilds if something changed.</div></div>")
+                    slip_style_controls()
+                    with gr.Row():
+                        lcap = game_cap_slider()
+                        lbtn = gr.Button("🎟️ Build slips from ticked bets", variant="primary")
+                    lout = gr.HTML()
+                    lbox, ltxt = ladder_save_box()
+                with gr.Accordion("Full text", open=False):
+                    outb_t = gr.Code(language=None, lines=20)
+                gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort, bslot],
+                          [outb, outb_t, bpick, bteams, bhide]).then(
+                    lambda: (gr.update(visible=bool(_LAST.get("best"))), gr.update(visible=bool(_LAST.get("best")))),
+                    None, [bres, bfilt])
+
+                def refilter(how, teams_, hide_, slot_):
+                    if not _LAST.get("best"):
+                        return "", gr.update()
+                    return (render_best(_LAST["best"], how, teams_, bool(hide_), slot_),
+                            gr.update(choices=list(best_choices(how, teams_, bool(hide_), slot_)), value=[]))
+                for comp in (bsort, bteams, bhide, bslot):
+                    comp.change(refilter, [bsort, bteams, bhide, bslot], [outb, bpick])
+                saveb.click(save_best_mine, bpick, saveb_msg)
+                lbtn.click(ladder_from_best, [bpick, lcap], [lout, ltxt, lbox])
+
+            with gr.Tab("🔎 One prop", id="prop"):
+                gr.HTML(_guide(["Choose the sport, start typing the player, pick the stat.",
+                                "Type the line Underdog shows (e.g. 21.5) and press <b>Analyze</b>.",
+                                "Read the verdict, the reasons and the market check. Save it if you play it."],
+                               "College players: open More options and type the school."))
                 with gr.Row():
-                    lcap = game_cap_slider()
-                    lbtn = gr.Button("🎟️ Build slips from ticked bets", variant="primary")
-                lout = gr.HTML()
-                lbox, ltxt = ladder_save_box()
-            with gr.Accordion("Full text", open=False):
-                outb_t = gr.Code(language=None, lines=20)
-            gob.click(run_best, [bsports, bdate, bboard, bprops, bmax, bdeep, bstrict, ball, bsort, bslot],
-                      [outb, outb_t, bpick, bteams, bhide]).then(
-                lambda: (gr.update(visible=bool(_LAST.get("best"))), gr.update(visible=bool(_LAST.get("best")))),
-                None, [bres, bfilt])
+                    sport = gr.Dropdown(sports, value="NBA", label="Sport")
+                    player = gr.Dropdown(choices=[], value=None, label="Player (type to search)",
+                                         allow_custom_value=True, filterable=True)
+                    stat = gr.Dropdown(STATS["NBA"], value="PTS", label="Stat")
+                    line = gr.Number(label="Line", value=None)
+                with gr.Accordion("More options", open=False):
+                    with gr.Row():
+                        school = gr.Textbox(label="School — college only", placeholder="Duke")
+                        opponent = gr.Textbox(label="Opponent (auto if blank)")
+                        where = gr.Dropdown(["Auto", "Home", "Away"], value="Auto", label="Home/Away")
+                        date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-01")
+                    with gr.Row():
+                        outs = gr.Textbox(label="Teammates out (blank = injury report)", placeholder="Name, Name")
+                        backtest = gr.Checkbox(value=True, label="Show backtest")
+                go = gr.Button("🔎 Analyze", variant="primary", size="lg")
+                out = gr.HTML()
+                save1 = gr.Button("💾 Save this pick to My picks")
+                save1_msg = gr.Markdown()
+                with gr.Accordion("Full text", open=False):
+                    out_t = gr.Code(language=None, lines=24)
+                sport.change(stats_for, sport, stat).then(players_for, sport, player)
+                go.click(run_prop, [sport, player, stat, line, school, opponent, where, date, outs, backtest], [out, out_t])
+                save1.click(lambda: log_pick(_LAST["prop"]), None, save1_msg)
 
-            def refilter(how, teams_, hide_, slot_):
-                if not _LAST.get("best"):
-                    return "", gr.update()
-                return (render_best(_LAST["best"], how, teams_, bool(hide_), slot_),
-                        gr.update(choices=list(best_choices(how, teams_, bool(hide_), slot_)), value=[]))
-            for comp in (bsort, bteams, bhide, bslot):
-                comp.change(refilter, [bsort, bteams, bhide, bslot], [outb, bpick])
-            saveb.click(save_best_mine, bpick, saveb_msg)
-            lbtn.click(ladder_from_best, [bpick, lcap], [lout, ltxt, lbox])
-
-        with gr.Tab("🔎 One prop"):
-            gr.HTML(_guide(["Choose the sport, start typing the player, pick the stat.",
-                            "Type the line Underdog shows (e.g. 21.5) and press <b>Analyze</b>.",
-                            "Read the verdict, the reasons and the market check. Save it if you play it."],
-                           "College players: open More options and type the school."))
-            with gr.Row():
-                sport = gr.Dropdown(sports, value="NBA", label="Sport")
-                player = gr.Dropdown(choices=[], value=None, label="Player (type to search)",
-                                     allow_custom_value=True, filterable=True)
-                stat = gr.Dropdown(STATS["NBA"], value="PTS", label="Stat")
-                line = gr.Number(label="Line", value=None)
-            with gr.Accordion("More options", open=False):
+            with gr.Tab("🧩 Entry", id="entry"):
+                gr.HTML(_guide(["Paste the picks you're considering — one per line: <b>sport, player, stat, line</b>.",
+                                "Press <b>Rank picks + best entry</b>: it ranks them and finds the best 2–6 pick combo.",
+                                "Save the entry with your stake so My picks can track profit."],
+                               "College adds <code>team=School</code>; another day adds <code>date=2026-12-06</code>."))
+                slate_box = gr.Textbox(lines=6, label="Picks", value=(
+                    "NBA, Ty Jerome, PTS, 24.5\nNBA, Onyeka Okongwu, REB, 6.5\nNBA, Kevin Durant, PTS, 26.5"))
+                entry_pay = gr.Number(label="Payout Underdog shows for your entry (optional)", value=None)
+                go2 = gr.Button("Rank picks + best entry", variant="primary")
+                out2 = gr.HTML()
                 with gr.Row():
-                    school = gr.Textbox(label="School — college only", placeholder="Duke")
-                    opponent = gr.Textbox(label="Opponent (auto if blank)")
-                    where = gr.Dropdown(["Auto", "Home", "Away"], value="Auto", label="Home/Away")
-                    date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-01")
+                    etype = gr.Dropdown(["power", "flex"], value="power", label="Entry type")
+                    estake = gr.Number(label="Stake $", value=None)
+                    epay = gr.Number(label="Payout x (blank = standard)", value=None)
                 with gr.Row():
-                    outs = gr.Textbox(label="Teammates out (blank = injury report)", placeholder="Name, Name")
-                    backtest = gr.Checkbox(value=True, label="Show backtest")
-            go = gr.Button("🔎 Analyze", variant="primary", size="lg")
-            out = gr.HTML()
-            save1 = gr.Button("💾 Save this pick to My picks")
-            save1_msg = gr.Markdown()
-            with gr.Accordion("Full text", open=False):
-                out_t = gr.Code(language=None, lines=24)
-            sport.change(stats_for, sport, stat).then(players_for, sport, player)
-            go.click(run_prop, [sport, player, stat, line, school, opponent, where, date, outs, backtest], [out, out_t])
-            save1.click(lambda: log_pick(_LAST["prop"]), None, save1_msg)
+                    save2 = gr.Button("💾 Save picks")
+                    save3 = gr.Button("🎟️ Save as Underdog entry", variant="primary")
+                save2_msg = gr.Markdown()
+                with gr.Accordion("🎟️ Build slips from these picks", open=False):
+                    slip_style_controls()
+                    with gr.Row():
+                        ecap = game_cap_slider()
+                        ebtn = gr.Button("🎟️ Build slips (press Rank picks first)")
+                    eout = gr.HTML()
+                    ebox, etxt = ladder_save_box()
+                with gr.Accordion("Full text", open=False):
+                    out2_t = gr.Code(language=None, lines=20)
+                go2.click(run_slate, [slate_box, entry_pay], [out2, out2_t])
+                save2.click(lambda: "\n\n".join(log_pick(l) for l in _LAST["slate"]) or "Rank some picks first.",
+                            None, save2_msg)
+                save3.click(save_entry, [etype, estake, epay], save2_msg)
+                ebtn.click(ladder_from_slate, ecap, [eout, etxt, ebox])
 
-        with gr.Tab("🧩 Entry"):
-            gr.HTML(_guide(["Paste the picks you're considering — one per line: <b>sport, player, stat, line</b>.",
-                            "Press <b>Rank picks + best entry</b>: it ranks them and finds the best 2–6 pick combo.",
-                            "Save the entry with your stake so My picks can track profit."],
-                           "College adds <code>team=School</code>; another day adds <code>date=2026-12-06</code>."))
-            slate_box = gr.Textbox(lines=6, label="Picks", value=(
-                "NBA, Ty Jerome, PTS, 24.5\nNBA, Onyeka Okongwu, REB, 6.5\nNBA, Kevin Durant, PTS, 26.5"))
-            entry_pay = gr.Number(label="Payout Underdog shows for your entry (optional)", value=None)
-            go2 = gr.Button("Rank picks + best entry", variant="primary")
-            out2 = gr.HTML()
-            with gr.Row():
-                etype = gr.Dropdown(["power", "flex"], value="power", label="Entry type")
-                estake = gr.Number(label="Stake $", value=None)
-                epay = gr.Number(label="Payout x (blank = standard)", value=None)
-            with gr.Row():
-                save2 = gr.Button("💾 Save picks")
-                save3 = gr.Button("🎟️ Save as Underdog entry", variant="primary")
-            save2_msg = gr.Markdown()
-            with gr.Accordion("🎟️ Build slips from these picks", open=False):
-                slip_style_controls()
+            with gr.Tab("🏟️ Games", id="games"):
+                gr.HTML(_guide(["Pick a sport and press <b>All games</b> to rank every game by edge.",
+                                "Or type a team and press <b>Break down this game</b> for the full reasoning.",
+                                "★ marks picks that clear the bar. Save the one you play."]))
                 with gr.Row():
-                    ecap = game_cap_slider()
-                    ebtn = gr.Button("🎟️ Build slips (press Rank picks first)")
-                eout = gr.HTML()
-                ebox, etxt = ladder_save_box()
-            with gr.Accordion("Full text", open=False):
-                out2_t = gr.Code(language=None, lines=20)
-            go2.click(run_slate, [slate_box, entry_pay], [out2, out2_t])
-            save2.click(lambda: "\n\n".join(log_pick(l) for l in _LAST["slate"]) or "Rank some picks first.",
-                        None, save2_msg)
-            save3.click(save_entry, [etype, estake, epay], save2_msg)
-            ebtn.click(ladder_from_slate, ecap, [eout, etxt, ebox])
-
-        with gr.Tab("🏟️ Games"):
-            gr.HTML(_guide(["Pick a sport and press <b>All games</b> to rank every game by edge.",
-                            "Or type a team and press <b>Break down this game</b> for the full reasoning.",
-                            "★ marks picks that clear the bar. Save the one you play."]))
-            with gr.Row():
-                gsport = gr.Dropdown(sports, value="NBA", label="Sport")
-                gdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
-                gdeep = gr.Checkbox(value=False, label="Injury impact for every game (slower)")
-            go3 = gr.Button("All games — best edges first", variant="primary")
-            with gr.Row():
-                gteam = gr.Textbox(label="Team", placeholder="PHX or Alabama")
-                gopp = gr.Textbox(label="Opponent (optional)", placeholder="LAC")
-                gbt = gr.Checkbox(value=True, label="Show backtest")
-            go4 = gr.Button("Break down this game")
-            out3 = gr.HTML()
-            save4 = gr.Button("💾 Save this game's best bet")
-            save4_msg = gr.Markdown()
-            with gr.Accordion("Full text", open=False):
-                out3_t = gr.Code(language=None, lines=24)
-            go3.click(run_board, [gsport, gdate, gdeep], [out3, out3_t])
-            go4.click(run_game, [gsport, gteam, gopp, gdate, gbt], [out3, out3_t])
-            save4.click(save_game_bet, None, save4_msg)
-
-        with gr.Tab("🎾 Tennis"):
-            gr.HTML(_guide(["Press <b>Find tennis picks</b> — every ATP/WTA singles match of the day with its win "
-                            "chance, fair odds and the best price at the books and Kalshi.",
-                            "✅ = a bet that pays more than it should (3%+ average return at the best price). "
-                            "Tick the ones you play and save them — they're graded automatically.",
-                            "<b>One match</b> works any day, even in the off-season: type two players."],
-                           tip="First run of the day downloads 9 seasons of results and rates every player "
-                               "(about a minute). After that it's quick."))
-            with gr.Row():
-                ttours = gr.CheckboxGroup(list(TEN_TOURS), value=list(TEN_TOURS), label="Tours")
-                tdate = gr.Textbox(label="Date (blank = today)", placeholder="2027-01-05")
-                tonly = gr.Checkbox(value=False, label="Only show matches with a bet")
-            tgo = gr.Button("🎾 Find tennis picks", variant="primary")
-            tout = gr.HTML()
-            tpick = gr.CheckboxGroup([], label="Bets to save (✅ first)")
-            tsave = gr.Button("💾 Save ticked bets")
-            tsave_msg = gr.Markdown()
-            with gr.Accordion("One match", open=False):
+                    gsport = gr.Dropdown(sports, value="NBA", label="Sport")
+                    gdate = gr.Textbox(label="Date (blank = today)", placeholder="2026-12-01")
+                    gdeep = gr.Checkbox(value=False, label="Injury impact for every game (slower)")
+                go3 = gr.Button("All games — best edges first", variant="primary")
                 with gr.Row():
-                    t1tour = gr.Dropdown(list(TEN_TOURS), value="ATP", label="Tour")
-                    t1a = gr.Textbox(label="Player 1", placeholder="Jannik Sinner")
-                    t1b = gr.Textbox(label="Player 2", placeholder="Carlos Alcaraz")
+                    gteam = gr.Textbox(label="Team", placeholder="PHX or Alabama")
+                    gopp = gr.Textbox(label="Opponent (optional)", placeholder="LAC")
+                    gbt = gr.Checkbox(value=True, label="Show backtest")
+                go4 = gr.Button("Break down this game")
+                out3 = gr.HTML()
+                save4 = gr.Button("💾 Save this game's best bet")
+                save4_msg = gr.Markdown()
+                with gr.Accordion("Full text", open=False):
+                    out3_t = gr.Code(language=None, lines=24)
+                go3.click(run_board, [gsport, gdate, gdeep], [out3, out3_t])
+                go4.click(run_game, [gsport, gteam, gopp, gdate, gbt], [out3, out3_t])
+                save4.click(save_game_bet, None, save4_msg)
+
+            with gr.Tab("🎾 Tennis", id="tennis"):
+                gr.HTML(_guide(["Press <b>Find tennis picks</b> — every ATP/WTA singles match of the day with its win "
+                                "chance, fair odds and the best price at the books and Kalshi.",
+                                "✅ = a bet that pays more than it should (3%+ average return at the best price). "
+                                "Tick the ones you play and save them — they're graded automatically.",
+                                "<b>One match</b> works any day, even in the off-season: type two players."],
+                               tip="First run of the day downloads 9 seasons of results and rates every player "
+                                   "(about a minute). After that it's quick."))
                 with gr.Row():
-                    t1surf = gr.Dropdown(["Auto", "Hard", "Clay", "Grass"], value="Auto", label="Surface")
-                    t1bo = gr.Dropdown(["Auto", "3", "5"], value="Auto", label="Best of")
-                    t1in = gr.Dropdown(["Auto", "Outdoors", "Indoors"], value="Auto", label="Court")
-                    t1city = gr.Textbox(label="City (optional — finds surface, altitude, home crowd)",
-                                        placeholder="Melbourne")
+                    ttours = gr.CheckboxGroup(list(TEN_TOURS), value=list(TEN_TOURS), label="Tours")
+                    tdate = gr.Textbox(label="Date (blank = today)", placeholder="2027-01-05")
+                    tonly = gr.Checkbox(value=False, label="Only show matches with a bet")
+                tgo = gr.Button("🎾 Find tennis picks", variant="primary")
+                tout = gr.HTML()
+                tpick = gr.CheckboxGroup([], label="Bets to save (✅ first)")
+                tsave = gr.Button("💾 Save ticked bets")
+                tsave_msg = gr.Markdown()
+                with gr.Accordion("One match", open=False):
+                    with gr.Row():
+                        t1tour = gr.Dropdown(list(TEN_TOURS), value="ATP", label="Tour")
+                        t1a = gr.Textbox(label="Player 1", placeholder="Jannik Sinner")
+                        t1b = gr.Textbox(label="Player 2", placeholder="Carlos Alcaraz")
+                    with gr.Row():
+                        t1surf = gr.Dropdown(["Auto", "Hard", "Clay", "Grass"], value="Auto", label="Surface")
+                        t1bo = gr.Dropdown(["Auto", "3", "5"], value="Auto", label="Best of")
+                        t1in = gr.Dropdown(["Auto", "Outdoors", "Indoors"], value="Auto", label="Court")
+                        t1city = gr.Textbox(label="City (optional — finds surface, altitude, home crowd)",
+                                            placeholder="Melbourne")
+                    with gr.Row():
+                        t1ga = gr.Number(label="Player 1 games-won line (optional)", value=None)
+                        t1gb = gr.Number(label="Player 2 games-won line (optional)", value=None)
+                        t1tot = gr.Number(label="Total games line (optional)", value=None)
+                    t1go = gr.Button("Predict this match")
+                with gr.Accordion("How it's doing + data check", open=False):
+                    tstat_btn = gr.Button("Show backtest + data check")
+                    tre_btn = gr.Button("Rebuild ratings now (new results)")
+                    tstat = gr.HTML()
+
+                def _ten_progress(progress):
+                    return (lambda f, d="": progress(min(max(float(f), 0.0), 1.0), desc=d)) if progress else None
+
+                def _ten_choices(cards):
+                    ch = {}
+                    for c in cards:
+                        for bt in c["bets"]:
+                            if bt["ok"]:
+                                ch[("✅ " if bt["ok"] else "") + ten_bet_key(c, bt)] = (c, bt)
+                    for c in cards:
+                        for bt in c["bets"]:
+                            k = ten_bet_key(c, bt)
+                            if not bt["ok"] and (bt["market"] == "ML" or bt["ud"]):
+                                ch[k] = (c, bt)
+                    _LAST["tennis_choices"] = ch
+                    return list(ch)
+
+                def run_tennis(tours_, date, only, progress=gr.Progress()):
+                    if not tours_:
+                        return '<div class="se"><div class="banner amber">Pick ATP, WTA or both.</div></div>', gr.update()
+                    try:
+                        bd = ten_board(_blank(date), tours=tuple(tours_), progress=_ten_progress(progress))
+                    except Exception as err:  # noqa: BLE001
+                        log_error("tennis board", err)
+                        return err_html(f"❌ {err}"), gr.update(choices=[], value=[])
+                    _LAST["tennis"] = bd
+                    return ten_render_board(bd, bool(only)), gr.update(choices=_ten_choices(bd["cards"]), value=[])
+
+                def run_tennis_one(tour_, a_, b_, surf, bo_, court, city, ga_, gb_, tot_, date, progress=gr.Progress()):
+                    if not _blank(a_) or not _blank(b_):
+                        return '<div class="se"><div class="banner amber">Type both players.</div></div>', gr.update()
+                    try:
+                        progress(0.05, desc="Loading ratings…")
+                        ten_build(tour_, progress=_ten_progress(progress))
+                        lines = {}
+                        if _num(ga_) > 0:
+                            lines.setdefault(a_.strip(), []).append(float(ga_))
+                        if _num(gb_) > 0:
+                            lines.setdefault(b_.strip(), []).append(float(gb_))
+                        if _num(tot_) > 0:
+                            lines["TOTAL"] = [float(tot_)]
+                        venue = _blank(city) or ""
+                        if venue and venue in TEN_VENUES:
+                            venue = f"{venue}, {TEN_VENUES[venue][0]}"
+                        progress(0.7, desc="Checking prices…")
+                        books = ten_book_odds(tour_)
+                        kal = ten_kalshi(tour_)
+                        c = ten_predict(tour_, a_.strip(), b_.strip(), when=_blank(date), surface=surf,
+                                        bo=None if bo_ == "Auto" else int(bo_),
+                                        indoor=None if court == "Auto" else court == "Indoors", venue=venue,
+                                        books=books, kalshi=kal, lines=lines)
+                        # names typed by hand show as typed
+                        c["a"], c["b"] = a_.strip(), b_.strip()
+                    except Exception as err:  # noqa: BLE001
+                        log_error("tennis match", err)
+                        return err_html(f"❌ {err}"), gr.update()
+                    _LAST["tennis"] = {"date": c["when"], "cards": [c], "errors": []}
+                    return (f'<div class="se">{ten_render_card(c, True)}</div>',
+                            gr.update(choices=_ten_choices([c]), value=[]))
+
+                def save_tennis(chosen):
+                    ch = _LAST.get("tennis_choices") or {}
+                    if not chosen:
+                        return "Tick at least one bet."
+                    return "\n\n".join(ten_save(*ch[k]) for k in chosen if k in ch) or "Nothing to save — run it again."
+
+                def tennis_status(force=False, progress=gr.Progress()):
+                    if force:
+                        for t_ in TEN_TOURS:
+                            try:
+                                ten_build(t_, progress=_ten_progress(progress), force=True)
+                            except Exception as err:  # noqa: BLE001
+                                _ten_note(f"results {t_}", False, str(err))
+                    else:
+                        for t_ in TEN_TOURS:
+                            try:
+                                ten_build(t_, progress=_ten_progress(progress))
+                            except Exception as err:  # noqa: BLE001
+                                _ten_note(f"results {t_}", False, str(err))
+                    return ten_render_status()
+
+                tgo.click(run_tennis, [ttours, tdate, tonly], [tout, tpick])
+                t1go.click(run_tennis_one, [t1tour, t1a, t1b, t1surf, t1bo, t1in, t1city, t1ga, t1gb, t1tot, tdate],
+                           [tout, tpick])
+                tsave.click(save_tennis, tpick, tsave_msg)
+                tstat_btn.click(tennis_status, None, tstat)
+                tre_btn.click(lambda progress=gr.Progress(): tennis_status(True, progress), None, tstat)
+
+            with gr.Tab("📒 My picks", id="picks"):
+                gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news — "
+                                "and rebuilds today's 2–6 pick slips if anything changed.",
+                                "After games: <b>Grade finished picks</b> fills in results automatically.",
+                                "The cards show your record, profit and which kinds of picks actually work."]))
                 with gr.Row():
-                    t1ga = gr.Number(label="Player 1 games-won line (optional)", value=None)
-                    t1gb = gr.Number(label="Player 2 games-won line (optional)", value=None)
-                    t1tot = gr.Number(label="Total games line (optional)", value=None)
-                t1go = gr.Button("Predict this match")
-            with gr.Accordion("How it's doing + data check", open=False):
-                tstat_btn = gr.Button("Show backtest + data check")
-                tre_btn = gr.Button("Rebuild ratings now (new results)")
-                tstat = gr.HTML()
+                    grade_btn = gr.Button("Grade finished picks", variant="primary")
+                    pre_btn = gr.Button("⏱️ Pre-game check (picks + slips)")
+                    refresh_btn = gr.Button("Refresh")
+                pre_out = gr.HTML()
+                pbox, ptxt = ladder_save_box()
+                with gr.Accordion("📥 Add a ticket you already played", open=False):
+                    gr.Markdown("Copy the legs off your Underdog ticket, one per line — any of these work:\n"
+                                "`Ty Jerome Higher 21.5 Points` · `Josh Allen lower 245.5 passing yards` · "
+                                "`NBA, Ty Jerome, PTS, 21.5, over`\n\n"
+                                "It saves each leg as one of YOUR picks (graded automatically after the games) and "
+                                "the ticket as an entry, so your record and the learning include it.")
+                    tk_text = gr.Textbox(lines=6, label="Ticket legs (one per line)",
+                                         placeholder="Ty Jerome Higher 21.5 Points\nJaren Jackson Jr. Lower 6.5 Rebounds")
+                    with gr.Row():
+                        tk_sport = gr.Dropdown(sports, value="NBA", label="Sport (if a line doesn't say)")
+                        tk_date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-02")
+                        tk_type = gr.Radio(["power", "flex", "picks only"], value="power", label="Entry type",
+                                           info="'picks only' = legs from several tickets at once (no stake/profit)")
+                    with gr.Row():
+                        tk_stake = gr.Number(label="Stake $", value=0)
+                        tk_pay = gr.Number(label="Payout multiplier (blank = standard)", value=None)
+                    tk_msg = gr.Markdown()
+                    tk_btn = gr.Button("📥 Save this ticket", variant="primary")
+                dash = gr.HTML()
+                with gr.Accordion("All saved picks", open=False):
+                    table = gr.Dataframe(interactive=False, wrap=True)
+                with gr.Accordion("Fix or remove a pick", open=False):
+                    with gr.Row():
+                        fix_id = gr.Number(label="Pick #", precision=0)
+                        fix_val = gr.Number(label="Actual stat (game picks: picked team's margin, or total)")
+                    with gr.Row():
+                        fix_btn = gr.Button("Set result")
+                        del_btn = gr.Button("Delete pick")
+                    fix_msg = gr.Markdown()
+                with gr.Accordion("Full text report", open=False):
+                    report_t = gr.Code(language=None, lines=24)
+                with gr.Accordion("Backup / restore", open=False):
+                    dl = gr.File(label="Download your pick log")
+                    gr.Button("Make download").click(lambda: tracker_path() if os.path.exists(tracker_path()) else None,
+                                                     None, dl)
+                    up = gr.File(label="Restore a pick log (.csv)", file_types=[".csv"])
+                    up_msg = gr.Markdown()
+                grade_btn.click(do_grade, None, [dash, table, report_t])
+                pre_btn.click(run_pregame, None, [pre_out, ptxt, pbox])
+                refresh_btn.click(tracker_view, None, [dash, table, report_t])
+                fix_btn.click(lambda i, v: set_result(i, v) if i is not None and v is not None else "Enter both.",
+                              [fix_id, fix_val], fix_msg)
+                del_btn.click(lambda i: delete_pick(i) if i is not None else "Enter a pick #.", fix_id, fix_msg)
+                up.upload(restore, up, up_msg)
+                def save_ticket(t, sp_, d, ty, st_, pay, progress=gr.Progress()):
+                    try:
+                        return import_ticket(t, sp_, _blank(d), ty, st_, pay or None,
+                                             progress=lambda f, m_: progress(f, desc=m_))
+                    except Exception as err:  # noqa: BLE001
+                        return f"⚠️ Couldn't save: {str(err)[:200]}"
+                tk_btn.click(lambda: "⏳ Saving — looking up each leg (can take a minute or two the first time)…",
+                             None, tk_msg).then(
+                    save_ticket, [tk_text, tk_sport, tk_date, tk_type, tk_stake, tk_pay], tk_msg).then(
+                    tracker_view, None, [dash, table, report_t])
 
-            def _ten_progress(progress):
-                return (lambda f, d="": progress(min(max(float(f), 0.0), 1.0), desc=d)) if progress else None
-
-            def _ten_choices(cards):
-                ch = {}
-                for c in cards:
-                    for bt in c["bets"]:
-                        if bt["ok"]:
-                            ch[("✅ " if bt["ok"] else "") + ten_bet_key(c, bt)] = (c, bt)
-                for c in cards:
-                    for bt in c["bets"]:
-                        k = ten_bet_key(c, bt)
-                        if not bt["ok"] and (bt["market"] == "ML" or bt["ud"]):
-                            ch[k] = (c, bt)
-                _LAST["tennis_choices"] = ch
-                return list(ch)
-
-            def run_tennis(tours_, date, only, progress=gr.Progress()):
-                if not tours_:
-                    return '<div class="se"><div class="banner amber">Pick ATP, WTA or both.</div></div>', gr.update()
-                try:
-                    bd = ten_board(_blank(date), tours=tuple(tours_), progress=_ten_progress(progress))
-                except Exception as err:  # noqa: BLE001
-                    log_error("tennis board", err)
-                    return err_html(f"❌ {err}"), gr.update(choices=[], value=[])
-                _LAST["tennis"] = bd
-                return ten_render_board(bd, bool(only)), gr.update(choices=_ten_choices(bd["cards"]), value=[])
-
-            def run_tennis_one(tour_, a_, b_, surf, bo_, court, city, ga_, gb_, tot_, date, progress=gr.Progress()):
-                if not _blank(a_) or not _blank(b_):
-                    return '<div class="se"><div class="banner amber">Type both players.</div></div>', gr.update()
-                try:
-                    progress(0.05, desc="Loading ratings…")
-                    ten_build(tour_, progress=_ten_progress(progress))
-                    lines = {}
-                    if ga_ not in (None, "") and ga_ == ga_:
-                        lines.setdefault(a_.strip(), []).append(float(ga_))
-                    if gb_ not in (None, "") and gb_ == gb_:
-                        lines.setdefault(b_.strip(), []).append(float(gb_))
-                    if tot_ not in (None, "") and tot_ == tot_:
-                        lines["TOTAL"] = [float(tot_)]
-                    venue = _blank(city) or ""
-                    if venue and venue in TEN_VENUES:
-                        venue = f"{venue}, {TEN_VENUES[venue][0]}"
-                    progress(0.7, desc="Checking prices…")
-                    books = ten_book_odds(tour_)
-                    kal = ten_kalshi(tour_)
-                    c = ten_predict(tour_, a_.strip(), b_.strip(), when=_blank(date), surface=surf,
-                                    bo=None if bo_ == "Auto" else int(bo_),
-                                    indoor=None if court == "Auto" else court == "Indoors", venue=venue,
-                                    books=books, kalshi=kal, lines=lines)
-                    # names typed by hand show as typed
-                    c["a"], c["b"] = a_.strip(), b_.strip()
-                except Exception as err:  # noqa: BLE001
-                    log_error("tennis match", err)
-                    return err_html(f"❌ {err}"), gr.update()
-                _LAST["tennis"] = {"date": c["when"], "cards": [c], "errors": []}
-                return (f'<div class="se">{ten_render_card(c, True)}</div>',
-                        gr.update(choices=_ten_choices([c]), value=[]))
-
-            def save_tennis(chosen):
-                ch = _LAST.get("tennis_choices") or {}
-                if not chosen:
-                    return "Tick at least one bet."
-                return "\n\n".join(ten_save(*ch[k]) for k in chosen if k in ch) or "Nothing to save — run it again."
-
-            def tennis_status(force=False, progress=gr.Progress()):
-                if force:
-                    for t_ in TEN_TOURS:
-                        try:
-                            ten_build(t_, progress=_ten_progress(progress), force=True)
-                        except Exception as err:  # noqa: BLE001
-                            _ten_note(f"results {t_}", False, str(err))
-                else:
-                    for t_ in TEN_TOURS:
-                        try:
-                            ten_build(t_, progress=_ten_progress(progress))
-                        except Exception as err:  # noqa: BLE001
-                            _ten_note(f"results {t_}", False, str(err))
-                return ten_render_status()
-
-            tgo.click(run_tennis, [ttours, tdate, tonly], [tout, tpick])
-            t1go.click(run_tennis_one, [t1tour, t1a, t1b, t1surf, t1bo, t1in, t1city, t1ga, t1gb, t1tot, tdate],
-                       [tout, tpick])
-            tsave.click(save_tennis, tpick, tsave_msg)
-            tstat_btn.click(tennis_status, None, tstat)
-            tre_btn.click(lambda progress=gr.Progress(): tennis_status(True, progress), None, tstat)
-
-        with gr.Tab("📒 My picks"):
-            gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news — "
-                            "and rebuilds today's 2–6 pick slips if anything changed.",
-                            "After games: <b>Grade finished picks</b> fills in results automatically.",
-                            "The cards show your record, profit and which kinds of picks actually work."]))
-            with gr.Row():
-                grade_btn = gr.Button("Grade finished picks", variant="primary")
-                pre_btn = gr.Button("⏱️ Pre-game check (picks + slips)")
-                refresh_btn = gr.Button("Refresh")
-            pre_out = gr.HTML()
-            pbox, ptxt = ladder_save_box()
-            with gr.Accordion("📥 Add a ticket you already played", open=False):
-                gr.Markdown("Copy the legs off your Underdog ticket, one per line — any of these work:\n"
-                            "`Ty Jerome Higher 21.5 Points` · `Josh Allen lower 245.5 passing yards` · "
-                            "`NBA, Ty Jerome, PTS, 21.5, over`\n\n"
-                            "It saves each leg as one of YOUR picks (graded automatically after the games) and "
-                            "the ticket as an entry, so your record and the learning include it.")
-                tk_text = gr.Textbox(lines=6, label="Ticket legs (one per line)",
-                                     placeholder="Ty Jerome Higher 21.5 Points\nJaren Jackson Jr. Lower 6.5 Rebounds")
+            with gr.Tab("🧪 Backtest", id="backtest"):
+                gr.HTML(_guide(["This also runs by itself once a day — you don't have to press anything.",
+                                "Press <b>Run backtest</b> to see the full season replay for a sport.",
+                                "Above 52.4% on spreads/totals beats the sportsbook's cut."]))
+                gr.Markdown("Replays the season day by day — the game model only knows games before each day — and "
+                            "grades its picks against the **real closing lines** from the sportsbook. Free, no guessing.")
                 with gr.Row():
-                    tk_sport = gr.Dropdown(sports, value="NBA", label="Sport (if a line doesn't say)")
-                    tk_date = gr.Textbox(label="Game date (blank = today)", placeholder="2026-12-02")
-                    tk_type = gr.Radio(["power", "flex", "picks only"], value="power", label="Entry type",
-                                       info="'picks only' = legs from several tickets at once (no stake/profit)")
+                    tsport = gr.Dropdown(sports, value="NBA", label="Sport")
+                    tlast = gr.Checkbox(value=False, label="Include last season (slower the first time)")
+                    tstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky")
+                gobt = gr.Button("Run backtest", variant="primary")
+                outt = gr.HTML()
+                with gr.Accordion("Full text", open=False):
+                    outt_t = gr.Code(language=None, lines=16)
+                gr.Markdown("### Player props vs real Underdog lines")
+                shadow_out = gr.HTML()
+                gobt.click(run_backtest, [tsport, tlast, tstrict], [outt, outt_t])
+
+            with gr.Tab("❓ Help", id="help"):
+                gr.HTML('<div class="se"><div class="section">Everything explained in plain English</div>'
+                        '<div class="sub">Tap a question to open it.</div></div>')
+                for sec, qas in FAQ:
+                    gr.HTML(f'<div class="se"><div class="section">{_e(sec)}</div></div>')
+                    for q_, a_ in qas:
+                        with gr.Accordion(q_, open=False):
+                            gr.Markdown(a_)
+
+            with gr.Tab("⚙️ Settings", id="settings"):
+                gr.Markdown("### ✅ Data check")
+                chk_btn = gr.Button("Check every data source")
+                chk_out = gr.HTML()
+                chk_btn.click(lambda: render_checks(run_checks()), None, chk_out)
+                gr.Markdown("### 🧪 Daily automatic backtest")
+                abt = gr.Checkbox(value=bool(st0.get("auto_backtest", True)),
+                                  label="Once a day, grade yesterday's props, replay past props with today's math, and "
+                                        "replay the season to tune confidence")
+                abt_msg = gr.Markdown(lambda: AUTO_BT["msg"] or "")
                 with gr.Row():
-                    tk_stake = gr.Number(label="Stake $", value=0)
-                    tk_pay = gr.Number(label="Payout multiplier (blank = standard)", value=None)
-                tk_msg = gr.Markdown()
-                tk_btn = gr.Button("📥 Save this ticket", variant="primary")
-            dash = gr.HTML()
-            with gr.Accordion("All saved picks", open=False):
-                table = gr.Dataframe(interactive=False, wrap=True)
-            with gr.Accordion("Fix or remove a pick", open=False):
+                    gr.Button("Run it now").click(lambda: auto_backtest(tuple(get_settings().get("warm_sports")
+                                                                              or ["NBA", "NFL"]), force=True),
+                                                  None, abt_msg)
+                abt.change(_safe(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1]), abt, abt_msg)
+                gr.Markdown("### 🩺 Health check")
+                gr.Markdown("Tests every data source, a real prop and game, saving, the backup and the background "
+                            "jobs — by itself every morning around 9 AM Central. If something's wrong, copy the "
+                            "report and send it to Claude.")
+                hc_sum = gr.Markdown(lambda: (f"Last check {HEALTH['when']}: {HEALTH['summary']}" if HEALTH["when"]
+                                              else "Not run yet today."))
+                hc_text = gr.Textbox(label="Report (tap the copy icon, then paste it to Claude)", lines=10,
+                                     value=lambda: HEALTH["report"], buttons=["copy"]) if "buttons" in inspect.signature(
+                    gr.Textbox.__init__).parameters else gr.Textbox(
+                    label="Report (select all and copy, then paste it to Claude)", lines=10,
+                    value=lambda: HEALTH["report"], show_copy_button=True)
+                hc_file = gr.File(label="Or download it", interactive=False)
+
+                def run_health(progress=gr.Progress()):
+                    progress(0.1, "Checking everything (a minute or two)…")
+                    txt = self_test()
+                    pth = os.path.join(data_dir(), "health_report.txt")
+                    return f"Last check {HEALTH['when']}: {HEALTH['summary']}", txt, (pth if os.path.exists(pth) else None)
+                gr.Button("🩺 Run health check now").click(run_health, None, [hc_sum, hc_text, hc_file])
+                gr.Markdown("### 🔁 Automatic prop scans")
+                ascan = gr.Checkbox(value=bool(st0.get("auto_scan", True)),
+                                    label="Check Underdog's board on my own around 10 AM and 4 PM (Central) so every prop "
+                                          "gets graded and learned from — no sportsbook credits used")
+                ascan_sp = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
+                                            label="Sports to scan automatically")
+                ascan_msg = gr.Markdown()
+                ascan.change(_safe(lambda v: (save_settings(auto_scan=bool(v)), "✅ Saved.")[1]), ascan, ascan_msg)
+                ascan_sp.change(_safe(lambda v: (save_settings(auto_scan_sports=list(v)), "✅ Saved.")[1]),
+                                ascan_sp, ascan_msg)
+                gr.Markdown("### 🎯 Game picks in Best bets")
+                dml = gr.Checkbox(value=bool(st0.get("daily_ml", False)),
+                                  label="Include moneyline picks (off by default — they lost money in real results)")
+                dml_msg = gr.Markdown("Spreads and totals switch off by themselves when the last 30 days of graded "
+                                      "picks for that sport fall under 52.4%, and come back on when they don't.")
+                dml.change(_safe(lambda v: (save_settings(daily_ml=bool(v)), "✅ Saved.")[1]), dml, dml_msg)
+                gr.Markdown("### 🎨 Theme color")
                 with gr.Row():
-                    fix_id = gr.Number(label="Pick #", precision=0)
-                    fix_val = gr.Number(label="Actual stat (game picks: picked team's margin, or total)")
+                    preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
+                                                                          if v == accent), None), label="Preset")
+                    picker = gr.ColorPicker(value=accent, label="Or pick any color")
+                theme_msg = gr.Markdown()
+                preset.change(lambda k: THEME_PRESETS.get(k, accent), preset, picker)
+                picker.change(_safe(save_theme), picker, theme_msg).then(None, picker, None, js=set_accent_js)
+                gr.Markdown("Light/dark follows your phone or browser setting.")
+
+                gr.Markdown("### 💵 Bankroll & limits")
                 with gr.Row():
-                    fix_btn = gr.Button("Set result")
-                    del_btn = gr.Button("Delete pick")
-                fix_msg = gr.Markdown()
-            with gr.Accordion("Full text report", open=False):
-                report_t = gr.Code(language=None, lines=24)
-            with gr.Accordion("Backup / restore", open=False):
-                dl = gr.File(label="Download your pick log")
-                gr.Button("Make download").click(lambda: tracker_path() if os.path.exists(tracker_path()) else None,
-                                                 None, dl)
-                up = gr.File(label="Restore a pick log (.csv)", file_types=[".csv"])
-                up_msg = gr.Markdown()
-            grade_btn.click(do_grade, None, [dash, table, report_t])
-            pre_btn.click(run_pregame, None, [pre_out, ptxt, pbox])
-            refresh_btn.click(tracker_view, None, [dash, table, report_t])
-            fix_btn.click(lambda i, v: set_result(i, v) if i is not None and v is not None else "Enter both.",
-                          [fix_id, fix_val], fix_msg)
-            del_btn.click(lambda i: delete_pick(i) if i is not None else "Enter a pick #.", fix_id, fix_msg)
-            up.upload(restore, up, up_msg)
-            def save_ticket(t, sp_, d, ty, st_, pay, progress=gr.Progress()):
-                try:
-                    return import_ticket(t, sp_, _blank(d), ty, st_, pay or None,
-                                         progress=lambda f, m_: progress(f, desc=m_))
-                except Exception as err:  # noqa: BLE001
-                    return f"⚠️ Couldn't save: {str(err)[:200]}"
-            tk_btn.click(lambda: "⏳ Saving — looking up each leg (can take a minute or two the first time)…",
-                         None, tk_msg).then(
-                save_ticket, [tk_text, tk_sport, tk_date, tk_type, tk_stake, tk_pay], tk_msg).then(
-                tracker_view, None, [dash, table, report_t])
+                    bank = gr.Number(label="Starting bankroll $", value=st0["bankroll"] or None)
+                    maxpct = gr.Number(label="Max % per entry", value=st0["max_stake_pct"])
+                    limit = gr.Number(label="Daily loss limit $ (0 = off)", value=st0["daily_loss_limit"] or None)
+                same = gr.Checkbox(value=bool(st0["allow_same_game"]), label="Allow same-game legs in suggested entries")
+                money_msg = gr.Markdown()
+                gr.Button("Save").click(_safe(save_money), [bank, maxpct, limit, same], money_msg)
+                gr.Markdown("Suggested stakes use a quarter of the Kelly amount, never more than your max %. "
+                            "Your bankroll updates as entries settle.")
 
-        with gr.Tab("🧪 Backtest"):
-            gr.HTML(_guide(["This also runs by itself once a day — you don't have to press anything.",
-                            "Press <b>Run backtest</b> to see the full season replay for a sport.",
-                            "Above 52.4% on spreads/totals beats the sportsbook's cut."]))
-            gr.Markdown("Replays the season day by day — the game model only knows games before each day — and "
-                        "grades its picks against the **real closing lines** from the sportsbook. Free, no guessing.")
-            with gr.Row():
-                tsport = gr.Dropdown(sports, value="NBA", label="Sport")
-                tlast = gr.Checkbox(value=False, label="Include last season (slower the first time)")
-                tstrict = gr.Dropdown(list(STRICTNESS), value="Normal", label="How picky")
-            gobt = gr.Button("Run backtest", variant="primary")
-            outt = gr.HTML()
-            with gr.Accordion("Full text", open=False):
-                outt_t = gr.Code(language=None, lines=16)
-            gr.Markdown("### Player props vs real Underdog lines")
-            shadow_out = gr.HTML()
-            gobt.click(run_backtest, [tsport, tlast, tstrict], [outt, outt_t])
+                gr.Markdown("### Underdog payouts")
+                pay_box = gr.Textbox(label="Power payouts (legs:payout) — update if the app shows different numbers",
+                                     value=payouts_text())
+                pay_msg = gr.Markdown()
+                gr.Button("Save payouts").click(_safe(set_power_payouts), pay_box, pay_msg)
 
-        with gr.Tab("❓ Help"):
-            gr.HTML('<div class="se"><div class="section">Everything explained in plain English</div>'
-                    '<div class="sub">Tap a question to open it.</div></div>')
-            for sec, qas in FAQ:
-                gr.HTML(f'<div class="se"><div class="section">{_e(sec)}</div></div>')
-                for q_, a_ in qas:
-                    with gr.Accordion(q_, open=False):
-                        gr.Markdown(a_)
-
-        with gr.Tab("⚙️ Settings"):
-            gr.Markdown("### ✅ Data check")
-            chk_btn = gr.Button("Check every data source")
-            chk_out = gr.HTML()
-            chk_btn.click(lambda: render_checks(run_checks()), None, chk_out)
-            gr.Markdown("### 🧪 Daily automatic backtest")
-            abt = gr.Checkbox(value=bool(st0.get("auto_backtest", True)),
-                              label="Once a day, grade yesterday's props, replay past props with today's math, and "
-                                    "replay the season to tune confidence")
-            abt_msg = gr.Markdown(lambda: AUTO_BT["msg"] or "")
-            with gr.Row():
-                gr.Button("Run it now").click(lambda: auto_backtest(tuple(get_settings().get("warm_sports")
-                                                                          or ["NBA", "NFL"]), force=True),
-                                              None, abt_msg)
-            abt.change(_safe(lambda v: (save_settings(auto_backtest=bool(v)), "✅ Saved.")[1]), abt, abt_msg)
-            gr.Markdown("### 🩺 Health check")
-            gr.Markdown("Tests every data source, a real prop and game, saving, the backup and the background "
-                        "jobs — by itself every morning around 9 AM Central. If something's wrong, copy the "
-                        "report and send it to Claude.")
-            hc_sum = gr.Markdown(lambda: (f"Last check {HEALTH['when']}: {HEALTH['summary']}" if HEALTH["when"]
-                                          else "Not run yet today."))
-            hc_text = gr.Textbox(label="Report (tap the copy icon, then paste it to Claude)", lines=10,
-                                 value=lambda: HEALTH["report"], buttons=["copy"]) if "buttons" in inspect.signature(
-                gr.Textbox.__init__).parameters else gr.Textbox(
-                label="Report (select all and copy, then paste it to Claude)", lines=10,
-                value=lambda: HEALTH["report"], show_copy_button=True)
-            hc_file = gr.File(label="Or download it", interactive=False)
-
-            def run_health(progress=gr.Progress()):
-                progress(0.1, "Checking everything (a minute or two)…")
-                txt = self_test()
-                pth = os.path.join(data_dir(), "health_report.txt")
-                return f"Last check {HEALTH['when']}: {HEALTH['summary']}", txt, (pth if os.path.exists(pth) else None)
-            gr.Button("🩺 Run health check now").click(run_health, None, [hc_sum, hc_text, hc_file])
-            gr.Markdown("### 🔁 Automatic prop scans")
-            ascan = gr.Checkbox(value=bool(st0.get("auto_scan", True)),
-                                label="Check Underdog's board on my own around 10 AM and 4 PM (Central) so every prop "
-                                      "gets graded and learned from — no sportsbook credits used")
-            ascan_sp = gr.CheckboxGroup(sports, value=st0.get("auto_scan_sports") or ["NBA", "NFL"],
-                                        label="Sports to scan automatically")
-            ascan_msg = gr.Markdown()
-            ascan.change(_safe(lambda v: (save_settings(auto_scan=bool(v)), "✅ Saved.")[1]), ascan, ascan_msg)
-            ascan_sp.change(_safe(lambda v: (save_settings(auto_scan_sports=list(v)), "✅ Saved.")[1]),
-                            ascan_sp, ascan_msg)
-            gr.Markdown("### 🎯 Game picks in Best bets")
-            dml = gr.Checkbox(value=bool(st0.get("daily_ml", False)),
-                              label="Include moneyline picks (off by default — they lost money in real results)")
-            dml_msg = gr.Markdown("Spreads and totals switch off by themselves when the last 30 days of graded "
-                                  "picks for that sport fall under 52.4%, and come back on when they don't.")
-            dml.change(_safe(lambda v: (save_settings(daily_ml=bool(v)), "✅ Saved.")[1]), dml, dml_msg)
-            gr.Markdown("### 🎨 Theme color")
-            with gr.Row():
-                preset = gr.Dropdown(list(THEME_PRESETS), value=next((k for k, v in THEME_PRESETS.items()
-                                                                      if v == accent), None), label="Preset")
-                picker = gr.ColorPicker(value=accent, label="Or pick any color")
-            theme_msg = gr.Markdown()
-            preset.change(lambda k: THEME_PRESETS.get(k, accent), preset, picker)
-            picker.change(_safe(save_theme), picker, theme_msg).then(None, picker, None, js=set_accent_js)
-            gr.Markdown("Light/dark follows your phone or browser setting.")
-
-            gr.Markdown("### 💵 Bankroll & limits")
-            with gr.Row():
-                bank = gr.Number(label="Starting bankroll $", value=st0["bankroll"] or None)
-                maxpct = gr.Number(label="Max % per entry", value=st0["max_stake_pct"])
-                limit = gr.Number(label="Daily loss limit $ (0 = off)", value=st0["daily_loss_limit"] or None)
-            same = gr.Checkbox(value=bool(st0["allow_same_game"]), label="Allow same-game legs in suggested entries")
-            money_msg = gr.Markdown()
-            gr.Button("Save").click(_safe(save_money), [bank, maxpct, limit, same], money_msg)
-            gr.Markdown("Suggested stakes use a quarter of the Kelly amount, never more than your max %. "
-                        "Your bankroll updates as entries settle.")
-
-            gr.Markdown("### Underdog payouts")
-            pay_box = gr.Textbox(label="Power payouts (legs:payout) — update if the app shows different numbers",
-                                 value=payouts_text())
-            pay_msg = gr.Markdown()
-            gr.Button("Save payouts").click(_safe(set_power_payouts), pay_box, pay_msg)
-
-            gr.Markdown("### 📈 Sportsbook odds (The Odds API)")
-            gr.Markdown("Compares every strong prop and every game against ~10 real sportsbooks (vig removed). "
-                        "**Free key:** the-odds-api.com → Get API key → free plan (500 credits a month). "
-                        "Game lines cost 3 credits per sport (kept 6 h); a prop costs 1 credit per stat per game, "
-                        "so Best bets only buys odds for its strongest picks, up to your limit below. "
-                        "About 10 per run ≈ one run a day all month.")
-            with gr.Row():
-                okey = gr.Textbox(label="Odds API key", type="password")
-                oper = gr.Number(label="Max credits per Best bets run",
-                                 value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
-            odds_msg = gr.Markdown(market_status)      # re-checked every time the page opens
-            gr.Button("Save odds settings").click(_safe(save_odds), [okey, oper], odds_msg)
-            gr.Markdown("**Sharp books:** Pinnacle, Circa, BetOnline, Novig and ProphetX count extra in every "
-                        "consensus (⚡ on the cards). **Backfill** buys the books' odds from just before each game for "
-                        "props the app already graded without them, so it can learn how much to trust the books vs "
-                        "the model. Paid plans only · about 1 credit per game day + 10 per stat per game · stops at "
-                        "the budget and always keeps 500 credits in reserve. A one-time catch-up — new props save "
-                        "their odds automatically.")
-            with gr.Row():
-                hbud = gr.Number(label="Backfill budget (credits)", value=HIST_BUDGET)
-                hbtn = gr.Button("⏪ Backfill sharp odds for graded props")
-            hist_msg = gr.Markdown(lambda: blend_status())
-            hbtn.click(_safe(lambda b, progress=gr.Progress(): backfill_sharp_odds(
-                b, progress=lambda f, d: progress(f, desc=d))), hbud, hist_msg)
-
-            gr.Markdown("### College football key")
-            key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
-            key_msg = gr.Markdown(lambda: key_status("CFBD_API_KEY", "cfbd_key", "College football key"))
-            gr.Button("Save key").click(_safe(lambda k: save_key(k) + "\n\n"
-                                              + key_status("CFBD_API_KEY", "cfbd_key", "College football key")),
-                                        key, key_msg)
-
-            if _sync_cfg():
-                gr.Markdown("### ☁️ Online backup (Hugging Face)")
-                sync_msg = gr.Markdown(f"Saving to **{_dataset_name()}** automatically.")
+                gr.Markdown("### 📈 Sportsbook odds (The Odds API)")
+                gr.Markdown("Compares every strong prop and every game against ~10 real sportsbooks (vig removed). "
+                            "**Free key:** the-odds-api.com → Get API key → free plan (500 credits a month). "
+                            "Game lines cost 3 credits per sport (kept 6 h); a prop costs 1 credit per stat per game, "
+                            "so Best bets only buys odds for its strongest picks, up to your limit below. "
+                            "About 10 per run ≈ one run a day all month.")
                 with gr.Row():
-                    gr.Button("Save now").click(_safe(push_data), None, sync_msg)
-                    gr.Button("Reload saved data").click(_safe(pull_data), None, sync_msg)
-                    gr.Button("Test my token").click(_safe(check_hf_token), None, sync_msg)
-            gr.Markdown("### 🔄 Updates")
-            upd_msg = gr.Markdown(f"You're on version **{VERSION}**. Updates come from GitHub "
-                                  f"(`{UPDATE_REPO}`) and never touch your picks or settings.")
-            with gr.Row():
-                gr.Button("Check for updates").click(lambda: check_for_update()[1], None, upd_msg)
-                gr.Button("Install update", variant="primary").click(install_update, None, upd_msg)
-            gr.Markdown("### Storage")
-            store_box = gr.Code(label="Where your data lives", language=None, lines=8)
-            with gr.Row():
-                gr.Button("Refresh").click(storage_report, None, store_box)
-                gr.Button("Clear today's downloads").click(lambda: clear_cache() + "\n\n" + storage_report(),
-                                                           None, store_box)
-            zip_file = gr.File(label="Backup (picks, entries, settings)")
-            gr.Button("Make backup zip").click(backup_zip, None, zip_file)
-            gr.Markdown("**Stats by sport:**\n\n" + "\n\n".join(f"**{k}:** {', '.join(v)}" for k, v in STATS.items()))
+                    okey = gr.Textbox(label="Odds API key", type="password")
+                    oper = gr.Number(label="Max credits per Best bets run",
+                                     value=int(st0.get("odds_credits_per_run") or ODDS_CREDITS_PER_RUN))
+                odds_msg = gr.Markdown(market_status)      # re-checked every time the page opens
+                gr.Button("Save odds settings").click(_safe(save_odds), [okey, oper], odds_msg)
+                gr.Markdown("**Sharp books:** Pinnacle, Circa, BetOnline, Novig and ProphetX count extra in every "
+                            "consensus (⚡ on the cards). **Backfill** buys the books' odds from just before each game for "
+                            "props the app already graded without them, so it can learn how much to trust the books vs "
+                            "the model. Paid plans only · about 1 credit per game day + 10 per stat per game · stops at "
+                            "the budget and always keeps 500 credits in reserve. A one-time catch-up — new props save "
+                            "their odds automatically.")
+                with gr.Row():
+                    hbud = gr.Number(label="Backfill budget (credits)", value=HIST_BUDGET)
+                    hbtn = gr.Button("⏪ Backfill sharp odds for graded props")
+                hist_msg = gr.Markdown(lambda: blend_status())
+                hbtn.click(_safe(lambda b, progress=gr.Progress(): backfill_sharp_odds(
+                    b, progress=lambda f, d: progress(f, desc=d))), hbud, hist_msg)
+
+                gr.Markdown("### College football key")
+                key = gr.Textbox(label="Free key from collegefootballdata.com/key", type="password")
+                key_msg = gr.Markdown(lambda: key_status("CFBD_API_KEY", "cfbd_key", "College football key"))
+                gr.Button("Save key").click(_safe(lambda k: save_key(k) + "\n\n"
+                                                  + key_status("CFBD_API_KEY", "cfbd_key", "College football key")),
+                                            key, key_msg)
+
+                if _sync_cfg():
+                    gr.Markdown("### ☁️ Online backup (Hugging Face)")
+                    sync_msg = gr.Markdown(f"Saving to **{_dataset_name()}** automatically.")
+                    with gr.Row():
+                        gr.Button("Save now").click(_safe(push_data), None, sync_msg)
+                        gr.Button("Reload saved data").click(_safe(pull_data), None, sync_msg)
+                        gr.Button("Test my token").click(_safe(check_hf_token), None, sync_msg)
+                gr.Markdown("### 🔄 Updates")
+                upd_msg = gr.Markdown(f"You're on version **{VERSION}**. Updates come from GitHub "
+                                      f"(`{UPDATE_REPO}`) and never touch your picks or settings.")
+                with gr.Row():
+                    gr.Button("Check for updates").click(lambda: check_for_update()[1], None, upd_msg)
+                    gr.Button("Install update", variant="primary").click(install_update, None, upd_msg)
+                gr.Markdown("### Storage")
+                store_box = gr.Code(label="Where your data lives", language=None, lines=8)
+                with gr.Row():
+                    gr.Button("Refresh").click(storage_report, None, store_box)
+                    gr.Button("Clear today's downloads").click(lambda: clear_cache() + "\n\n" + storage_report(),
+                                                               None, store_box)
+                zip_file = gr.File(label="Backup (picks, entries, settings)")
+                gr.Button("Make backup zip").click(backup_zip, None, zip_file)
+                gr.Markdown("**Stats by sport:**\n\n" + "\n\n".join(f"**{k}:** {', '.join(v)}" for k, v in STATS.items()))
+            with gr.Tab("☰ More", id="more"):
+                gr.HTML('<div class="se"><div class="pg-title">More</div>'
+                        '<div class="sub">Everything else Pythia does.</div></div>')
+                more_btns = []
+                for tid_, lbl_ in (("prop", "🔎  One prop — check any player prop"),
+                                   ("entry", "🧩  Entry — rank your picks into the best entry"),
+                                   ("games", "🏟️  Games — spreads, totals and moneylines"),
+                                   ("backtest", "🧪  Backtest — how the model has really done"),
+                                   ("help", "❓  Help — everything explained"),
+                                   ("settings", "⚙️  Settings — keys, bankroll, theme, data check")):
+                    more_btns.append((tid_, gr.Button(lbl_, elem_classes=["menu-item"])))
+
+        # bottom navigation bar (the tab strip above is hidden — this is how you move around)
+        with gr.Row(elem_id="pnav"):
+            nav_btns = [(tid_, gr.Button(lbl_, elem_id=f"nav-{tid_}", elem_classes=["navb"]))
+                        for tid_, lbl_ in (("slips", "⚡"), ("best", "⭐"), ("tennis", "🎾"), ("picks", "📒"),
+                                           ("more", "☰"))]
+        for tid_, b_ in nav_btns + more_btns:
+            nav_to = "more" if (tid_, b_) in more_btns else tid_
+            b_.click(lambda t=tid_: gr.Tabs(selected=t), None, main_tabs, queue=False,
+                     js=f"() => {{ window.pyNav && window.pyNav('{nav_to}', '{tid_}'); }}")
 
         demo.load(tracker_view, None, [dash, table, report_t])
         demo.load(lambda: '<div class="se">' + _shadow_html() + "</div>", None, shadow_out)
