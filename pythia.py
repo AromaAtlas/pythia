@@ -1,6 +1,6 @@
 """
-PYTHIA — free prop + game-pick analyzer for NBA, NFL, CFB and CBB
-=================================================================
+PYTHIA — free prop + game-pick analyzer for NBA, NFL, CFB, CBB and tennis (ATP + WTA)
+=====================================================================================
 
 WHAT IT DOES   (run it and use the app — cards and charts, works on a phone)
   ⭐ Best bets     today's recommended game picks + props, reasons for each,
@@ -12,6 +12,9 @@ WHAT IT DOES   (run it and use the app — cards and charts, works on a phone)
                    out (one bad game can't sink the night), repeats avoided and flagged;
                    the pre-game check re-checks them and rebuilds if something changed
   Game picks       every game ranked, or one game in full detail
+  🎾 Tennis        every ATP/WTA singles match of the day: win chance, fair odds, the best
+                   price at ~10 books + Kalshi, total games / game spread / set scores, Underdog
+                   games-won lines, and every factor (see WHAT GOES INTO A TENNIS PICK)
   My picks         record, hit rate, profit/ROI, bankroll chart, success by
                    sport/stat/side/confidence, WHICH FACTORS ACTUALLY WORK,
                    beat-the-closing-line rate, and a pre-game re-check button
@@ -69,6 +72,22 @@ WHAT GOES INTO A PLAYER PROJECTION   (re-tested on real games Dec 2026 — see A
   * 10,000 simulated games -> chance of OVER / UNDER
   * Shrunk toward 50% (CALIBRATION) because models are overconfident
   * Checked against Underdog's break-even, then backtested on his last 25 games
+
+WHAT GOES INTO A TENNIS PICK   (ATP + WTA singles; weights re-learned on every build)
+  * Rating per player, overall and per surface (hard / clay / grass), from every tour-level
+    match of the last 9 seasons; bigger wins move it more; a new player starts from his
+    ranking points. Indoor record beyond the rating counts separately.
+  * Ranking points, best of 5 vs 3 (the better player's edge grows), small 250-level events
+    (more upsets), the week before a Slam (favorites coast / pull out)
+  * Fatigue: games played the last 3 days and 4–14 days ago (qualifying included, from ESPN)
+  * Rust: weeks since his last match; injury: retired or withdrew recently and hasn't finished
+    a match since; jet lag: changed continents in the last 10 days; recent form vs expectation;
+    head-to-head beyond what ratings expect; home crowd (small fixed estimate)
+  * Altitude, indoor/outdoor, surface and each player's tiebreak habit (big servers) drive
+    total games; 20,000 simulated matches give sets, set scores, games won and game spreads
+  * Market: the books' (incl. Pinnacle) no-vig price and Kalshi. The final chance blends
+    model and market by weights learned against real closing odds; a bet needs a 3%+ average
+    return at the best price on offer.
 
 WHAT GOES INTO A TEAM PICK
   * Offense + defense rating for every team, fit on all results this season and
@@ -138,7 +157,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.12.2"     # bumped with every update
+VERSION = "2026.12.13.1"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -5579,6 +5598,8 @@ def _final_score(sport, game_id, game_date):
 
 
 def _grade_team(r):
+    if str(r["sport"]) in TEN_TOURS:
+        return ten_grade(r)
     g = _final_score(r["sport"], r["game_id"], r["game_date"])
     if g is None:
         return None, None
@@ -5599,6 +5620,8 @@ def closing_value(r):
     """(closing line, CLV). Positive CLV = you got a better number than the market
     settled on — the best early sign of a real edge."""
     line = _num(r["line"])
+    if r["kind"] == "team" and str(r["sport"]) in TEN_TOURS:
+        return np.nan, np.nan
     if r["kind"] == "team":
         L = historical_lines(r["sport"], r["game_id"])
         if not L:
@@ -7191,7 +7214,7 @@ def pregame_check(date=None):
     when = _day(date)
     df = load_picks()
     pend = df[(df["result"].astype(str).str.strip() == "") & (df["game_date"] == str(when.date()))
-              & (df["source"] == "me")]
+              & (df["source"] == "me") & ~df["sport"].isin(TEN_TOURS)]
     if pend.empty:
         print(f"No saved picks pending for {when.date()}.")
         return []
@@ -7412,6 +7435,21 @@ def run_checks():
             raise RuntimeError("Off — only needed when hosted on Hugging Face")
         return f"{_dataset_name()} — {_SYNC['status']}" + (f", last saved {_SYNC['last']}" if _SYNC["last"] else "")
     chk("Online backup", sync, optional=True)
+
+    def ten_res():
+        y = today.year
+        try:
+            raw = _xlsx_rows(_ten_fetch(f"http://www.tennis-data.co.uk/{y}/{y}.xlsx", ttl_hours=12))
+        except FileNotFoundError:
+            y -= 1
+            raw = _xlsx_rows(_ten_fetch(f"http://www.tennis-data.co.uk/{y}/{y}.xlsx", ttl_hours=12))
+        m = _ten_norm_td(raw, "ATP")
+        return f"{len(m):,} ATP matches in {y}, newest {m['date'].max().date()}"
+    chk("Tennis results (tennis-data.co.uk)", ten_res, optional=True)
+    chk("Tennis schedule (ESPN)", lambda: f"{len(ten_espn_day('ATP', today)) + len(ten_espn_day('WTA', today))} "
+                                          "singles matches today (0 is normal in the off-season)", optional=True)
+    chk("Tennis prices (Kalshi, free)", lambda: f"{len(ten_kalshi('ATP')) + len(ten_kalshi('WTA'))} open matches",
+        optional=True)
     for name, lvl, msg, secs in checks:
         print(f"{ {'ok': '✅', 'warn': '⚠️', 'fail': '❌'}[lvl]} {name:32s} {msg}  ({secs:.1f}s)")
     return checks
@@ -9678,6 +9716,1599 @@ def best_bets(sports=("NBA",), date=None, props_text="", use_board=True, max_pro
     return _LAST["best"]
 
 
+# ====================================================================== TENNIS =====
+# Who wins a tennis match (ATP + WTA), plus total games / set score from the same model.
+# Everything below runs on free data:
+#   * tennis-data.co.uk — every tour-level result since 2000 with surface, indoor/outdoor, round,
+#     best-of, set scores, retirements and closing odds (Pinnacle + market average). Updated weekly.
+#   * ESPN tennis scoreboard — today's matches, the last few days' results (incl. qualifying),
+#     players' countries and the venue.
+#   * The Odds API (your key) — match winner / game spread / total games from US + EU books, for the
+#     Slams and the 1000/500 events it carries.
+#   * Kalshi — free public match-winner markets for most ATP/WTA matches (no key).
+import math as _m
+
+TEN_TOURS = ("ATP", "WTA")
+TEN_SURFACES = ("Hard", "Clay", "Grass")
+
+# venue → (country, altitude in metres). Altitude makes the ball fly: more aces/holds, shorter points.
+TEN_VENUES = {
+    "'s-Hertogenbosch": ("Netherlands", 0), "Abu Dhabi": ("United Arab Emirates", 0), "Acapulco": ("Mexico", 0),
+    "Adelaide": ("Australia", 50), "Almaty": ("Kazakhstan", 800), "Antalya": ("Turkey", 0), "Antwerp": ("Belgium", 0),
+    "Astana": ("Kazakhstan", 347), "Atlanta": ("United States", 320), "Auckland": ("New Zealand", 0),
+    "Austin": ("United States", 150), "Bad Homburg": ("Germany", 190), "Banja Luka": ("Bosnia", 160),
+    "Barcelona": ("Spain", 50), "Basel": ("Switzerland", 260), "Bastad": ("Sweden", 0), "Beijing": ("China", 50),
+    "Belgrade": ("Serbia", 120), "Berlin": ("Germany", 35), "Birmingham": ("United Kingdom", 140),
+    "Bogota": ("Colombia", 2640), "Brisbane": ("Australia", 30), "Bucharest": ("Romania", 70),
+    "Budapest": ("Hungary", 100), "Buenos Aires": ("Argentina", 25), "Cagliari": ("Italy", 0),
+    "Cancun": ("Mexico", 0), "Charleston": ("United States", 0), "Chengdu": ("China", 500),
+    "Chennai": ("India", 0), "Chicago": ("United States", 180), "Cincinnati": ("United States", 250),
+    "Cleveland": ("United States", 200), "Cluj-Napoca": ("Romania", 360), "Cordoba": ("Argentina", 390),
+    "Courmayeur": ("Italy", 1224), "Dallas": ("United States", 130), "Delray Beach": ("United States", 0),
+    "Doha": ("Qatar", 0), "Dubai": ("United Arab Emirates", 0), "Eastbourne": ("United Kingdom", 0),
+    "Estoril": ("Portugal", 0), "Florence": ("Italy", 50), "Fort Worth": ("United States", 200),
+    "Gdynia": ("Poland", 0), "Geneva": ("Switzerland", 375), "Gijon": ("Spain", 0), "Granby": ("Canada", 100),
+    "Gstaad": ("Switzerland", 1050), "Guadalajara": ("Mexico", 1566), "Guangzhou": ("China", 20),
+    "Halle": ("Germany", 100), "Hamburg": ("Germany", 10), "Hangzhou": ("China", 10), "Hobart": ("Australia", 0),
+    "Hong Kong": ("Hong Kong", 0), "Houston": ("United States", 15), "Hua Hin": ("Thailand", 0),
+    "Indian Wells": ("United States", 40), "Istanbul": ("Turkey", 40), "Jiujiang": ("China", 30),
+    "Kitzbuhel": ("Austria", 760), "Lausanne": ("Switzerland", 400), "Linz": ("Austria", 270),
+    "London": ("United Kingdom", 20), "Los Cabos": ("Mexico", 0), "Luxembourg": ("Luxembourg", 300),
+    "Lyon": ("France", 170), "Madrid": ("Spain", 657), "Mallorca": ("Spain", 0), "Marbella": ("Spain", 0),
+    "Marrakech": ("Morocco", 470), "Marseille": ("France", 0), "Melbourne": ("Australia", 30),
+    "Merida": ("Mexico", 10), "Metz": ("France", 180), "Miami": ("United States", 0), "Monastir": ("Tunisia", 0),
+    "Monte Carlo": ("Monaco", 0), "Monterrey": ("Mexico", 540), "Montpellier": ("France", 30),
+    "Montreal": ("Canada", 40), "Moscow": ("Russia", 150), "Munich": ("Germany", 520), "Nanchang": ("China", 30),
+    "Napoli": ("Italy", 0), "New York": ("United States", 10), "Newport": ("United States", 0),
+    "Ningbo": ("China", 0), "Nottingham": ("United Kingdom", 50), "Nur-Sultan": ("Kazakhstan", 347),
+    "Osaka": ("Japan", 0), "Ostrava": ("Czech Republic", 220), "Palermo": ("Italy", 0), "Paris": ("France", 35),
+    "Parma": ("Italy", 50), "Portoroz": ("Slovenia", 0), "Prague": ("Czech Republic", 200), "Pune": ("India", 560),
+    "Queens Club": ("United Kingdom", 10), "Quito": ("Ecuador", 2850), "Rabat": ("Morocco", 50),
+    "Rio de Janeiro": ("Brazil", 0), "Riyadh": ("Saudi Arabia", 610), "Rome": ("Italy", 20),
+    "Rosmalen": ("Netherlands", 0), "Rotterdam": ("Netherlands", 0), "San Diego": ("United States", 0),
+    "San Jose": ("United States", 25), "Santiago": ("Chile", 570), "Sao Paulo": ("Brazil", 760),
+    "Seoul": ("South Korea", 40), "Shanghai": ("China", 5), "Shenzhen": ("China", 0), "Singapore": ("Singapore", 0),
+    "Sofia": ("Bulgaria", 550), "St. Petersburg": ("Russia", 0), "Stockholm": ("Sweden", 0),
+    "Strasbourg": ("France", 140), "Stuttgart": ("Germany", 250), "Sydney": ("Australia", 0),
+    "Tallinn": ("Estonia", 0), "Tel Aviv": ("Israel", 0), "Tenerife": ("Spain", 0), "Tokyo": ("Japan", 40),
+    "Toronto": ("Canada", 80), "Turin": ("Italy", 240), "Umag": ("Croatia", 0), "Vienna": ("Austria", 190),
+    "Warsaw": ("Poland", 100), "Washington": ("United States", 20), "Winston-Salem": ("United States", 280),
+    "Wuhan": ("China", 30), "Zhengzhou": ("China", 100), "Zhuhai": ("China", 0), "Mexico City": ("Mexico", 2240),
+    "Guayaquil": ("Ecuador", 0), "Lima": ("Peru", 150), "Montevideo": ("Uruguay", 40), "Kyiv": ("Ukraine", 170),
+    "Athens": ("Greece", 70), "Hertogenbosch": ("Netherlands", 0), "Bad Gastein": ("Austria", 1000),
+    "Iasi": ("Romania", 60), "Rouen": ("France", 30), "Prostejov": ("Czech Republic", 225),
+}
+
+_REGION = {
+    "Europe": "United Kingdom Netherlands Belgium Germany Spain Switzerland Sweden Serbia Romania Hungary Italy "
+              "Croatia Austria Luxembourg France Monaco Russia Czech Republic Slovenia Poland Bulgaria Estonia "
+              "Portugal Bosnia Turkey Ukraine Greece Norway Denmark Finland Ireland Slovakia Latvia Lithuania "
+              "Georgia Belarus Moldova Montenegro North Macedonia Albania Cyprus Iceland Israel Kazakhstan Armenia",
+    "NAmerica": "United States USA Canada Mexico Puerto Rico",
+    "SAmerica": "Argentina Brazil Chile Colombia Ecuador Peru Uruguay Paraguay Bolivia Venezuela",
+    "Asia": "China Japan South Korea Korea India Thailand Singapore Hong Kong Chinese Taipei Taiwan Indonesia "
+            "Malaysia Philippines Vietnam Uzbekistan",
+    "Oceania": "Australia New Zealand",
+    "MidEast": "United Arab Emirates Qatar Saudi Arabia Bahrain Egypt Tunisia Morocco South Africa Oman Kuwait Jordan",
+}
+_COUNTRY_REGION = {}
+for _r, _cs in _REGION.items():
+    for _c in _cs.replace("United Kingdom", "United_Kingdom").replace("United States", "United_States").replace(
+            "United Arab Emirates", "United_Arab_Emirates").replace("Czech Republic", "Czech_Republic").replace(
+            "South Korea", "South_Korea").replace("Hong Kong", "Hong_Kong").replace("New Zealand", "New_Zealand").replace(
+            "Puerto Rico", "Puerto_Rico").replace("Saudi Arabia", "Saudi_Arabia").replace("South Africa", "South_Africa").replace(
+            "Chinese Taipei", "Chinese_Taipei").replace("North Macedonia", "North_Macedonia").split():
+        _COUNTRY_REGION[_c.replace("_", " ").lower()] = _r
+_COUNTRY_ALIAS = {"great britain": "united kingdom", "gbr": "united kingdom", "england": "united kingdom",
+                  "usa": "united states", "czechia": "czech republic", "korea, republic of": "south korea",
+                  "republic of korea": "south korea", "türkiye": "turkey", "turkiye": "turkey",
+                  "bosnia and herzegovina": "bosnia", "uae": "united arab emirates"}
+
+
+def ten_country(c):
+    c = str(c or "").strip().lower()
+    return _COUNTRY_ALIAS.get(c, c)
+
+
+def ten_region(country):
+    return _COUNTRY_REGION.get(ten_country(country), "")
+
+
+# Calendar: the 4 Slams start roughly on these dates (month, day). The week or two BEFORE one,
+# top players often treat small events as warm-ups (and pull out or coast) — measured below.
+TEN_SLAM_STARTS = ((1, 12), (5, 24), (6, 29), (8, 30))
+
+
+def ten_pre_slam(d):
+    d = pd.Timestamp(d)
+    for mo, dy in TEN_SLAM_STARTS:
+        s = pd.Timestamp(year=d.year, month=mo, day=dy)
+        if 0 < (s - d).days <= 13:
+            return 1.0
+    return 0.0
+
+
+TEN_LOW_LEVELS = {"ATP250", "WTA250", "WTA125", "International", "WTA251", "Challenger"}
+TEN_BIG_LEVELS = {"Grand Slam", "Masters 1000", "Masters Cup", "WTA1000", "Tour Championships", "Masters"}
+TEN_ROUND_ORDER = {"1st Round": 1, "2nd Round": 2, "3rd Round": 3, "4th Round": 4, "Quarterfinals": 5,
+                   "Semifinals": 6, "The Final": 7, "Round Robin": 3}
+
+
+def ten_level_group(level):
+    lv = str(level or "")
+    if lv in TEN_BIG_LEVELS or "1000" in lv or "Slam" in lv:
+        return "big"
+    if lv in TEN_LOW_LEVELS or "250" in lv or "125" in lv:
+        return "low"
+    return "mid"
+
+
+# --------------------------------------------------------------- the rating engine
+class TennisModel:
+    """Elo per player (overall + per surface + indoor) with everything a match leaves behind:
+    games played lately (fatigue), last match date (rust), retirements (injury), recent form vs
+    expectation, travel between continents, head-to-head, and how often his sets go to tiebreaks
+    (serve dominance → total games)."""
+
+    def __init__(self, P=None):
+        self.P = dict(TEN_PARAMS) | (P or {})
+        self.pl = {}
+        self.h2h = {}
+        self.n_matches = 0
+        self.last_date = None
+
+    def _get(self, name):
+        p = self.pl.get(name)
+        if p is None:
+            p = {"elo": 1500.0, "n": 0, "se": {}, "sn": {}, "ind": 0.0, "indn": 0, "last": None,
+                 "recent": [], "form": 0.0, "ret": None, "region": "", "tb": 0, "sets": 0, "gps": 0.0,
+                 "gw": 0, "gt": 0, "wins": 0, "lvl": {}, "first": None, "pts": np.nan, "rank": np.nan}
+            self.pl[name] = p
+        return p
+
+    def known(self, name):
+        p = self.pl.get(name)
+        return p is not None and p["n"] > 0
+
+    def _k(self, n):
+        P = self.P
+        return P["k_num"] / (n + P["k_off"]) ** P["k_exp"]
+
+    def rating(self, name, surface):
+        p = self._get(name)
+        se = p["se"].get(surface, p["elo"])
+        sn = p["sn"].get(surface, 0)
+        w = self.P["surf_w"] * sn / (sn + self.P["surf_n"])
+        return (1 - w) * p["elo"] + w * se
+
+    def features(self, a, b, when, surface, indoor, bo, level, region, venue_alt=0.0):
+        """Feature vector for A beating B (A's side) + a dict of human-readable parts."""
+        P = self.P
+        pa, pb = self._get(a), self._get(b)
+        when = pd.Timestamp(when)
+        ra, rb = self.rating(a, surface), self.rating(b, surface)
+        x = (ra - rb) * _m.log(10) / 400
+        bo5 = 1.0 if int(bo or 3) == 5 else 0.0
+        lg = ten_level_group(level)
+
+        def games_since(p, lo, hi):
+            g = 0
+            for d, gm, _st, _rg in p["recent"]:
+                age = (when - d).days
+                if lo <= age <= hi:
+                    g += gm
+            return g
+
+        def rust(p):
+            if p["last"] is None:
+                return 0.0
+            days = (when - p["last"]).days
+            return float(np.clip((days - 21) / 60, 0, 2.0)) if days > 21 else 0.0
+
+        def hurt(p):
+            if p["ret"] is None:
+                return 0.0
+            days = (when - p["ret"]).days
+            # retired / pulled out recently, and hasn't finished a match since
+            if 0 <= days <= 60 and (p["last"] is None or p["last"] <= p["ret"]):
+                return 1.0
+            return 0.5 if 0 <= days <= 30 else 0.0
+
+        def travel(p):
+            if not region or not p["region"] or p["last"] is None:
+                return 0.0
+            days = (when - p["last"]).days
+            return 1.0 if p["region"] != region and days <= 10 else 0.0
+
+        def ind_skill(p):
+            return p["ind"] * p["indn"] / (p["indn"] + P["ind_n"])
+
+        h = self.h2h.get((a, b), (0.0, 0))
+        h2h = h[0] / (h[1] + P["h2h_n"])
+        f = {
+            "x": x,
+            "x_bo5": x * bo5,
+            "x_low": x * (1.0 if lg == "low" else 0.0),
+            "x_preslam": x * ten_pre_slam(when) * (0.0 if lg == "big" else 1.0),
+            "fat3": (games_since(pa, 0, 3) - games_since(pb, 0, 3)) / 10.0,
+            "fat14": (games_since(pa, 4, 14) - games_since(pb, 4, 14)) / 30.0,
+            "rust": rust(pa) - rust(pb),
+            "hurt": hurt(pa) - hurt(pb),
+            "form": pa["form"] - pb["form"],
+            "indoor": (ind_skill(pa) - ind_skill(pb)) * (1.0 if indoor else -0.35),
+            "travel": travel(pa) - travel(pb),
+            "h2h": h2h,
+            "new": (1.0 if pa["n"] < 10 else 0.0) - (1.0 if pb["n"] < 10 else 0.0),
+            "pts": (_m.log(pa["pts"]) if pa["pts"] > 0 else P["pts_miss"]) - (_m.log(pb["pts"]) if pb["pts"] > 0 else P["pts_miss"]),
+        }
+        info = {"ra": ra, "rb": rb, "na": pa["n"], "nb": pb["n"],
+                "g3a": games_since(pa, 0, 3), "g3b": games_since(pb, 0, 3),
+                "g14a": games_since(pa, 4, 14), "g14b": games_since(pb, 4, 14),
+                "lasta": pa["last"], "lastb": pb["last"], "reta": pa["ret"], "retb": pb["ret"],
+                "forma": pa["form"], "formb": pb["form"], "h2h_n": h[1], "h2h_sum": h[0],
+                "rega": pa["region"], "regb": pb["region"], "inda": ind_skill(pa), "indb": ind_skill(pb),
+                "tba": pa["tb"] / max(pa["sets"], 1), "tbb": pb["tb"] / max(pb["sets"], 1),
+                "setsa": pa["sets"], "setsb": pb["sets"],
+                "gwa": pa["gw"] / max(pa["gt"], 1), "gwb": pb["gw"] / max(pb["gt"], 1)}
+        return f, info
+
+    def prob(self, f, coef=None):
+        c = coef or self.P["coef"]
+        z = sum(c.get(k, 0.0) * v for k, v in f.items())
+        return 1 / (1 + _m.exp(-z)), z
+
+    def set_rank(self, name, rank, pts):
+        """Latest ranking points. A player the model hasn't seen yet starts from them instead of 1500."""
+        p = self._get(name)
+        try:
+            pts = float(pts)
+        except (TypeError, ValueError):
+            pts = np.nan
+        if not np.isnan(pts) and pts > 0:
+            if p["n"] == 0:
+                p["elo"] = self.P["init_a"] + self.P["init_b"] * _m.log(pts)
+            p["pts"] = pts
+        try:
+            p["rank"] = float(rank)
+        except (TypeError, ValueError):
+            pass
+
+    def update(self, w, l, when, surface, indoor, bo, level, region, sets, comment):
+        """Record a finished match (w beat l)."""
+        P = self.P
+        when = pd.Timestamp(when)
+        comment = str(comment or "")
+        walkover = comment.lower().startswith(("walk", "w/o", "award", "cancel"))
+        retired = comment.lower().startswith(("ret", "rrt", "def"))
+        pw, pl = self._get(w), self._get(l)
+        if walkover:
+            pl["ret"] = when
+            return
+        ew = 1 / (1 + 10 ** ((pl["elo"] - pw["elo"]) / 400))
+        sw, sl = self.rating(w, surface), self.rating(l, surface)
+        esw = 1 / (1 + 10 ** ((sl - sw) / 400))
+        gw = sum(a for a, _ in sets)
+        gl = sum(b for _, b in sets)
+        mult = 0.5 if retired else 1.0
+        if P.get("mov") and gw + gl > 0 and not retired:
+            share = gw / (gw + gl)
+            mult *= float(np.clip(1 + P["mov"] * (share - 0.55) / 0.1, 0.6, 1.6))
+        # residual vs expectation (form), measured before updating
+        for p, e, won in ((pw, esw, 1.0), (pl, 1 - esw, 0.0)):
+            p["form"] = P["form_decay"] * p["form"] + (1 - P["form_decay"]) * (won - e)
+        kw, kl = self._k(pw["n"]) * mult, self._k(pl["n"]) * mult
+        pw["elo"] += kw * (1 - ew)
+        pl["elo"] -= kl * (1 - ew)
+        for p, sgn, e in ((pw, 1, esw), (pl, -1, 1 - esw)):
+            if surface not in p["se"]:
+                p["se"][surface] = p["elo"] - sgn * self._k(p["n"]) * mult * (1 - e)
+                p["sn"][surface] = 0
+            ks = self._k(p["sn"][surface]) * mult * P["surf_k"]
+            p["se"][surface] += ks * (1 - e) if sgn > 0 else -ks * e
+            p["sn"][surface] += 1
+            p["n"] += 1
+            if indoor:
+                p["ind"] = (p["ind"] * p["indn"] + ((1.0 if sgn > 0 else 0.0) - e)) / (p["indn"] + 1)
+                p["indn"] += 1
+        # fatigue + tiebreak tendency
+        n_sets = len(sets)
+        tbs = sum(1 for a, b in sets if {a, b} == {7, 6})
+        for p, mine, theirs in ((pw, gw, gl), (pl, gl, gw)):
+            p["recent"] = [r for r in p["recent"] if (when - r[0]).days <= 21] + [(when, gw + gl, n_sets, region)]
+            p["last"] = when
+            p["region"] = region or p["region"]
+            if not retired and n_sets:
+                p["tb"] += tbs
+                p["sets"] += n_sets
+                p["gw"] += mine
+                p["gt"] += mine + theirs
+            p["first"] = p["first"] or when
+        pw["wins"] += 1
+        if retired:
+            pl["ret"] = when
+        # head-to-head (residual vs expectation, so it only shows what ratings miss)
+        for a, b, r in ((w, l, 1 - esw), (l, w, -(1 - esw))):
+            s, n = self.h2h.get((a, b), (0.0, 0))
+            self.h2h[(a, b)] = (s + r, n + 1)
+        self.n_matches += 1
+        self.last_date = when
+
+
+# Rating settings (tested on 2022-23 ATP + WTA results; the margin-of-victory version predicted best).
+# A brand-new player starts from his ranking points instead of an average rating.
+TEN_PARAMS = {
+    "k_num": 250.0, "k_off": 5.0, "k_exp": 0.4, "surf_w": 0.6, "surf_n": 8.0, "surf_k": 1.0,
+    "mov": 0.3, "form_decay": 0.85, "ind_n": 15.0, "h2h_n": 3.0,
+    "init_a": 700.0, "init_b": 150.0, "pts_miss": 4.5,
+    # Starting weights only — every build re-learns them from the last few seasons (ten_build).
+    "coef": {"x": 0.52, "x_bo5": 0.20, "x_low": -0.12, "x_preslam": -0.09, "fat3": -0.01, "fat14": 0.01,
+             "rust": 0.03, "hurt": -0.25, "form": -0.03, "indoor": -0.03, "travel": 0.03, "h2h": 0.4,
+             "new": 0.04, "pts": 0.21},
+}
+
+
+# How many games / sets a match goes — measured on 2022-23 tour-level matches (closing odds as the
+# strength gap). sets: chance of a long match by how lopsided it is; gps: games per set from the
+# lopsidedness, both players' tiebreak habit (big servers), indoor, surface and altitude;
+# share: the winner's share of all games.
+TEN_TOT = {
+    "ATP3": {"cls": [2, 3], "coef": [-0.3831], "icpt": [-0.2528],
+             "gps": {"am": -0.227, "tbx": 2.3591, "ind": 0.0656, "clay": -0.1542, "grass": 0.2575, "altk": 0.2163},
+             "gps0": 9.2306, "sd": 1.32, "tbmean": 0.361, "share": (0.6404, 0.0141, -0.0949, 0.062)},
+    "ATP5": {"cls": [3, 4, 5], "coef": [[0.4091], [-0.0151], [-0.3940]], "icpt": [-0.1110, 0.1335, -0.0225],
+             "gps": {"am": -0.2575, "tbx": 2.326, "ind": 0.0, "clay": -0.2996, "grass": 0.2808, "altk": 0.2163},
+             "gps0": 8.9981, "sd": 1.038, "tbmean": 0.363, "share": (0.6431, 0.0116, -0.0631, 0.0506)},
+    "WTA3": {"cls": [2, 3], "coef": [-0.4387], "icpt": [-0.3047],
+             "gps": {"am": -0.3388, "tbx": 1.5262, "ind": 0.1769, "clay": -0.1059, "grass": 0.1905, "altk": 0.0147},
+             "gps0": 9.281, "sd": 1.332, "tbmean": 0.217, "share": (0.6733, 0.0193, -0.1206, 0.0738)},
+}
+
+TEN_HIST_YEARS = 9          # seasons of results the ratings are built from
+TEN_FIT_YEARS = 3           # seasons the factor weights are re-learned on (each build)
+TEN_MIN_EV = 0.03           # a bet must return at least 3% on average at the price you'd get
+TEN_MIN_PROB = 0.30         # ... and win at least this often (no long-shot lottery tickets)
+TEN_HOME_LOGIT = 0.10       # playing in his own country: a small fixed bump (~+2.5 pts at 50/50).
+#                             NOT measured here — the free results don't list nationality. Literature
+#                             puts tennis home advantage at a few points, so it stays small.
+TEN_KALSHI_FEE = 0.07       # Kalshi's trading fee ≈ 7% × price × (1 − price) per contract
+TEN_BOOKS = "pinnacle,betonlineag,lowvig,draftkings,fanduel,williamhill_us,betmgm,betrivers,bovada,novig"
+TEN_SIMS = 20_000
+TEN_TOTAL_MODEL_W = 0.25    # total games / game spreads: the model's share next to the books' own price.
+#                             Its game counts beat a flat guess on 2023 matches but there's no free
+#                             history of totals odds to prove it beats the books, so it stays a minority vote.
+TEN_UD_STATS = {"games_won": "GAMES_WON", "total_games_won": "GAMES_WON", "games won": "GAMES_WON"}
+_TEN = {}                   # tour -> built model bundle
+_TEN_LOCK = threading.Lock()
+_TEN_STATUS = {}            # source -> (ok, note) for the data check line
+
+
+def _ten_note(src, ok, note=""):
+    _TEN_STATUS[src] = (bool(ok), str(note)[:140])
+
+
+# ---------------------------------------------------------------- names
+def _ten_norm(s):
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode()
+    s = re.sub(r"[\-'’`.]", " ", s.lower())
+    return " ".join(s.split())
+
+
+def _ten_td_key(td):
+    """'Auger-Aliassime F.' → ('auger aliassime', 'f'); 'Wang Xiy.' → ('wang', 'x')."""
+    parts = str(td or "").strip().split()
+    if len(parts) < 2:
+        return (_ten_norm(td), "")
+    last, ini = " ".join(parts[:-1]), parts[-1]
+    return (_ten_norm(last), _ten_norm(ini)[:1])
+
+
+def _ten_full_keys(full):
+    """Every (last name, first initial) a full name could be — both name orders."""
+    t = _ten_norm(full).split()
+    keys = []
+    for k in range(1, len(t)):
+        keys.append((" ".join(t[k:]), t[0][:1]))          # Alex | de minaur
+    for k in range(1, len(t)):
+        keys.append((" ".join(t[:k]), t[k][:1]))          # Wang | Xiyu (family name first)
+    return keys
+
+
+class TenNames:
+    """Matches the names ESPN / sportsbooks / Kalshi use ('Jannik Sinner') to the results file's
+    ('Sinner J.'). Ties go to the player with more recent matches."""
+
+    def __init__(self, model):
+        self.idx = {}
+        self.model = model
+        self.display = {}
+        for name, p in model.pl.items():
+            if " " not in name.strip() or not name.strip().endswith("."):
+                continue
+            self.idx.setdefault(_ten_td_key(name), []).append(name)
+        self.cache = {}
+
+    def find(self, full):
+        full = str(full or "").strip()
+        if not full:
+            return ""
+        if full in self.cache:
+            return self.cache[full]
+        if full in self.model.pl:
+            self.cache[full] = full
+            return full
+        best = ""
+        for key in _ten_full_keys(full):
+            cands = self.idx.get(key)
+            if cands:
+                best = max(cands, key=lambda n: (self.model.pl[n]["last"] or pd.Timestamp(0), self.model.pl[n]["n"]))
+                break
+        res = best or full
+        self.cache[full] = res
+        if best:
+            self.display[best] = full
+        return res
+
+    def show(self, name):
+        return self.display.get(name, name)
+
+
+# ---------------------------------------------------------------- tennis-data.co.uk
+def _xlsx_rows(blob):
+    """Read the first sheet of an .xlsx file with nothing but the standard library."""
+    import io
+    import re
+    import zipfile
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(blob))
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    shared = []
+    if "xl/sharedStrings.xml" in z.namelist():
+        for si in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(ns + "si"):
+            shared.append("".join(t.text or "" for t in si.iter(ns + "t")))
+    names = z.namelist()
+    sheet = "xl/worksheets/sheet1.xml" if "xl/worksheets/sheet1.xml" in names else \
+        sorted(n for n in names if n.startswith("xl/worksheets/sheet"))[0]
+
+    def col(ref):
+        letters = re.match(r"[A-Z]+", ref).group(0)
+        n = 0
+        for ch in letters:
+            n = n * 26 + ord(ch) - 64
+        return n - 1
+    rows = []
+    for row in ET.fromstring(z.read(sheet)).iter(ns + "row"):
+        cells = {}
+        for c in row.iter(ns + "c"):
+            t, v = c.get("t"), c.find(ns + "v")
+            if t == "s" and v is not None:
+                val = shared[int(v.text)]
+            elif t == "inlineStr":
+                val = "".join(x.text or "" for x in c.iter(ns + "t"))
+            elif v is None:
+                val = None
+            else:
+                val = v.text
+            cells[col(c.get("r"))] = val
+        rows.append(cells)
+    if not rows:
+        return pd.DataFrame()
+    head = rows[0]
+    cols = [str(head.get(i) or f"c{i}").strip() for i in range(max(head) + 1)]
+    data = [[r.get(i) for i in range(len(cols))] for r in rows[1:] if any(v not in (None, "") for v in r.values())]
+    return pd.DataFrame(data, columns=cols)
+
+
+def _ten_fetch(url, ttl_hours):
+    """Download a file (cached on disk). ttl_hours=None keeps it forever."""
+    import requests
+    path = os.path.join(cache_dir(), "ten_" + hashlib.md5(url.encode()).hexdigest() + ".bin")
+    if os.path.exists(path) and (ttl_hours is None or time.time() - os.path.getmtime(path) < ttl_hours * 3600):
+        with open(path, "rb") as f:
+            return f.read()
+    try:
+        with _HTTP_SLOTS:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
+        if r.status_code == 404:
+            raise FileNotFoundError(url)
+        r.raise_for_status()
+        blob = r.content
+        NET["fetches"] += 1
+    except FileNotFoundError:
+        raise
+    except Exception:  # noqa: BLE001 — offline: an old copy beats nothing
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                return f.read()
+        raise
+    with open(path + ".tmp", "wb") as f:
+        f.write(blob)
+    os.replace(path + ".tmp", path)
+    return blob
+
+
+def _ten_norm_td(df, tour):
+    """tennis-data.co.uk rows → the match table the model reads."""
+    if df is None or not len(df):
+        return pd.DataFrame()
+    g = lambda c: df[c] if c in df.columns else pd.Series([None] * len(df))   # noqa: E731
+    dates = g("Date")
+    num = pd.to_numeric(dates, errors="coerce")
+    d1 = pd.to_datetime(num, unit="D", origin="1899-12-30", errors="coerce")
+    d2 = pd.to_datetime(dates.where(num.isna()), errors="coerce", dayfirst=False)
+    date = d1.fillna(d2)
+    sets = []
+    for i in range(len(df)):
+        s = []
+        for k in range(1, 6):
+            w, l_ = _num(g(f"W{k}").iloc[i]), _num(g(f"L{k}").iloc[i])
+            if not (np.isnan(w) or np.isnan(l_)):
+                s.append((int(w), int(l_)))
+        sets.append(s)
+    lvl = g("Series") if "Series" in df.columns else g("Tier")
+    out = pd.DataFrame({
+        "tour": tour, "date": date, "loc": g("Location").astype(str).str.strip(),
+        "tourney": g("Tournament").astype(str).str.strip(), "level": lvl.astype(str),
+        "court": g("Court").astype(str), "surface": g("Surface").astype(str).str.strip().str.title(),
+        "rnd": g("Round").astype(str), "bo": pd.to_numeric(g("Best of"), errors="coerce").fillna(3).astype(int),
+        "w": g("Winner").astype(str).str.strip(), "l": g("Loser").astype(str).str.strip(), "sets": sets,
+        "comment": g("Comment").astype(str), "psw": pd.to_numeric(g("PSW"), errors="coerce"),
+        "psl": pd.to_numeric(g("PSL"), errors="coerce"), "avgw": pd.to_numeric(g("AvgW"), errors="coerce"),
+        "avgl": pd.to_numeric(g("AvgL"), errors="coerce"), "maxw": pd.to_numeric(g("MaxW"), errors="coerce"),
+        "maxl": pd.to_numeric(g("MaxL"), errors="coerce"), "wrank": pd.to_numeric(g("WRank"), errors="coerce"),
+        "lrank": pd.to_numeric(g("LRank"), errors="coerce"), "wpts": pd.to_numeric(g("WPts"), errors="coerce"),
+        "lpts": pd.to_numeric(g("LPts"), errors="coerce"), "src": "td", "cw": "", "cl": "", "eid": ""})
+    out = out[out["date"].notna() & (out["w"] != "") & (out["w"] != "None") & (out["l"] != "None")]
+    out["surface"] = out["surface"].replace({"Carpet": "Hard", "Nan": "Hard", "None": "Hard"})
+    return out
+
+
+def ten_results(tour, progress=None):
+    """Every tour-level result from tennis-data.co.uk for the last TEN_HIST_YEARS seasons."""
+    this = _day().year
+    frames, got, errs = [], [], []
+    years = list(range(this - TEN_HIST_YEARS, this + 1))
+    for i, y in enumerate(years):
+        if progress:
+            progress(0.02 + 0.25 * i / len(years), f"Tennis results {tour} {y}")
+        url = f"http://www.tennis-data.co.uk/{y}{'w' if tour == 'WTA' else ''}/{y}.xlsx"
+        cur = y >= this - 1 or (y == this - 1 and _day().month <= 1)
+        try:
+            blob = _ten_fetch(url, ttl_hours=12 if cur else None)
+            try:
+                raw = _xlsx_rows(blob)
+            except Exception:  # noqa: BLE001
+                import io
+                raw = pd.read_excel(io.BytesIO(blob))
+            frames.append(_ten_norm_td(raw, tour))
+            got.append(y)
+        except FileNotFoundError:
+            if y < this:
+                errs.append(f"{y} missing")
+        except Exception as err:  # noqa: BLE001
+            errs.append(f"{y}: {str(err)[:50]}")
+    if not frames:
+        _ten_note(f"results {tour}", False, "couldn't download tennis-data.co.uk " + "; ".join(errs[:3]))
+        raise RuntimeError(f"Couldn't download the {tour} results file (tennis-data.co.uk). "
+                           + "; ".join(errs[:3]))
+    m = pd.concat(frames, ignore_index=True)
+    _ten_note(f"results {tour}", True, f"{len(m):,} matches {min(got)}–{max(got)}, newest "
+              f"{m['date'].max().date()}" + (f" ({'; '.join(errs[:2])})" if errs else ""))
+    return m
+
+
+# ---------------------------------------------------------------- ESPN
+_TEN_ROUND = [("qualif", 0), ("1st", 1), ("round 1", 1), ("first", 1), ("2nd", 2), ("round 2", 2),
+              ("second", 2), ("3rd", 3), ("round 3", 3), ("third", 3), ("4th", 4), ("round 4", 4),
+              ("round of 16", 4), ("quarter", 5), ("semi", 6), ("final", 7), ("robin", 3)]
+
+
+def _ten_round_order(rnd):
+    r = str(rnd or "").lower()
+    for k, v in _TEN_ROUND:
+        if k in r:
+            return v
+    return 1
+
+
+def ten_espn_day(tour, day):
+    """One day's singles matches on ESPN: scheduled, live and finished."""
+    day = pd.Timestamp(day).normalize()
+    old = day < _day() - pd.Timedelta(days=2)
+    data = _get_json(f"https://site.api.espn.com/apis/site/v2/sports/tennis/{tour.lower()}/scoreboard",
+                     {"dates": day.strftime("%Y%m%d")}, ttl_hours=None if old else 0.25)
+    out = []
+    for ev in (data or {}).get("events", []) or []:
+        major = bool(ev.get("major"))
+        ev_name = ev.get("name") or ev.get("shortName") or ""
+        ev_venue = (ev.get("venue") or {}).get("fullName") or (ev.get("venue") or {}).get("displayName") or ""
+        for grp in ev.get("groupings", []) or []:
+            gname = ((grp.get("grouping") or {}).get("displayName") or "").lower()
+            if "singles" not in gname:
+                continue
+            for c in grp.get("competitions", []) or []:
+                comps = c.get("competitors", []) or []
+                if len(comps) != 2:
+                    continue
+                comps = sorted(comps, key=lambda x: int(x.get("order") or 0))
+                st = (c.get("status") or {}).get("type") or {}
+                notes = " ".join(str(n.get("text") or n.get("headline") or "") for n in c.get("notes", []) or [])
+                names, ctry, sets, won = [], [], [], []
+                for x in comps:
+                    ath = x.get("athlete") or {}
+                    names.append(ath.get("displayName") or ath.get("fullName") or "")
+                    ctry.append(((ath.get("flag") or {}).get("alt")) or "")
+                    sets.append([(_num(ls.get("value")), ls.get("tiebreak")) for ls in x.get("linescores", []) or []])
+                    won.append(bool(x.get("winner")))
+                if not all(names) or any("/" in n for n in names):
+                    continue
+                venue = (c.get("venue") or {}).get("fullName") or ev_venue
+                stname = str(st.get("name") or "").upper()
+                low = notes.lower()
+                walk = "WALKOVER" in stname or "w/o" in low or "walkover" in low
+                ret = ("RETIRED" in stname or " ret" in low or "retired" in low or "abandon" in low) and not walk
+                start = c.get("date") or c.get("startDate") or ev.get("date")
+                out.append({
+                    "id": str(c.get("id") or ""), "tour": tour, "start": start, "event": ev_name, "major": major,
+                    "round": ((c.get("round") or {}).get("displayName")) or "", "venue": venue,
+                    "court": (c.get("venue") or {}).get("court") or c.get("court") or "",
+                    "a": names[0], "b": names[1], "ca": ctry[0], "cb": ctry[1],
+                    "sets_a": [s[0] for s in sets[0]], "sets_b": [s[0] for s in sets[1]],
+                    "completed": bool(st.get("completed")), "state": st.get("state") or "",
+                    "status": st.get("description") or st.get("detail") or "", "winner": 0 if won[0] else 1 if won[1] else -1,
+                    "walkover": walk, "retired": ret, "notes": notes})
+    return out
+
+
+def _ten_et_day(ts):
+    try:
+        return pd.Timestamp(ts).tz_convert("America/New_York").tz_localize(None).normalize()
+    except (TypeError, ValueError):
+        try:
+            return pd.Timestamp(ts).tz_localize("UTC").tz_convert("America/New_York").tz_localize(None).normalize()
+        except Exception:  # noqa: BLE001
+            return pd.NaT
+
+
+def ten_espn_range(tour, start, end):
+    """Matches from start..end (ET days), each once."""
+    seen, out = set(), []
+    d = pd.Timestamp(start).normalize()
+    while d <= pd.Timestamp(end).normalize():
+        try:
+            for m in ten_espn_day(tour, d):
+                if m["id"] and m["id"] not in seen:
+                    seen.add(m["id"])
+                    out.append(m)
+        except Exception as err:  # noqa: BLE001
+            _ten_note(f"espn {tour}", False, str(err)[:80])
+        d += pd.Timedelta(days=1)
+    return out
+
+
+# ---------------------------------------------------------------- event info (surface etc.)
+def _ten_event_info(hist, venue, event, when, major, tour, rnd=""):
+    """Surface, indoor, level and best-of for an ESPN match, from the same city's results in past
+    years (closest week of the year — Paris in May is clay, in November it's indoor hard)."""
+    city = str(venue or "").split(",")[0].strip()
+    country = ",".join(str(venue or "").split(",")[1:]).strip()
+    ev = str(event or "").lower()
+    when = pd.Timestamp(when) if when is not None and not pd.isna(when) else _day()
+    surface = indoor = level = None
+    alt = TEN_VENUES.get(city, ("", 0))[1]
+    if not country:
+        country = TEN_VENUES.get(city, ("", 0))[0]
+    if hist is not None and len(hist) and city:
+        h = hist[hist["loc"].str.lower() == city.lower()]
+        if len(h):
+            doy = when.dayofyear
+            dd = (h["date"].dt.dayofyear - doy).abs()
+            dd = np.minimum(dd, 365 - dd)
+            near = h[dd <= 28]
+            if len(near):
+                row = near.sort_values("date").iloc[-1]
+                surface, level = row["surface"], row["level"]
+                indoor = str(row["court"]).lower().startswith("indoor")
+    if surface is None:
+        if "roland" in ev or "french open" in ev:
+            surface, indoor, level = "Clay", False, "Grand Slam"
+        elif "wimbledon" in ev:
+            surface, indoor, level = "Grass", False, "Grand Slam"
+        elif "australian open" in ev or "us open" in ev:
+            surface, indoor, level = "Hard", False, "Grand Slam"
+        else:
+            mo, dy = when.month, when.day
+            if (mo == 4) or (mo == 5) or (mo == 6 and dy <= 7) or (mo == 7 and 13 <= dy <= 31 and
+                                                                     ten_region(country) == "Europe"):
+                surface = "Clay"
+            elif (mo == 6 and dy > 7) or (mo == 7 and dy <= 12):
+                surface = "Grass"
+            else:
+                surface = "Hard"
+            indoor = mo in (1, 2, 10, 11, 12) and ten_region(country) == "Europe"
+            level = "Grand Slam" if major else "mid"
+    if major:
+        level = "Grand Slam"
+    qual = "qualif" in str(rnd).lower()
+    bo = 5 if ((major or level == "Grand Slam") and tour == "ATP" and not qual) else 3
+    return {"surface": surface or "Hard", "indoor": bool(indoor), "level": level or "mid", "bo": bo,
+            "city": city, "country": country, "region": ten_region(country), "alt": alt}
+
+
+# ---------------------------------------------------------------- build + learn
+def _ten_rows_with_espn(tour, hist):
+    """tennis-data posts results about once a week. Add ESPN's results from the last 3 weeks that
+    aren't in it yet (qualifying too — those matches tire a player out just the same)."""
+    end = _day()
+    start = end - pd.Timedelta(days=21)
+    newest = hist["date"].max() if len(hist) else start
+    try:
+        recent = ten_espn_range(tour, max(start, newest - pd.Timedelta(days=4)), end)
+        _ten_note(f"espn {tour}", True, f"{len(recent)} recent matches")
+    except Exception as err:  # noqa: BLE001
+        _ten_note(f"espn {tour}", False, str(err)[:80])
+        return hist, []
+    model0 = TennisModel()
+    for n in pd.unique(pd.concat([hist["w"], hist["l"]])):
+        model0._get(n)["n"] = 1
+    names = TenNames(model0)
+    have = {}
+    for r in hist[hist["date"] >= newest - pd.Timedelta(days=10)].itertuples():
+        have.setdefault(frozenset((r.w, r.l)), []).append(r.date)
+    add = []
+    for m in recent:
+        if not m["completed"] or m["winner"] < 0 or m["walkover"]:
+            continue
+        a, b = names.find(m["a"]), names.find(m["b"])
+        when = _ten_et_day(m["start"])
+        if pd.isna(when):
+            continue
+        key = frozenset((a, b))
+        if any(abs((when - d).days) <= 3 for d in have.get(key, [])):
+            continue
+        info = _ten_event_info(hist, m["venue"], m["event"], when, m["major"], tour, m["round"])
+        sa, sb = m["sets_a"], m["sets_b"]
+        pairs = [(int(x), int(y)) for x, y in zip(sa, sb) if not (np.isnan(x) or np.isnan(y))]
+        w, l_ = (a, b) if m["winner"] == 0 else (b, a)
+        cw, cl = (m["ca"], m["cb"]) if m["winner"] == 0 else (m["cb"], m["ca"])
+        sets = pairs if m["winner"] == 0 else [(y, x) for x, y in pairs]
+        add.append({"tour": tour, "date": when, "loc": info["city"], "tourney": m["event"], "level": info["level"],
+                    "court": "Indoor" if info["indoor"] else "Outdoor", "surface": info["surface"],
+                    "rnd": m["round"], "bo": info["bo"], "w": w, "l": l_, "sets": sets,
+                    "comment": "Retired" if m["retired"] else "Completed", "psw": np.nan, "psl": np.nan,
+                    "avgw": np.nan, "avgl": np.nan, "maxw": np.nan, "maxl": np.nan, "wrank": np.nan,
+                    "lrank": np.nan, "wpts": np.nan, "lpts": np.nan, "src": "espn", "cw": cw, "cl": cl,
+                    "eid": m["id"]})
+    if add:
+        hist = pd.concat([hist, pd.DataFrame(add)], ignore_index=True)
+    return hist, recent
+
+
+def _ten_train(tour, hist, progress=None):
+    """Run every match through the ratings in date order, keeping each match's pre-match factors
+    for the last TEN_FIT_YEARS seasons, then learn the factor weights and how much to trust the
+    model next to the betting market."""
+    from sklearn.linear_model import LogisticRegression
+    hist = hist.copy()
+    hist["ro"] = hist["rnd"].map(_ten_round_order)
+    hist = hist.sort_values(["date", "ro"], kind="stable").reset_index(drop=True)
+    M = TennisModel()
+    fit_from = _day() - pd.Timedelta(days=int(365.25 * TEN_FIT_YEARS))
+    rng = np.random.default_rng(7)
+    rows = []
+    n = len(hist)
+    for i, r in enumerate(hist.itertuples()):
+        if progress and i % 4000 == 0:
+            progress(0.3 + 0.55 * i / max(n, 1), f"Rating {tour} players — {i:,} of {n:,} matches")
+        cty = TEN_VENUES.get(r.loc, ("", 0))[0]
+        reg = ten_region(cty)
+        indoor = str(r.court).lower().startswith("indoor")
+        M.set_rank(r.w, r.wrank, r.wpts)
+        M.set_rank(r.l, r.lrank, r.lpts)
+        walk = str(r.comment).lower().startswith(("walk", "award", "cancel"))
+        if r.date >= fit_from and not walk and r.src == "td":
+            flip = rng.random() < 0.5
+            a, b = (r.l, r.w) if flip else (r.w, r.l)
+            f, _ = M.features(a, b, r.date, r.surface, indoor, r.bo, r.level, reg)
+            o1, o2 = (r.psl, r.psw) if flip else (r.psw, r.psl)
+            if not (o1 > 1 and o2 > 1):
+                o1, o2 = (r.avgl, r.avgw) if flip else (r.avgw, r.avgl)
+            mk = (1 / o1) / (1 / o1 + 1 / o2) if (o1 > 1 and o2 > 1) else np.nan
+            av1, av2 = (r.avgl, r.avgw) if flip else (r.avgw, r.avgl)
+            mx1, mx2 = (r.maxl, r.maxw) if flip else (r.maxw, r.maxl)
+            rows.append(f | {"y": 0.0 if flip else 1.0, "mk": mk, "date": r.date, "avg_a": av1, "avg_b": av2,
+                             "max_a": mx1, "max_b": mx2})
+        M.update(r.w, r.l, r.date, r.surface, indoor, r.bo, r.level, reg, r.sets, r.comment)
+    d = pd.DataFrame(rows)
+    feats = list(TEN_PARAMS["coef"].keys())
+    stats = {"n_fit": len(d), "tour": tour}
+    coef = dict(TEN_PARAMS["coef"])
+    blend = {"lm": 1.0, "z": 0.0}
+    if len(d) >= 1500:
+        cut = d["date"].max() - pd.Timedelta(days=365)
+        tr, te = d[d["date"] < cut], d[d["date"] >= cut]
+
+        def fit_w(df_):
+            lr = LogisticRegression(fit_intercept=False, C=1.0, max_iter=3000)
+            lr.fit(df_[feats].to_numpy(), df_["y"].to_numpy())
+            return dict(zip(feats, lr.coef_[0].astype(float)))
+
+        def fit_blend(df_, cf):
+            ok = df_["mk"].between(0.01, 0.99)
+            q = df_[ok]
+            if len(q) < 800:
+                return {"lm": 1.0, "z": 0.0}
+            z = q[feats].to_numpy() @ np.array([cf[k] for k in feats])
+            X = np.c_[np.log(q["mk"] / (1 - q["mk"])), z]
+            lr = LogisticRegression(fit_intercept=False, C=1.0, max_iter=3000).fit(X, q["y"].to_numpy())
+            lm_, z_ = (float(v) for v in lr.coef_[0])
+            return {"lm": float(np.clip(lm_, 0.7, 1.3)), "z": float(max(z_, 0.0))}
+
+        # honest check: learn on older seasons, grade on the last 12 months it never saw
+        if len(tr) >= 1000 and len(te) >= 300:
+            c_tr = fit_w(tr)
+            b_tr = fit_blend(tr, c_tr)
+            zt = te[feats].to_numpy() @ np.array([c_tr[k] for k in feats])
+            pm = 1 / (1 + np.exp(-zt))
+            y = te["y"].to_numpy()
+            ll = lambda yy, pp: float(-np.mean(yy * np.log(np.clip(pp, 1e-6, 1 - 1e-6))      # noqa: E731
+                                               + (1 - yy) * np.log(np.clip(1 - pp, 1e-6, 1 - 1e-6))))
+            ok = te["mk"].between(0.01, 0.99).to_numpy()
+            mk = te["mk"].to_numpy()
+            pb = pm.copy()
+            if ok.any():
+                lmk = np.log(mk[ok] / (1 - mk[ok]))
+                pb[ok] = 1 / (1 + np.exp(-(b_tr["lm"] * lmk + b_tr["z"] * zt[ok])))
+            stats.update(test_n=int(len(te)), test_from=str(cut.date()), acc_model=float(((pm > .5) == y).mean()),
+                         ll_model=ll(y, pm), ll_model_mk=ll(y[ok], pm[ok]) if ok.any() else np.nan,
+                         ll_mkt=ll(y[ok], mk[ok]) if ok.any() else np.nan, ll_blend=ll(y[ok], pb[ok]) if ok.any() else np.nan,
+                         acc_mkt=float(((mk[ok] > .5) == y[ok]).mean()) if ok.any() else np.nan,
+                         blend_test=b_tr)
+            # flat $1 bets the app would have made at the AVERAGE and at the BEST price on offer
+            for lbl, c1, c2 in (("avg", "avg_a", "avg_b"), ("best", "max_a", "max_b")):
+                o_a, o_b = te[c1].to_numpy(float), te[c2].to_numpy(float)
+                prof, nb = 0.0, 0
+                for i_ in range(len(te)):
+                    if not (o_a[i_] > 1 and o_b[i_] > 1):
+                        continue
+                    for side, odd, pr in ((1.0, o_a[i_], pb[i_]), (0.0, o_b[i_], 1 - pb[i_])):
+                        if pr * odd - 1 >= TEN_MIN_EV and pr >= TEN_MIN_PROB:
+                            nb += 1
+                            prof += (odd - 1) if y[i_] == side else -1.0
+                stats[f"roi_{lbl}"] = (prof / nb) if nb else np.nan
+                stats[f"bets_{lbl}"] = nb
+        coef = fit_w(d)
+        blend = fit_blend(d, coef)
+    stats["coef"] = coef
+    stats["blend"] = blend
+    return M, coef, blend, stats
+
+
+def ten_build(tour, progress=None, force=False):
+    """Ratings + learned weights for one tour. Rebuilt every 4 hours (new results), saved for the day."""
+    import pickle
+    tour = tour.upper()
+    with _TEN_LOCK:
+        b = _TEN.get(tour)
+        if b and not force and time.time() - b["t"] < 4 * 3600:
+            return b
+        path = os.path.join(cache_dir(), f"tennis_{tour}_{_day().date()}.pkl")
+        if not force and os.path.exists(path) and time.time() - os.path.getmtime(path) < 4 * 3600:
+            try:
+                with open(path, "rb") as f:
+                    b = pickle.load(f)
+                b["t"] = os.path.getmtime(path)
+                _TEN[tour] = b
+                return b
+            except Exception:  # noqa: BLE001
+                pass
+        hist = ten_results(tour, progress)
+        hist = hist[hist["date"] >= _day() - pd.Timedelta(days=int(365.25 * (TEN_HIST_YEARS + 1)))]
+        hist, recent = _ten_rows_with_espn(tour, hist)
+        M, coef, blend, stats = _ten_train(tour, hist, progress)
+        M.P["coef"] = coef
+        b = {"t": time.time(), "model": M, "coef": coef, "blend": blend, "stats": stats,
+             "hist": hist[["loc", "date", "surface", "level", "court"]].copy(), "names": None}
+        try:
+            with open(path + ".tmp", "wb") as f:
+                pickle.dump(b, f)
+            os.replace(path + ".tmp", path)
+            import glob as _glob
+            for old_ in _glob.glob(os.path.join(cache_dir(), f"tennis_{tour}_*.pkl")):
+                if old_ != path:
+                    os.remove(old_)
+        except Exception:  # noqa: BLE001
+            pass
+        _TEN[tour] = b
+        return b
+
+
+def _ten_names(b):
+    if b.get("names") is None:
+        b["names"] = TenNames(b["model"])
+    return b["names"]
+
+
+# ---------------------------------------------------------------- markets
+def _ten_sports_keys(tour):
+    try:
+        sp = _odds_get("/sports", {}, ttl_hours=6)
+    except Exception as err:  # noqa: BLE001
+        _ten_note("odds", False, str(err)[:80])
+        return []
+    return [s["key"] for s in sp or [] if str(s.get("key", "")).startswith(f"tennis_{tour.lower()}")
+            and s.get("active", True)]
+
+
+def ten_book_odds(tour):
+    """Match winner, game spread and total games from ~10 books (incl. Pinnacle) for every tennis
+    event The Odds API carries right now. 3 credits per tournament, kept for an hour."""
+    if not odds_key():
+        _ten_note("odds", False, "no Odds API key — sportsbook check off")
+        return []
+    out = []
+    for k in _ten_sports_keys(tour):
+        try:
+            data = _odds_get(f"/sports/{k}/odds", {"bookmakers": TEN_BOOKS, "markets": "h2h,spreads,totals",
+                                                    "oddsFormat": "american"}, ttl_hours=1)
+        except Exception as err:  # noqa: BLE001
+            _ten_note("odds", False, f"{k}: {str(err)[:60]}")
+            continue
+        for ev in data or []:
+            out.append(ev | {"_key": k})
+    if out:
+        _ten_note("odds", True, f"{len(out)} {tour} matches priced by the books")
+    return out
+
+
+def ten_kalshi(tour):
+    """Kalshi's free match-winner markets (no key). {frozenset(two names): {name: market}}"""
+    try:
+        data = _get_json("https://api.elections.kalshi.com/trade-api/v2/markets",
+                         {"series_ticker": f"KX{tour.upper()}MATCH", "status": "open", "limit": 1000},
+                         ttl_hours=0.1)
+    except Exception as err:  # noqa: BLE001
+        _ten_note("kalshi", False, str(err)[:80])
+        return []
+    by_ev = {}
+    for mk in (data or {}).get("markets", []) or []:
+        nm = mk.get("yes_sub_title") or str(mk.get("title") or "").replace(" wins", "").strip()
+        if not nm:
+            continue
+        f = lambda k: _num(mk.get(k + "_dollars")) if mk.get(k + "_dollars") is not None \
+            else _num(mk.get(k)) / 100   # noqa: E731
+        by_ev.setdefault(mk.get("event_ticker"), []).append({
+            "name": nm, "bid": f("yes_bid"), "ask": f("yes_ask"), "last": f("last_price"),
+            "time": mk.get("occurrence_datetime") or mk.get("expected_expiration_time"),
+            "ticker": mk.get("ticker"), "vol": _num(mk.get("volume_fp") or mk.get("volume"))})
+    out = [v for v in by_ev.values() if len(v) == 2]
+    _ten_note("kalshi", True, f"{len(out)} open {tour} matches")
+    return out
+
+
+def _amer_to_dec(a):
+    a = _num(a)
+    if np.isnan(a) or a == 0:
+        return np.nan
+    return 1 + (a / 100 if a > 0 else 100 / abs(a))
+
+
+def _dec_to_amer(d):
+    if not d or np.isnan(d) or d <= 1:
+        return np.nan
+    return round((d - 1) * 100) if d >= 2 else round(-100 / (d - 1))
+
+
+def _fmt_amer(a):
+    return "—" if a is None or np.isnan(a) else f"{int(a):+d}"
+
+
+def _ten_market_for(a, b, names, books, kalshi):
+    """Everything the markets say about A vs B (A = first player)."""
+    out = {"books": [], "fair_a": np.nan, "n_books": 0, "sharp": False, "best_a": None, "best_b": None,
+           "kalshi": None, "totals": [], "spreads": []}
+    key = frozenset((a, b))
+    for ev in books:
+        h, aw = names.find(ev.get("home_team")), names.find(ev.get("away_team"))
+        if frozenset((h, aw)) != key:
+            continue
+        out["start"] = ev.get("commence_time")
+        probs, wts = [], []
+        for bk in ev.get("bookmakers", []) or []:
+            bkey = bk.get("key")
+            for mkt in bk.get("markets", []) or []:
+                oc = mkt.get("outcomes", []) or []
+                if mkt.get("key") == "h2h" and len(oc) == 2:
+                    pa_ = {names.find(o.get("name")): _num(o.get("price")) for o in oc}
+                    if a in pa_ and b in pa_:
+                        pr = _devig(pa_[a], pa_[b])
+                        if not np.isnan(pr):
+                            probs.append(pr)
+                            wts.append(_book_w(bkey))
+                            out["sharp"] |= bkey in ("pinnacle", "betonlineag", "lowvig", "novig")
+                        out["books"].append((bk.get("title") or bkey, pa_[a], pa_[b]))
+                        for side, nm in (("best_a", a), ("best_b", b)):
+                            if out[side] is None or _amer_to_dec(pa_[nm]) > _amer_to_dec(out[side][1]):
+                                out[side] = (bk.get("title") or bkey, pa_[nm])
+                elif mkt.get("key") == "totals":
+                    ov = [o for o in oc if str(o.get("name")).lower() == "over"]
+                    un = [o for o in oc if str(o.get("name")).lower() == "under"]
+                    if ov and un and _num(ov[0].get("point")) == _num(un[0].get("point")):
+                        out["totals"].append((bk.get("title") or bkey, _num(ov[0].get("point")),
+                                              _num(ov[0].get("price")), _num(un[0].get("price")), _book_w(bkey)))
+                elif mkt.get("key") == "spreads" and len(oc) == 2:
+                    sp = {names.find(o.get("name")): (_num(o.get("point")), _num(o.get("price"))) for o in oc}
+                    if a in sp and b in sp:
+                        out["spreads"].append((bk.get("title") or bkey, sp[a][0], sp[a][1], sp[b][1], _book_w(bkey)))
+        if probs:
+            out["fair_a"] = _wmedian(probs, wts)
+            out["n_books"] = len(probs)
+        break
+    for ev in kalshi:
+        nm = {names.find(x["name"]): x for x in ev}
+        if set(nm) == set(key):
+            ka, kb = nm[a], nm[b]
+            mid_a = np.nan
+            if ka["bid"] > 0 and 0 < ka["ask"] < 1:
+                mid_a = (ka["bid"] + ka["ask"]) / 2
+            elif kb["bid"] > 0 and 0 < kb["ask"] < 1:
+                mid_a = 1 - (kb["bid"] + kb["ask"]) / 2
+            elif 0 < ka["last"] < 1:
+                mid_a = ka["last"]
+            out["kalshi"] = {"a": ka, "b": kb, "mid_a": mid_a, "start": ka["time"]}
+            break
+    return out
+
+
+# ---------------------------------------------------------------- the match card
+def _ten_sim(p, tour, bo, info, tb_a, tb_b, n=TEN_SIMS, seed=11):
+    """Plays the match out n times: who wins, how many sets, how many games each player wins."""
+    key = f"{tour}{bo}" if f"{tour}{bo}" in TEN_TOT else f"{tour}3"
+    T = TEN_TOT.get(key) or TEN_TOT["ATP3"]
+    rng = np.random.default_rng(seed)
+    p = float(np.clip(p, 0.01, 0.99))
+    lm = math.log(p / (1 - p))
+    am = abs(lm)
+    win = rng.random(n) < p
+    cls = np.array(T["cls"])
+    if len(cls) == 2:
+        p_long = 1 / (1 + math.exp(-(T["icpt"][0] + T["coef"][0] * am)))
+        k = np.where(rng.random(n) < p_long, cls[1], cls[0])
+    else:
+        lo = np.array([T["icpt"][i] + T["coef"][i][0] * am for i in range(len(cls))])
+        pr = np.exp(lo - lo.max())
+        pr /= pr.sum()
+        k = rng.choice(cls, size=n, p=pr)
+    need = bo // 2 + 1
+    tbx = tb_a + tb_b
+    G = T["gps"]
+    alt = info.get("alt", 0) / 1000
+    mu = T["gps0"] + G["am"] * am + G["tbx"] * tbx + G["ind"] * (1 if info.get("indoor") else 0) \
+        + G["clay"] * (info.get("surface") == "Clay") + G["grass"] * (info.get("surface") == "Grass") + G["altk"] * alt
+    gps = mu + rng.normal(0, T["sd"], n)
+    total = np.clip(np.round(k * gps), 6 * need, 13 * k).astype(int)
+    c0, c1, c2, sd = T["share"]
+    lm_w = np.where(win, lm, -lm)
+    share = c0 + c1 * lm_w + c2 * (k - need) + rng.normal(0, sd, n)
+    gw = np.clip(np.round(total * np.clip(share, 0.3, 1.0)), 6 * need, total).astype(int)
+    ga = np.where(win, gw, total - gw)
+    gb = total - ga
+    return {"win": win, "sets": k, "total": total, "ga": ga, "gb": gb, "need": need, "exp_total": float(total.mean()),
+            "exp_ga": float(ga.mean()), "exp_gb": float(gb.mean())}
+
+
+def _p_over(x, line):
+    """(over, under) chance for a whole-number count against a line; a push (exact) counts for neither."""
+    x = np.asarray(x)
+    return float((x > line).mean()), float((x < line).mean())
+
+
+def _ten_ev(prob, dec):
+    return prob * dec - 1 if dec and dec > 1 else np.nan
+
+
+def ten_predict(tour, a, b, when=None, surface=None, indoor=None, bo=None, level=None, venue="", event="",
+                major=False, ca="", cb="", rnd="", books=None, kalshi=None, ud=None, lines=None, espn_id="",
+                start=None):
+    """The full card for one match: chance, every factor, totals and the bets worth making."""
+    tour = tour.upper()
+    bnd = ten_build(tour)
+    M, names = bnd["model"], _ten_names(bnd)
+    A, B = names.find(a), names.find(b)
+    when = pd.Timestamp(when).normalize() if when is not None else _day()
+    info = _ten_event_info(bnd["hist"], venue, event, when, major, tour, rnd)
+    if surface and surface != "Auto":
+        info["surface"] = surface
+    if indoor is not None:
+        info["indoor"] = bool(indoor)
+    if bo:
+        info["bo"] = int(bo)
+    if level:
+        info["level"] = level
+    f, inf = M.features(A, B, when, info["surface"], info["indoor"], info["bo"], info["level"], info["region"])
+    coef = bnd["coef"]
+    z = sum(coef.get(k, 0) * v for k, v in f.items())
+    home = 0.0
+    ctry = ten_country(info["country"])
+    if ctry:
+        home = (TEN_HOME_LOGIT if ten_country(ca) == ctry else 0.0) - (TEN_HOME_LOGIT if ten_country(cb) == ctry else 0.0)
+    z_all = z + home
+    p_model = 1 / (1 + math.exp(-z_all))
+    mkt = _ten_market_for(A, B, names, books or [], kalshi or [])
+    fair_mkt = mkt["fair_a"]
+    src = "books"
+    if np.isnan(fair_mkt) and mkt["kalshi"] and not np.isnan(mkt["kalshi"]["mid_a"]):
+        fair_mkt, src = mkt["kalshi"]["mid_a"], "Kalshi"
+    if not np.isnan(fair_mkt) and 0.01 < fair_mkt < 0.99:
+        bl = bnd["blend"]
+        zz = bl["lm"] * math.log(fair_mkt / (1 - fair_mkt)) + bl["z"] * z_all
+        p = 1 / (1 + math.exp(-zz))
+    else:
+        p, src = p_model, "model only"
+    # every factor's push, in points of win chance
+    parts = []
+
+    def push(dz):
+        return p_model - 1 / (1 + math.exp(-(z_all - dz)))
+    sA, sB = names.show(A), names.show(B)
+    sv = lambda x: f"{x:,.0f}"   # noqa: E731
+    desc = {
+        "x": f"{info['surface']} rating: {sA} {sv(inf['ra'])} vs {sB} {sv(inf['rb'])}",
+        "pts": "Ranking points" + (f": {M.pl[A]['pts']:,.0f} vs {M.pl[B]['pts']:,.0f}"
+                                   if M.pl[A]["pts"] > 0 and M.pl[B]["pts"] > 0 else ""),
+        "x_bo5": "Best of 5 sets — the better player's edge grows over a longer match",
+        "x_low": "Smaller event (250-level): favorites lose more often than ratings say",
+        "x_preslam": "Warm-up week before a Slam: favorites coast or pull out more",
+        "fat3": f"Games played the last 3 days: {sA} {inf['g3a']} vs {sB} {inf['g3b']}",
+        "fat14": f"Games played 4–14 days ago: {sA} {inf['g14a']} vs {sB} {inf['g14b']}",
+        "rust": "Time off: " + ", ".join(f"{nm} last played {(when - d).days} days ago" for nm, d in
+                                         ((sA, inf["lasta"]), (sB, inf["lastb"])) if d is not None and (when - d).days > 21),
+        "hurt": "Injury flag: " + ", ".join(f"{nm} retired/withdrew {d.date()}" for nm, d in
+                                            ((sA, inf["reta"]), (sB, inf["retb"])) if d is not None and 0 <= (when - d).days <= 60),
+        "form": f"Recent form vs expectation: {sA} {inf['forma']:+.2f} / {sB} {inf['formb']:+.2f} per match",
+        "indoor": ("Indoors" if info["indoor"] else "Outdoors") + f": indoor record beyond rating {sA} "
+                  f"{inf['inda']:+.2f} / {sB} {inf['indb']:+.2f}",
+        "travel": "Jet lag: " + ", ".join(f"{nm} came from another continent in the last 10 days" for nm, v in
+                                          ((sA, f['travel'] > 0), (sB, f['travel'] < 0)) if v),
+        "h2h": f"Head-to-head beyond what ratings expect ({inf['h2h_n']} meetings)",
+        "new": "Few tour-level matches on record — rating less certain",
+    }
+    for k, v in f.items():
+        dz = coef.get(k, 0) * v
+        if abs(dz) < 1e-9:
+            continue
+        pp = push(dz)
+        if abs(pp) >= 0.004:
+            parts.append((sA if pp > 0 else sB, desc.get(k, k), pp, k))
+    if home:
+        pp = push(home)
+        parts.append((sA if pp > 0 else sB, f"Home crowd ({info['country']}) — small estimate, not measured", pp, "home"))
+    parts.sort(key=lambda x: -abs(x[2]))
+    # totals / games
+    na, nb = M.pl.get(A, {}).get("sets", 0), M.pl.get(B, {}).get("sets", 0)
+    T = TEN_TOT.get(f"{tour}{info['bo']}", TEN_TOT.get(f"{tour}3"))
+    tbm = T["tbmean"] / 2
+    tb_a = (M.pl[A]["tb"] + tbm * 20) / (na + 20) if A in M.pl else tbm
+    tb_b = (M.pl[B]["tb"] + tbm * 20) / (nb + 20) if B in M.pl else tbm
+    sim = _ten_sim(p, tour, info["bo"], info, tb_a, tb_b)
+    need = sim["need"]
+    set_probs = {}
+    for k in sorted(set(sim["sets"].tolist())):
+        lose = k - need
+        set_probs[f"{sA} {need}-{lose}"] = float(((sim["sets"] == k) & sim["win"]).mean())
+        set_probs[f"{sB} {need}-{lose}"] = float(((sim["sets"] == k) & ~sim["win"]).mean())
+    bets = []
+
+    def add(market, pick, line, prob, price_dec, where, note="", key=None, label=None, ud=False):
+        ev = _ten_ev(prob, price_dec) if price_dec else np.nan
+        ok = (not ud and not np.isnan(ev) and ev >= TEN_MIN_EV and prob >= TEN_MIN_PROB) or \
+             (ud and prob >= BREAK_EVEN.get("2-pick power", 0.577))
+        bets.append({"market": market, "pick": pick, "line": line, "prob": float(prob), "dec": price_dec, "who": key,
+                     "amer": _dec_to_amer(price_dec) if price_dec else np.nan, "where": where, "ev": ev,
+                     "ok": bool(ok), "note": note, "label": label or f"{pick} {market}", "ud": ud})
+    # winner — best sportsbook price and Kalshi
+    for side, nm, pr in (("best_a", sA, p), ("best_b", sB, 1 - p)):
+        if mkt[side]:
+            add("ML", nm, mkt[side][1], pr, _amer_to_dec(mkt[side][1]), mkt[side][0], label=f"{nm} to win")
+    if mkt["kalshi"]:
+        for k_, nm, pr in (("a", sA, p), ("b", sB, 1 - p)):
+            ask = mkt["kalshi"][k_]["ask"]
+            if 0 < ask < 1:
+                cost = ask + TEN_KALSHI_FEE * ask * (1 - ask)
+                add("ML", nm, _dec_to_amer(1 / cost), pr, 1 / cost, "Kalshi", f"buy YES at {ask * 100:.0f}¢ (+fee)",
+                    label=f"{nm} to win")
+    # total games — consensus line, blended half with the books' own over chance
+    if mkt["totals"]:
+        pts = [t[1] for t in mkt["totals"]]
+        line = _wmedian(pts, [t[4] for t in mkt["totals"]])
+        same = [t for t in mkt["totals"] if t[1] == line]
+        dv = [_devig(t[2], t[3]) for t in same]
+        dv = [x for x in dv if not np.isnan(x)]
+        po, pu = _p_over(sim["total"], line)
+        if dv:
+            mo = float(np.median(dv))
+            w_ = TEN_TOTAL_MODEL_W
+            po, pu = w_ * po + (1 - w_) * mo * (po + pu), w_ * pu + (1 - w_) * (1 - mo) * (po + pu)
+        bo_ = max(same, key=lambda t: _amer_to_dec(t[2]))
+        bu_ = max(same, key=lambda t: _amer_to_dec(t[3]))
+        add("TOTAL", "OVER", line, po, _amer_to_dec(bo_[2]), bo_[0], label=f"Over {line:g} games")
+        add("TOTAL", "UNDER", line, pu, _amer_to_dec(bu_[3]), bu_[0], label=f"Under {line:g} games")
+    # game spread
+    if mkt["spreads"]:
+        pts = [s[1] for s in mkt["spreads"]]
+        line = _wmedian(pts, [s[4] for s in mkt["spreads"]])
+        same = [s for s in mkt["spreads"] if s[1] == line]
+        diff = sim["ga"] - sim["gb"]
+        pa_ = float((diff + line > 0).mean())
+        pb_ = float((diff + line < 0).mean())
+        dv = [x for x in (_devig(s[2], s[3]) for s in same) if not np.isnan(x)]
+        if dv:
+            mo = float(np.median(dv))
+            w_ = TEN_TOTAL_MODEL_W
+            pa_, pb_ = w_ * pa_ + (1 - w_) * mo * (pa_ + pb_), w_ * pb_ + (1 - w_) * (1 - mo) * (pa_ + pb_)
+        ba = max(same, key=lambda s: _amer_to_dec(s[2]))
+        bb = max(same, key=lambda s: _amer_to_dec(s[3]))
+        add("SPREAD", sA, line, pa_, _amer_to_dec(ba[2]), ba[0], label=f"{sA} {line:+g} games")
+        add("SPREAD", sB, -line, pb_, _amer_to_dec(bb[3]), bb[0], label=f"{sB} {-line:+g} games")
+    # Underdog games won (and any line typed in)
+    for nm, arr, full in ((sA, sim["ga"], a), (sB, sim["gb"], b)):
+        for L in (ud or {}).get(_ten_norm(full), []) + (lines or {}).get(nm, []):
+            po, pu = _p_over(arr, L)
+            add("GAMES_WON", "OVER", L, po, None, "Underdog", key=nm, label=f"{nm} over {L:g} games won", ud=True)
+            add("GAMES_WON", "UNDER", L, pu, None, "Underdog", key=nm, label=f"{nm} under {L:g} games won", ud=True)
+    if lines and lines.get("TOTAL"):
+        for L in lines["TOTAL"]:
+            po, pu = _p_over(sim["total"], L)
+            add("TOTAL", "OVER", L, po, None, "your line", label=f"Over {L:g} games", ud=True)
+            add("TOTAL", "UNDER", L, pu, None, "your line", label=f"Under {L:g} games", ud=True)
+    # keep, per market+pick+line, only the best price
+    best = {}
+    for bt in bets:
+        k = (bt["market"], bt["pick"], bt["line"] if bt["market"] != "ML" else 0, bt["label"])
+        if k not in best or (bt["ev"] if not np.isnan(bt["ev"]) else -9) > (best[k]["ev"] if not np.isnan(best[k]["ev"]) else -9):
+            best[k] = bt
+    bets = sorted(best.values(), key=lambda x: (-x["ok"], -(x["ev"] if not np.isnan(x["ev"]) else x["prob"] - 1)))
+    conf = min(inf["na"], inf["nb"])
+    flags = []
+    if conf < 10:
+        flags.append(f"Thin record: {sA if inf['na'] < inf['nb'] else sB} has only {conf} tour-level matches on file")
+    if A == a and " " in a and not a.endswith("."):
+        flags.append(f"{sA} isn't in the tour-level results — rated from scratch")
+    if B == b and " " in b and not b.endswith("."):
+        flags.append(f"{sB} isn't in the tour-level results — rated from scratch")
+    if info.get("alt", 0) >= 500:
+        flags.append(f"Altitude {info['alt']} m — the ball flies: more holds and tiebreaks")
+    return {"tour": tour, "a": sA, "b": sB, "A": A, "B": B, "p": float(p), "p_model": float(p_model),
+            "p_market": float(fair_mkt) if not np.isnan(fair_mkt) else np.nan, "market_src": src, "info": info,
+            "parts": parts, "sim": {k: v for k, v in sim.items() if k in ("exp_total", "exp_ga", "exp_gb", "need")},
+            "sets": set_probs, "bets": bets, "mkt": mkt, "flags": flags, "fair_a": _dec_to_amer(1 / max(p, 1e-6)),
+            "fair_b": _dec_to_amer(1 / max(1 - p, 1e-6)), "when": str(when.date()), "start": start,
+            "id": espn_id, "event": event, "round": rnd, "ca": ca, "cb": cb,
+            "tb": (tb_a, tb_b), "n": (inf["na"], inf["nb"])}
+
+
+def ten_underdog():
+    """Underdog's tennis 'games won' lines: {normalized player name: [lines]}"""
+    try:
+        data = None
+        for url in ("https://api.underdogfantasy.com/beta/v6/over_under_lines",
+                    "https://api.underdogfantasy.com/beta/v5/over_under_lines"):
+            try:
+                data = _get_json(url, ttl_hours=0.25)
+                break
+            except RuntimeError:
+                continue
+        if not data:
+            raise RuntimeError("blocked")
+        players = {p.get("id"): p for p in data.get("players", []) or []}
+        apps = {x.get("id"): x for x in data.get("appearances", []) or []}
+        ous = {o.get("id"): o for o in data.get("over_unders", []) or []}
+        out = {}
+        for ln in data.get("over_under_lines", []) or []:
+            if ln.get("status") not in (None, "active"):
+                continue
+            ou = ln.get("over_under") or ous.get(ln.get("over_under_id")) or {}
+            ast = ou.get("appearance_stat") or {}
+            pl = players.get((apps.get(ast.get("appearance_id")) or {}).get("player_id")) or {}
+            if "TENNIS" not in str(pl.get("sport_id") or "").upper():
+                continue
+            stat = str(ast.get("stat") or "").lower()
+            if stat not in TEN_UD_STATS:
+                continue
+            nm = _ten_norm(f"{pl.get('first_name', '')} {pl.get('last_name', '')}")
+            v = _num(ln.get("stat_value"))
+            if not np.isnan(v):
+                out.setdefault(nm, []).append(v)
+        _ten_note("underdog", True, f"{sum(len(v) for v in out.values())} tennis games-won lines")
+        return out
+    except Exception as err:  # noqa: BLE001
+        _ten_note("underdog", False, f"board not readable from here ({str(err)[:40]})")
+        return {}
+
+
+def ten_board(date=None, tours=TEN_TOURS, progress=None):
+    """Every singles match on the day, each with the full card, best bets first."""
+    day = _day(date)
+    cards, errs = [], []
+    ud = ten_underdog()
+    for ti, tour in enumerate(tours):
+        try:
+            if progress:
+                progress(0.02 + 0.45 * ti / len(tours), f"Loading {tour}…")
+            ten_build(tour, progress=progress)
+        except Exception as err:  # noqa: BLE001
+            errs.append(f"{tour}: {err}")
+            continue
+        try:
+            ms = [m for m in ten_espn_day(tour, day) + ten_espn_day(tour, day + pd.Timedelta(days=1))
+                  if _ten_et_day(m["start"]) == day]
+            _ten_note(f"espn {tour}", True, f"{len(ms)} matches on {day.date()}")
+        except Exception as err:  # noqa: BLE001
+            errs.append(f"{tour} schedule: {err}")
+            ms = []
+        seen = set()
+        ms = [m for m in ms if not (m["id"] in seen or seen.add(m["id"]))]
+        books = ten_book_odds(tour) if ms else []
+        kal = ten_kalshi(tour) if ms else []
+        for i, m in enumerate(ms):
+            if progress and i % 5 == 0:
+                progress(0.5 + 0.45 * (ti + i / max(len(ms), 1)) / len(tours), f"{tour}: match {i + 1} of {len(ms)}")
+            try:
+                c = ten_predict(tour, m["a"], m["b"], when=day, venue=m["venue"], event=m["event"], major=m["major"],
+                                ca=m["ca"], cb=m["cb"], rnd=m["round"], books=books, kalshi=kal, ud=ud,
+                                espn_id=m["id"], start=m["start"])
+                c["state"], c["status"], c["completed"] = m["state"], m["status"], m["completed"]
+                c["court"] = m["court"]
+                cards.append(c)
+            except Exception as err:  # noqa: BLE001
+                errs.append(f"{m['a']} vs {m['b']}: {str(err)[:60]}")
+    cards.sort(key=lambda c: (-max([bt["ev"] for bt in c["bets"] if bt["ok"] and not np.isnan(bt["ev"])] or
+                                   [0.0 if any(bt["ok"] for bt in c["bets"]) else -1.0]),
+                              -abs(c["p"] - 0.5)))
+    return {"date": str(day.date()), "cards": cards, "errors": errs}
+
+
+# ---------------------------------------------------------------- saving + grading
+def ten_bet_key(c, bt):
+    return f"{c['tour']}|{c['a']} vs {c['b']}|{bt['label']}"
+
+
+def ten_save(c, bt, source="me"):
+    """Save a tennis bet in picks.csv like any other game pick (graded automatically)."""
+    if bt["market"] == "ML":
+        line, pick = bt["amer"], bt["pick"]
+    elif bt["market"] == "SPREAD":
+        line, pick = bt["line"], bt["pick"]
+    else:
+        line, pick = bt["line"], bt["pick"]
+    team = bt.get("who") if bt["market"] == "GAMES_WON" and bt.get("who") else c["a"]
+    pid, new = _add_pick({
+        "kind": "team", "source": source, "sport": c["tour"], "player": f"{c['a']} vs {c['b']}",
+        "stat": bt["market"], "line": line, "pick": pick, "mult": 1, "prob": round(bt["prob"], 4),
+        "raw_prob": round(bt["prob"], 4), "projection": round(c["p"], 4),
+        "agree": sum(1 for x in c["parts"] if x[0] == (pick if bt["market"] in ("ML", "SPREAD") else c["a"])),
+        "factors": f"where={bt['where']};mkt={c['market_src']}", "team": team,
+        "opponent": c["b"] if team == c["a"] else c["a"], "game_date": c["when"], "game_id": c.get("id") or "",
+        "mv": MODEL_GEN})
+    return (f"✅ Saved #{pid}: " if new else f"Already saved #{pid}: ") + f"{bt['label']} ({c['a']} vs {c['b']})"
+
+
+def ten_grade(r):
+    """(actual, result) for a saved tennis bet, from ESPN's final score. Retirements/walkovers → VOID
+    (most books void a match bet that isn't finished; Kalshi pays the player who advances)."""
+    gday = pd.Timestamp(r["game_date"])
+    found = None
+    for d in (gday, gday + pd.Timedelta(days=1), gday - pd.Timedelta(days=1), gday + pd.Timedelta(days=2)):
+        for m in ten_espn_day(str(r["sport"]), d):
+            if (r.get("game_id") and m["id"] == str(r["game_id"])) or \
+                    ({_ten_norm(m["a"]), _ten_norm(m["b"])} == {_ten_norm(x) for x in str(r["player"]).split(" vs ")}):
+                found = m
+                break
+        if found:
+            break
+    if not found or not found["completed"] or found["winner"] < 0:
+        return None, None
+    m = found
+    if m["walkover"] or m["retired"]:
+        return 0, "VOID"
+    ga = sum(int(x) for x in m["sets_a"] if not np.isnan(x))
+    gb = sum(int(x) for x in m["sets_b"] if not np.isnan(x))
+    na, nb = _ten_norm(m["a"]), _ten_norm(m["b"])
+    stat, pick, line = r["stat"], str(r["pick"]), _num(r["line"])
+    picked_a = _ten_norm(pick) == na or (_ten_norm(pick) != nb and _ten_norm(r.get("team")) == na)
+    if stat == "ML":
+        won = (m["winner"] == 0) == (_ten_norm(pick) == na)
+        return (1 if won else -1), ("WIN" if won else "LOSS")
+    if stat == "SPREAD":
+        diff = (ga - gb) if _ten_norm(pick) == na else (gb - ga)
+        v = diff + line
+        return diff, "PUSH" if v == 0 else "WIN" if v > 0 else "LOSS"
+    if stat == "TOTAL":
+        return ga + gb, _grade(pick, line, ga + gb)
+    if stat == "GAMES_WON":
+        who = _ten_norm(r.get("team"))
+        x = ga if who == na else gb if who == nb else (ga if picked_a else gb)
+        return x, _grade(pick, line, x)
+    return None, None
+
+
+# ---------------------------------------------------------------- screens
+def _ten_time(c):
+    try:
+        t = pd.Timestamp(c.get("start")).tz_convert("America/Chicago")
+        return t.strftime("%-I:%M %p CT")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _ten_short(name):
+    t = str(name).split()
+    return " ".join(t[1:]) if len(t) > 1 else str(name)
+
+
+def _ten_flag(country):
+    return f" ({_e(country)})" if country else ""
+
+
+def ten_render_card(c, open_=True):
+    """One match as a card: win bar, the verdict, every bet with its price and return, why."""
+    if not c:
+        return ""
+    a, b, p, info = c["a"], c["b"], c["p"], c["info"]
+    sub = " · ".join(x for x in (c["tour"], c.get("event") or "", c.get("round") or "",
+                                 f"{info['surface']} {'indoors' if info['indoor'] else 'outdoors'}",
+                                 f"best of {info['bo']}", _ten_time(c), c.get("status") or "") if x)
+    bar = (f'<div style="margin-top:10px;display:flex;height:26px;border-radius:13px;overflow:hidden;font-size:12px;'
+           f'font-weight:700;color:#fff"><div style="width:{p * 100:.0f}%;background:var(--se-accent);display:flex;'
+           f'align-items:center;padding-left:8px;white-space:nowrap">{_e(_ten_short(a))} {p:.0%}</div>'
+           f'<div style="width:{(1 - p) * 100:.0f}%;background:#6b7280;display:flex;align-items:center;'
+           f'justify-content:flex-end;padding-right:8px;white-space:nowrap">{_e(_ten_short(b))} {1 - p:.0%}</div></div>')
+    mk = c["p_market"]
+    tiles = ('<div class="row" style="margin-top:8px">'
+             + _tile("Model alone", f"{_ten_short(a)} {c['p_model']:.0%}")
+             + _tile(f"Market ({c['market_src']})", f"{mk:.0%}" if mk == mk else "—")
+             + _tile(f"Fair odds {_ten_short(a)}", _fmt_amer(c["fair_a"]))
+             + _tile(f"Fair odds {_ten_short(b)}", _fmt_amer(c["fair_b"])) + "</div>")
+    ok = [bt for bt in c["bets"] if bt["ok"]]
+    if ok:
+        bt = ok[0]
+        extra = (f" · {bt['where']} {_fmt_amer(bt['amer'])} · returns {bt['ev']:+.0%} per bet on average"
+                 if not bt["ud"] else f" · {bt['where']} pick'em")
+        verdict = (f'<div class="verdict v-lean"><div class="big">{_e(bt["label"])}</div>'
+                   f'<div>{bt["prob"]:.0%} to hit{_e(extra)}</div></div>')
+    else:
+        fav, fo = (a, c["fair_a"]) if p >= 0.5 else (b, c["fair_b"])
+        verdict = (f'<div class="verdict v-pass"><div class="big">Pass</div><div>No price here beats the fair odds. '
+                   f'{_e(fav)} is only worth it at {_fmt_amer(fo)} or better.</div></div>')
+    rows = ""
+    for bt in c["bets"]:
+        price = "pick'em" if bt["ud"] else f"{_fmt_amer(bt['amer'])} {_e(bt['where'])}"
+        ev = "—" if bt["ud"] or bt["ev"] != bt["ev"] else f'{bt["ev"]:+.0%}'
+        rows += (f'<tr><td><b>{_e(bt["label"])}</b> {"✅" if bt["ok"] else ""}<div class="sub">{_e(bt["note"])}</div></td>'
+                 f'<td class="{"good" if bt["ok"] else ""}">{bt["prob"]:.0%}</td><td>{price}</td><td>{ev}</td></tr>')
+    bets = ('<table><tr><th>Bet</th><th>Chance</th><th>Best price</th><th>Avg return</th></tr>' + rows + "</table>"
+            if rows else '<div class="sub">No odds posted for this match yet — use the fair odds above: if your '
+                         'book pays more than them, that side is worth a bet.</div>')
+    why = ""
+    for side in (a, b):
+        items = [x for x in c["parts"] if x[0] == side]
+        if items:
+            why += (f'<div style="margin-top:6px"><b class="acc">Points to {_e(side)}</b><ul class="why">'
+                    + "".join(f"<li>{_e(t)} <span class='sub'>({pp:+.1%})</span></li>" for _, t, pp, _k in items)
+                    + "</ul></div>")
+    if not why:
+        why = '<div class="sub">The two players rate about even on every factor.</div>'
+    if c["market_src"] != "model only":
+        why += ('<div class="sub" style="margin-top:4px">With a market price posted, the final chance leans on it '
+                '(it has beaten the model on past seasons) — the factors above explain the model-alone number.</div>')
+    s = c["sim"]
+    sets = sorted(c["sets"].items(), key=lambda x: -x[1])[:6]
+    games = (f'<div class="row">' + _tile("Total games", f"{s['exp_total']:.1f}")
+             + _tile(f"{_ten_short(a)} games", f"{s['exp_ga']:.1f}") + _tile(f"{_ten_short(b)} games", f"{s['exp_gb']:.1f}")
+             + "</div><table><tr><th>Set score</th><th>Chance</th></tr>"
+             + "".join(f"<tr><td>{_e(k)}</td><td>{v:.0%}</td></tr>" for k, v in sets) + "</table>")
+    books = c["mkt"].get("books") or []
+    kal = c["mkt"].get("kalshi")
+    blist = "".join(f"<tr><td>{_e(nm)}</td><td>{_fmt_amer(x)}</td><td>{_fmt_amer(y)}</td></tr>" for nm, x, y in books)
+    if kal:
+        blist += (f"<tr><td>Kalshi (YES ask)</td><td>{kal['a']['ask'] * 100:.0f}¢</td>"
+                  f"<td>{kal['b']['ask'] * 100:.0f}¢</td></tr>")
+    blist = (f'<details><summary>Every price</summary><table><tr><th>Book</th><th>{_e(a)}</th><th>{_e(b)}</th></tr>'
+             f'{blist}</table></details>') if blist else ""
+    flags = "".join(f'<div class="banner amber">{_e(f)}</div>' for f in c["flags"])
+    body = (f'<div class="card"><h3>{_e(a)}{_ten_flag(c.get("ca"))} vs {_e(b)}{_ten_flag(c.get("cb"))}</h3>'
+            f'<div class="sub">{_e(sub)}</div>{bar}{tiles}{verdict}{flags}'
+            f'<h4 style="margin-top:10px">Bets</h4>{bets}{blist}'
+            f'<details{" open" if open_ else ""}><summary>Why</summary>{why}</details>'
+            f'<details><summary>Games &amp; sets</summary>{games}</details></div>')
+    return body
+
+
+def ten_render_board(bd, only_bets=False):
+    cards = bd.get("cards") or []
+    errs = bd.get("errors") or []
+    head = ""
+    if errs:
+        head += '<div class="banner amber">' + _e(" · ".join(errs[:4])) + "</div>"
+    if not cards:
+        return (f'<div class="se">{head}<div class="card">No ATP/WTA singles matches found for {_e(bd.get("date"))}. '
+                'The tour is off from late November to the end of December — the season starts with the '
+                'United Cup / Brisbane / Auckland in the first week of January. You can still test any '
+                'matchup with <b>One match</b> below.</div></div>')
+    good = [c for c in cards if any(bt["ok"] for bt in c["bets"])]
+    rest = [c for c in cards if c not in good]
+    n_b = sum(1 for c in good for bt in c["bets"] if bt["ok"])
+    head += (f'<div class="banner blue">{len(cards)} matches on {_e(bd["date"])} · {n_b} bet'
+             f'{"s" if n_b != 1 else ""} clear the bar (≥{TEN_MIN_EV:.0%} average return at the best price, '
+             f'≥{TEN_MIN_PROB:.0%} to win; Underdog games-won picks need {BREAK_EVEN.get("2-pick power", .577):.1%}).</div>')
+    out = head
+    if good:
+        out += '<div class="section">✅ Bets that clear the bar</div>' + "".join(ten_render_card(c, False) for c in good)
+    if rest and not only_bets:
+        out += '<div class="section">Every other match</div><div class="sub">Tap one for the full card.</div>'
+        for c in rest:
+            fav = c["a"] if c["p"] >= .5 else c["b"]
+            pf = max(c["p"], 1 - c["p"])
+            mk = c["p_market"]
+            mtxt = "" if mk != mk else f" · market {(mk if c['p'] >= .5 else 1 - mk):.0%}"
+            out += (f'<details class="card" style="padding:10px 14px"><summary>{_e(c["a"])} vs {_e(c["b"])}'
+                    f'<div class="sub" style="font-weight:400">{_e(_ten_time(c))} · {_e(c["info"]["surface"])} · '
+                    f'<b>{_e(_ten_short(fav))} {pf:.0%}</b> · fair {_fmt_amer(c["fair_a"] if c["p"] >= .5 else c["fair_b"])}'
+                    f'{_e(mtxt)}</div></summary>{ten_render_card(c, True)}</details>')
+    return f'<div class="se">{out}</div>'
+
+
+_TEN_FACTOR_NAMES = {
+    "x": "Surface + overall rating gap", "pts": "Ranking points", "x_bo5": "Best of 5 (extra for the better player)",
+    "x_low": "Small 250-level event (more upsets)", "x_preslam": "Week before a Slam (favorites coast)",
+    "fat3": "Games played the last 3 days (per 10)", "fat14": "Games played 4–14 days ago (per 30)",
+    "rust": "Time off (per 2 months past 3 weeks)", "hurt": "Retired / withdrew recently",
+    "form": "Beating expectations lately", "indoor": "Indoor specialist", "travel": "Changed continents (jet lag)",
+    "h2h": "Head-to-head beyond ratings", "new": "Thin record (under 10 matches)"}
+
+
+def ten_render_status():
+    """Data check + the honest backtest for each tour."""
+    out = '<div class="se"><div class="card"><h4>Tennis data</h4><ul class="why">'
+    for k, (ok, note) in sorted(_TEN_STATUS.items()):
+        out += f'<li>{"✅" if ok else "⚠️"} <b>{_e(k)}</b> — {_e(note)}</li>'
+    if not _TEN_STATUS:
+        out += "<li>Nothing loaded yet — press Find tennis picks or Rebuild.</li>"
+    out += "</ul></div>"
+    for tour in TEN_TOURS:
+        b = _TEN.get(tour)
+        if not b:
+            continue
+        st = b["stats"]
+        out += f'<div class="card"><h4>{tour} — how it did on the last 12 months it never saw</h4>'
+        if st.get("test_n"):
+            out += ('<div class="row">' + _tile("Matches graded", f"{st['test_n']:,}")
+                    + _tile("Model alone picked the winner", f"{st['acc_model']:.1%}")
+                    + _tile("Betting favorite won", f"{st['acc_mkt']:.1%}" if st.get("acc_mkt") == st.get("acc_mkt") else "—")
+                    + "</div>")
+            rb, nb = st.get("roi_best"), st.get("bets_best", 0)
+            ra, na = st.get("roi_avg"), st.get("bets_avg", 0)
+            out += (f'<div class="sub" style="margin-top:6px">Log loss (lower = sharper): model alone '
+                    f'{st["ll_model_mk"]:.3f}, market {st["ll_mkt"]:.3f}, final blend {st["ll_blend"]:.3f}. '
+                    f'Bets the app would have made: at the best price anywhere {nb} bets, '
+                    f'{(rb if rb == rb else 0):+.1%} per bet; at the average price {na} bets'
+                    + (f", {ra:+.1%} per bet" if na else "") + ".</div>")
+        bl = b["blend"]
+        out += (f'<div class="sub" style="margin-top:6px">Final chance when a market exists = market × {bl["lm"]:.2f}'
+                f' + model × {bl["z"]:.2f} (in log-odds; learned from {st["n_fit"]:,} matches). '
+                + ("A market weight above 1 means favorites win a bit MORE often than their odds say "
+                   "(the favorite–longshot bias) — Pythia leans into that. " if bl["lm"] > 1.02 else "")
+                + ("The model added nothing on top of the market in these seasons, so priced matches follow the "
+                   "market and bets come from price gaps between books/Kalshi. " if bl["z"] < 0.02 else "")
+                + "</div>")
+        out += '<details><summary>Learned factor weights</summary><table><tr><th>Factor</th><th>Weight</th></tr>'
+        for k, v in sorted(b["coef"].items(), key=lambda x: -abs(x[1])):
+            out += f"<tr><td>{_e(_TEN_FACTOR_NAMES.get(k, k))}</td><td>{v:+.3f}</td></tr>"
+        out += "</table></details></div>"
+    return out + "</div>"
+
+
 # ================================================================ APP =====
 # Point-and-click version. Run the file and it opens with a link you can use
 # on your phone. Needs:  !pip install gradio
@@ -10798,6 +12429,37 @@ def render_checks(checks):
 # Plain-English guide shown in the app's ❓ Help tab. Edit freely — it's just text.
 
 FAQ = [
+    ("🎾 Tennis", [
+        ("How do I use the tennis tab?",
+         "**🎾 Tennis → Find tennis picks.** Every ATP/WTA singles match of the day shows up with each player's "
+         "win chance, the **fair odds** (what the bet is really worth), and the best price at ~10 sportsbooks and "
+         "Kalshi. ✅ marks a bet that pays more than it should: at least a 3% average return at the best price, "
+         "and at least a 30% chance to win. Tick the ones you play → **Save ticked bets**. They're graded "
+         "automatically with your other picks. If a match has no odds posted, bet the side only if your book "
+         "pays more than the fair odds shown."),
+        ("What goes into a tennis pick?",
+         "A rating for every player overall and on each surface (built from 9 seasons of tour-level results, "
+         "bigger wins count more), ranking points, best of 3 vs 5, small events vs big ones, the warm-up week "
+         "before a Slam, games played the last 3 days and the last 2 weeks (fatigue, qualifying included), weeks "
+         "off (rust), retiring/withdrawing recently (injury), changing continents (jet lag), form vs "
+         "expectation, indoor record, head-to-head beyond what ratings expect and a small home-crowd bump. "
+         "Altitude, indoor/outdoor, surface and each player's tiebreak habit (big servers) set the total games. "
+         "The weights are re-learned from the last 3 seasons every time it rebuilds."),
+        ("Why does the final chance mostly follow the market?",
+         "Because on past seasons the closing betting price predicted winners better than the model did, and "
+         "a mix that ignored that would cost you money. Pythia learns how much to trust each side from real "
+         "closing odds (see **How it's doing**). Its edge in tennis comes mainly from (1) favorites winning a bit "
+         "more often than their odds say, and (2) price gaps: one book or Kalshi paying more than the sharp "
+         "consensus. When there's no price at all, the model's own number is used."),
+        ("Does it do Underdog tennis props?",
+         "**Games won** — yes: Pythia reads Underdog's tennis games-won lines when Underdog's board can be "
+         "read from here, or you can type a line in **One match**. Aces, double faults and break points need "
+         "serve stats the free data doesn't have, so those aren't priced yet."),
+        ("Why are there no matches right now?",
+         "The tour's off-season runs from late November to the end of December. The new season starts the "
+         "first week of January (United Cup, Brisbane, Auckland), then the Australian Open. **One match** works "
+         "any day."),
+    ]),
     ("🚀 Getting started — a normal day", [
         ("What should I do each day?",
          "1. **⭐ Best bets** → pick your sports → **Find best bets**. Wait for the bar to finish "
@@ -11241,6 +12903,14 @@ def launch_app(share=True):
         load_saved_keys()
         _apply_auto_bt()
         start_warm_up()       # download today's teams in the background
+
+        def _ten_warm():
+            for t_ in TEN_TOURS:
+                try:
+                    ten_build(t_)
+                except Exception as err:  # noqa: BLE001
+                    log_error("tennis warm-up", err, level="warn")
+        threading.Thread(target=_ten_warm, daemon=True).start()
     except Exception:  # noqa: BLE001
         pass
     pd.set_option("display.width", 250)
@@ -11876,6 +13546,132 @@ def launch_app(share=True):
             go3.click(run_board, [gsport, gdate, gdeep], [out3, out3_t])
             go4.click(run_game, [gsport, gteam, gopp, gdate, gbt], [out3, out3_t])
             save4.click(save_game_bet, None, save4_msg)
+
+        with gr.Tab("🎾 Tennis"):
+            gr.HTML(_guide(["Press <b>Find tennis picks</b> — every ATP/WTA singles match of the day with its win "
+                            "chance, fair odds and the best price at the books and Kalshi.",
+                            "✅ = a bet that pays more than it should (3%+ average return at the best price). "
+                            "Tick the ones you play and save them — they're graded automatically.",
+                            "<b>One match</b> works any day, even in the off-season: type two players."],
+                           tip="First run of the day downloads 9 seasons of results and rates every player "
+                               "(about a minute). After that it's quick."))
+            with gr.Row():
+                ttours = gr.CheckboxGroup(list(TEN_TOURS), value=list(TEN_TOURS), label="Tours")
+                tdate = gr.Textbox(label="Date (blank = today)", placeholder="2027-01-05")
+                tonly = gr.Checkbox(value=False, label="Only show matches with a bet")
+            tgo = gr.Button("🎾 Find tennis picks", variant="primary")
+            tout = gr.HTML()
+            tpick = gr.CheckboxGroup([], label="Bets to save (✅ first)")
+            tsave = gr.Button("💾 Save ticked bets")
+            tsave_msg = gr.Markdown()
+            with gr.Accordion("One match", open=False):
+                with gr.Row():
+                    t1tour = gr.Dropdown(list(TEN_TOURS), value="ATP", label="Tour")
+                    t1a = gr.Textbox(label="Player 1", placeholder="Jannik Sinner")
+                    t1b = gr.Textbox(label="Player 2", placeholder="Carlos Alcaraz")
+                with gr.Row():
+                    t1surf = gr.Dropdown(["Auto", "Hard", "Clay", "Grass"], value="Auto", label="Surface")
+                    t1bo = gr.Dropdown(["Auto", "3", "5"], value="Auto", label="Best of")
+                    t1in = gr.Dropdown(["Auto", "Outdoors", "Indoors"], value="Auto", label="Court")
+                    t1city = gr.Textbox(label="City (optional — finds surface, altitude, home crowd)",
+                                        placeholder="Melbourne")
+                with gr.Row():
+                    t1ga = gr.Number(label="Player 1 games-won line (optional)", value=None)
+                    t1gb = gr.Number(label="Player 2 games-won line (optional)", value=None)
+                    t1tot = gr.Number(label="Total games line (optional)", value=None)
+                t1go = gr.Button("Predict this match")
+            with gr.Accordion("How it's doing + data check", open=False):
+                tstat_btn = gr.Button("Show backtest + data check")
+                tre_btn = gr.Button("Rebuild ratings now (new results)")
+                tstat = gr.HTML()
+
+            def _ten_progress(progress):
+                return (lambda f, d="": progress(min(max(float(f), 0.0), 1.0), desc=d)) if progress else None
+
+            def _ten_choices(cards):
+                ch = {}
+                for c in cards:
+                    for bt in c["bets"]:
+                        if bt["ok"]:
+                            ch[("✅ " if bt["ok"] else "") + ten_bet_key(c, bt)] = (c, bt)
+                for c in cards:
+                    for bt in c["bets"]:
+                        k = ten_bet_key(c, bt)
+                        if not bt["ok"] and (bt["market"] == "ML" or bt["ud"]):
+                            ch[k] = (c, bt)
+                _LAST["tennis_choices"] = ch
+                return list(ch)
+
+            def run_tennis(tours_, date, only, progress=gr.Progress()):
+                if not tours_:
+                    return '<div class="se"><div class="banner amber">Pick ATP, WTA or both.</div></div>', gr.update()
+                try:
+                    bd = ten_board(_blank(date), tours=tuple(tours_), progress=_ten_progress(progress))
+                except Exception as err:  # noqa: BLE001
+                    log_error("tennis board", err)
+                    return err_html(f"❌ {err}"), gr.update(choices=[], value=[])
+                _LAST["tennis"] = bd
+                return ten_render_board(bd, bool(only)), gr.update(choices=_ten_choices(bd["cards"]), value=[])
+
+            def run_tennis_one(tour_, a_, b_, surf, bo_, court, city, ga_, gb_, tot_, date, progress=gr.Progress()):
+                if not _blank(a_) or not _blank(b_):
+                    return '<div class="se"><div class="banner amber">Type both players.</div></div>', gr.update()
+                try:
+                    progress(0.05, desc="Loading ratings…")
+                    ten_build(tour_, progress=_ten_progress(progress))
+                    lines = {}
+                    if ga_ not in (None, "") and ga_ == ga_:
+                        lines.setdefault(a_.strip(), []).append(float(ga_))
+                    if gb_ not in (None, "") and gb_ == gb_:
+                        lines.setdefault(b_.strip(), []).append(float(gb_))
+                    if tot_ not in (None, "") and tot_ == tot_:
+                        lines["TOTAL"] = [float(tot_)]
+                    venue = _blank(city) or ""
+                    if venue and venue in TEN_VENUES:
+                        venue = f"{venue}, {TEN_VENUES[venue][0]}"
+                    progress(0.7, desc="Checking prices…")
+                    books = ten_book_odds(tour_)
+                    kal = ten_kalshi(tour_)
+                    c = ten_predict(tour_, a_.strip(), b_.strip(), when=_blank(date), surface=surf,
+                                    bo=None if bo_ == "Auto" else int(bo_),
+                                    indoor=None if court == "Auto" else court == "Indoors", venue=venue,
+                                    books=books, kalshi=kal, lines=lines)
+                    # names typed by hand show as typed
+                    c["a"], c["b"] = a_.strip(), b_.strip()
+                except Exception as err:  # noqa: BLE001
+                    log_error("tennis match", err)
+                    return err_html(f"❌ {err}"), gr.update()
+                _LAST["tennis"] = {"date": c["when"], "cards": [c], "errors": []}
+                return (f'<div class="se">{ten_render_card(c, True)}</div>',
+                        gr.update(choices=_ten_choices([c]), value=[]))
+
+            def save_tennis(chosen):
+                ch = _LAST.get("tennis_choices") or {}
+                if not chosen:
+                    return "Tick at least one bet."
+                return "\n\n".join(ten_save(*ch[k]) for k in chosen if k in ch) or "Nothing to save — run it again."
+
+            def tennis_status(force=False, progress=gr.Progress()):
+                if force:
+                    for t_ in TEN_TOURS:
+                        try:
+                            ten_build(t_, progress=_ten_progress(progress), force=True)
+                        except Exception as err:  # noqa: BLE001
+                            _ten_note(f"results {t_}", False, str(err))
+                else:
+                    for t_ in TEN_TOURS:
+                        try:
+                            ten_build(t_, progress=_ten_progress(progress))
+                        except Exception as err:  # noqa: BLE001
+                            _ten_note(f"results {t_}", False, str(err))
+                return ten_render_status()
+
+            tgo.click(run_tennis, [ttours, tdate, tonly], [tout, tpick])
+            t1go.click(run_tennis_one, [t1tour, t1a, t1b, t1surf, t1bo, t1in, t1city, t1ga, t1gb, t1tot, tdate],
+                       [tout, tpick])
+            tsave.click(save_tennis, tpick, tsave_msg)
+            tstat_btn.click(tennis_status, None, tstat)
+            tre_btn.click(lambda progress=gr.Progress(): tennis_status(True, progress), None, tstat)
 
         with gr.Tab("📒 My picks"):
             gr.HTML(_guide(["Before games: <b>⏱️ Pre-game check</b> re-checks today's picks for late news — "

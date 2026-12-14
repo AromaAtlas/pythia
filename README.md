@@ -1,6 +1,6 @@
 # 🏛️ Pythia
 
-Free props & game-picks analyzer for NBA, NFL, college football and college basketball,
+Free props & game-picks analyzer for NBA, NFL, college football, college basketball and tennis (ATP + WTA),
 with reasons for every pick, Underdog entry building, pick tracking and backtests.
 
 ## Run it
