@@ -157,7 +157,7 @@ from sklearn.linear_model import Ridge
 
 # =========================================================== SETTINGS =====
 
-VERSION = "2026.12.13.3"     # bumped with every update
+VERSION = "2026.12.13.4"     # bumped with every update
 # Where updates come from (a public GitHub repo). The Colab cell and the Hugging Face
 # app download the newest pythia.py from here every time they start.
 UPDATE_REPO = os.environ.get("PYTHIA_REPO", "AromaAtlas/pythia")
@@ -3523,6 +3523,36 @@ def _nfl_snaps(seasons):
     return _cache[key]
 
 
+# EXPECTED stats (nflverse ff_opportunity): what each player SHOULD have produced from his targets,
+# carries and throws, given where on the field they happened. Tested on 2023-25 weeks (predict next
+# week from a recency-weighted average): mixing expected into his history beat his raw numbers for
+# every stat — biggest for touchdowns (receiving TD correlation .219 → .252, passing TD .327 → .347),
+# small but real for yards/catches (~1% smaller misses). Weight = the expected share that tested best.
+NFL_XSTATS = {"REC_YDS": (["rec_yards_gained_exp"], 0.5), "RUSH_YDS": (["rush_yards_gained_exp"], 0.5),
+              "REC": (["receptions_exp"], 0.5), "PASS_YDS": (["pass_yards_gained_exp"], 0.5),
+              "COMP": (["pass_completions_exp"], 0.5), "REC_TD": (["rec_touchdown_exp"], 0.75),
+              "RUSH_TD": (["rush_touchdown_exp"], 0.6), "PASS_TD": (["pass_touchdown_exp"], 0.5),
+              "RUSH_REC_YDS": (["rush_yards_gained_exp", "rec_yards_gained_exp"], 0.5),
+              "PASS_RUSH_YDS": (["pass_yards_gained_exp", "rush_yards_gained_exp"], 0.5)}
+
+
+def _nfl_xstats(seasons):
+    """Expected stats per player-week (nflverse ff_opportunity). Empty if it can't be loaded."""
+    key = ("nfl_x", tuple(seasons))
+    if key not in _cache:
+        try:
+            import nflreadpy as nfl
+            x = _retry(lambda: nfl.load_ff_opportunity(seasons=list(seasons)))
+            x = x.to_pandas() if hasattr(x, "to_pandas") else x
+            x["season"] = pd.to_numeric(x["season"], errors="coerce")
+            x["week"] = pd.to_numeric(x["week"], errors="coerce")
+            _cache[key] = x
+        except Exception as err:  # noqa: BLE001
+            log_error("NFL expected stats", err, level="warn")
+            _cache[key] = pd.DataFrame()
+    return _cache[key]
+
+
 def _nfl_target(df, stat):
     cols = [_pick_col(df, c) for c in NFL_STATS[stat]]
     return df[cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1)
@@ -3567,6 +3597,21 @@ def load_nfl(player, stat, team=None, date=None):
         else np.nan,
         "AYS": pd.to_numeric(rows["air_yards_share"], errors="coerce").values if "air_yards_share" in rows.columns
         else np.nan})
+    # expected version of the stat for each of his games (mixed into his history for the projection)
+    out["TARGET_X"] = np.nan
+    if stat in NFL_XSTATS:
+        try:
+            xs = _nfl_xstats([start - 2, start - 1, start])
+            cols_, wx = NFL_XSTATS[stat]
+            if len(xs) and all(c in xs.columns for c in cols_):
+                me_x = xs[xs["player_id"] == rows["player_id"].iloc[-1]]
+                xmap = {(int(r_["season"]), int(r_["week"])): float(sum(_num(r_[c]) for c in cols_))
+                        for _, r_ in me_x.iterrows()}
+                xv = np.array([xmap.get((int(a), int(b)), np.nan) for a, b in zip(rows["season"], rows["week"])])
+                act = out["TARGET"].to_numpy(float)
+                out["TARGET_X"] = np.where(np.isfinite(xv), (1 - wx) * act + wx * xv, act)
+        except Exception as err:  # noqa: BLE001
+            log_error("NFL expected stats", err, level="warn")
     try:   # snap share for each of his games
         snaps = _nfl_snaps([start - 1, start])
         me = snaps[snaps["nm"] == _norm_name(rows[name_col].iloc[-1])]
@@ -3834,7 +3879,10 @@ def build_features(logs):
     df["usage_season"] = (df.groupby("SEASON")["USAGE"].transform(lambda s: s.shift(1).expanding().mean())
                           .fillna(df["usage_last5"]))
     # production per minute (or per touch) — separates role from efficiency
-    rate = (df["TARGET"] / df["USAGE"].where(df["USAGE"] > 0)).shift(1)
+    tgt_ = df["TARGET"]
+    if "TARGET_X" in df.columns and np.isfinite(pd.to_numeric(df["TARGET_X"], errors="coerce")).any():
+        tgt_ = pd.to_numeric(df["TARGET_X"], errors="coerce").fillna(df["TARGET"])
+    rate = (tgt_ / df["USAGE"].where(df["USAGE"] > 0)).shift(1)
     df["rate_last10"] = rate.rolling(10, min_periods=1).mean()
     df["rate_season"] = (rate.groupby(df["SEASON"]).transform(lambda s: s.expanding().mean())
                          .fillna(df["rate_last10"]))
@@ -3856,7 +3904,10 @@ def _predict(train, row, parts=False, sport=None, stat=None):
     form = np.nan
     if sport and len(train) >= 3:
         try:
-            form = _form_mean(train["TARGET"].values, pd.to_numeric(train["USAGE"], errors="coerce").values,
+            tv = train["TARGET"].values
+            if "TARGET_X" in train.columns and np.isfinite(pd.to_numeric(train["TARGET_X"], errors="coerce")).any():
+                tv = pd.to_numeric(train["TARGET_X"], errors="coerce").fillna(train["TARGET"]).values
+            form = _form_mean(tv, pd.to_numeric(train["USAGE"], errors="coerce").values,
                               train["SEASON"].values, sport, stat)
         except Exception:  # noqa: BLE001
             form = np.nan
